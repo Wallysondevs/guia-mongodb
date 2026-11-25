@@ -239,13 +239,10 @@ console.log(lista.length, lista[0] instanceof Cliente, lista.map((d) =&gt; d.nom
 console.log('é o mesmo objeto?', Cliente === mongoose.model('Cliente'));</pre>
 
 <pre class="term">$ node registro.js
-[
-  'Cliente',   'Usuario',
-  'Pedido',    'Produto',
-  'Categoria', 'Pessoa',
-  'Endereco',  'Compra'
-]
+[ 'Cliente' ]
 é o mesmo objeto? true</pre>
+
+<p>Nesse script só existe um Model, e a lista tem um nome. Num site de verdade a lista cresce um nome por arquivo importado — num projeto médio, dez ou vinte. É por isso que o erro de "Model já compilado" aparece em aplicação grande e quase nunca num arquivo de teste.</p>
 
 <p>O segundo teste é a razão de o registro existir: chamar <code>mongoose.model('Cliente')</code> com <strong>um argumento só</strong> devolve o Model já compilado, em vez de criar outro. É assim que dois arquivos diferentes usam o mesmo Model sem precisar passar o objeto de um para o outro.</p>
 

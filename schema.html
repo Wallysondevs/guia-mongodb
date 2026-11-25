@@ -76,13 +76,13 @@ const clienteSchema = new mongoose.Schema({
 
 module.exports = clienteSchema;</pre>
 
-<dl class="anatomy">
-  <dt>new mongoose.Schema</dt><dd>o construtor. Ele recebe um objeto com a descrição dos campos e devolve o Schema pronto. É <code>Schema</code> com S maiúsculo porque é uma classe; <code>schema</code> com s minúsculo é o nome que você dá à variável.</dd>
-  <dt>{ … }</dt><dd>o objeto da descrição. Cada chave é o <strong>nome do campo</strong>, exatamente como vai aparecer no documento — e o MongoDB diferencia maiúsculas de minúsculas, então <code>nome</code> e <code>Nome</code> são campos diferentes.</dd>
-  <dt>nome: String</dt><dd>a forma curta: o tipo do campo, escrito com o construtor do JavaScript. <code>String</code> é texto, <code>Number</code> é número, <code>Boolean</code> é verdadeiro/falso.</dd>
-  <dt>module.exports</dt><dd>entrega o Schema para outro arquivo usar com <code>require('./clienteSchema')</code>. Um Schema por arquivo é o costume, porque o arquivo cresce rápido.</dd>
-  <dt>;</dt><dd>fecha a instrução. Não muda nada no banco, mas deixa o fim do Schema visível para quem lê.</dd>
-</dl>
+<ul>
+  <li><strong>new mongoose.Schema</strong> — o construtor. Ele recebe um objeto com a descrição dos campos e devolve o Schema pronto. É <code>Schema</code> com S maiúsculo porque é uma classe; <code>schema</code> com s minúsculo é o nome que você dá à variável.</li>
+  <li><strong>{ … }</strong> — o objeto da descrição. Cada chave é o <strong>nome do campo</strong>, exatamente como vai aparecer no documento — e o MongoDB diferencia maiúsculas de minúsculas, então <code>nome</code> e <code>Nome</code> são campos diferentes.</li>
+  <li><strong>nome: String</strong> — a forma curta: o tipo do campo, escrito com o construtor do JavaScript. <code>String</code> é texto, <code>Number</code> é número, <code>Boolean</code> é verdadeiro/falso.</li>
+  <li><strong>module.exports</strong> — entrega o Schema para outro arquivo usar com <code>require('./clienteSchema')</code>. Um Schema por arquivo é o costume, porque o arquivo cresce rápido.</li>
+  <li><strong>;</strong> — fecha a instrução. Não muda nada no banco, mas deixa o fim do Schema visível para quem lê.</li>
+</ul>
 
 <p>Um detalhe que confunde: o Schema <strong>não cria a coleção</strong> e não aparece em <code>show collections</code>. Quem cria a coleção é a primeira gravação, feita pelo Model (aula <a href="model.html">Model</a>). Enquanto isso, o Schema vive só na memória do Node.</p>
 
@@ -187,13 +187,13 @@ String</pre>
   collection: 'clientes'
 });</pre>
 
-<dl class="anatomy">
-  <dt>timestamps: true</dt><dd>acrescenta dois campos que você não escreveu: <code>createdAt</code> (na criação) e <code>updatedAt</code> (atualizado a cada <code>save()</code>). É a opção mais útil do Mongoose e a mais esquecida.</dd>
-  <dt>versionKey: false</dt><dd>desliga o campo <code>__v</code>, o contador interno de versão. Só desligue se você não usa concorrência otimista; o padrão é manter.</dd>
-  <dt>collection: 'clientes'</dt><dd>fixa o nome da coleção. Sem isso, o nome vem do Model (<code>Cliente</code> vira <code>clientes</code>). Fixar é o certo quando a coleção já existe com outro nome.</dd>
-  <dt>strict: false</dt><dd>permite gravar campos que não estão no Schema. O padrão é <code>true</code>, que descarta o que não foi declarado — e evita que um erro de digitação crie um campo fantasma.</dd>
-  <dt>_id: false</dt><dd>desliga o <code>_id</code> automático. Só faz sentido em Schema de subdocumento (seção 6), nunca no documento principal.</dd>
-</dl>
+<ul>
+  <li><strong>timestamps: true</strong> — acrescenta dois campos que você não escreveu: <code>createdAt</code> (na criação) e <code>updatedAt</code> (atualizado a cada <code>save()</code>). É a opção mais útil do Mongoose e a mais esquecida.</li>
+  <li><strong>versionKey: false</strong> — desliga o campo <code>__v</code>, o contador interno de versão. Só desligue se você não usa concorrência otimista; o padrão é manter.</li>
+  <li><strong>collection: 'clientes'</strong> — fixa o nome da coleção. Sem isso, o nome vem do Model (<code>Cliente</code> vira <code>clientes</code>). Fixar é o certo quando a coleção já existe com outro nome.</li>
+  <li><strong>strict: false</strong> — permite gravar campos que não estão no Schema. O padrão é <code>true</code>, que descarta o que não foi declarado — e evita que um erro de digitação crie um campo fantasma.</li>
+  <li><strong>_id: false</strong> — desliga o <code>_id</code> automático. Só faz sentido em Schema de subdocumento (seção 6), nunca no documento principal.</li>
+</ul>
 
 <p>Dá para ver as opções que ficaram valendo com <code>schema.options</code>. O Mongoose preenche os valores padrão junto com os seus:</p>
 
@@ -249,11 +249,17 @@ const clienteSchema = new mongoose.Schema({
   <dt>tags: [String]</dt><dd>lista de textos. A lista vazia é gravada como <code>[]</code>, não como ausência de campo — detalhe que muda o resultado de uma busca por <code>$exists</code>.</dd>
 </dl>
 
-<p>Quando o Schema é compilado, os caminhos internos aparecem no mapa <code>paths</code> com ponto: <code>endereco.rua</code>, <code>endereco.cidade</code>. Isso é o que permite filtrar por <code>{ 'endereco.cidade': 'São Paulo' }</code> — a mesma sintaxe de ponto que você já usa para ler campos aninhados.</p>
+<p>Ao compilar, o Schema guarda o endereço como <strong>um</strong> caminho (<code>endereco</code>), e os campos de dentro ficam no Schema do subdocumento. Dá para chegar neles com a mesma sintaxe de ponto que você usa para ler o documento — <code>schema.path('endereco.rua')</code> devolve <code>String</code> — e é a mesma sintaxe do filtro no banco: <code>{ 'endereco.cidade': 'São Paulo' }</code>.</p>
+
+<pre class="file" data-file="aninhado.js">console.log(Object.keys(clienteSchema.paths));
+console.log('endereco:', clienteSchema.path('endereco').instance);
+console.log('endereco.rua:', clienteSchema.path('endereco.rua').instance);
+console.log('tags:', clienteSchema.path('tags').instance, '- cada item é', clienteSchema.path('tags').caster.instance);</pre>
 
 <pre class="term">$ node aninhado.js
-[ 'nome', 'email', 'endereco', 'tags', '_id', '__v' ]
+[ 'nome', 'email', 'endereco', 'tags', '_id' ]
 endereco: Embedded
+endereco.rua: String
 tags: Array - cada item é String</pre>
 
 <hr>
@@ -279,6 +285,8 @@ console.log('extra:', doc.extra);
 await doc.save();
 console.log('_id:', doc._id);
 console.log('createdAt:', doc.createdAt);</pre>
+
+<p>O script completo imprime também a inspeção do Schema, e é isso que aparece nas três primeiras partes da saída:</p>
 
 <p>O script completo imprime também a inspeção do Schema, e é isso que aparece nas três primeiras partes da saída:</p>
 

@@ -149,13 +149,13 @@ main().catch((erro) =&gt; console.log(erro.name + ': ' + erro.message));</pre>
   vip: { type: Boolean, default: false }
 });</pre>
 
-<dl class="anatomy">
-  <dt>new</dt><dd>o Schema é construído com <code>new</code>, como um objeto comum. Sem o <code>new</code> o Mongoose até aceita, mas você perde a garantia de estar criando uma instância nova — e passa a duvidar do próprio código.</dd>
-  <dt>mongoose.Schema</dt><dd>o construtor do Schema. Ele vem da biblioteca, não do banco: é uma classe do JavaScript que guarda a descrição dos campos.</dd>
-  <dt>{ nome: String }</dt><dd>o formato curto: o nome do campo e o <strong>construtor</strong> do tipo (<code>String</code>, <code>Number</code>, <code>Boolean</code>, <code>Date</code>, <code>Array</code>…). É a forma que se lê melhor quando o campo não tem opções.</dd>
-  <dt>{ type: Boolean, default: false }</dt><dd>o formato longo, um objeto de opções. <code>type</code> é o tipo; <code>default</code> é o valor que entra quando você não informa nada. Toda opção (obrigatório, tamanho mínimo, lista de valores) mora aqui.</dd>
-  <dt>;</dt><dd>o ponto e vírgula fecha a instrução. Não muda o resultado, mas deixa claro onde o Schema termina.</dd>
-</dl>
+<ul>
+  <li><strong>new</strong> — o Schema é construído com <code>new</code>, como um objeto comum. Sem o <code>new</code> o Mongoose até aceita, mas você perde a garantia de estar criando uma instância nova — e passa a duvidar do próprio código.</li>
+  <li><strong>mongoose.Schema</strong> — o construtor do Schema. Ele vem da biblioteca, não do banco: é uma classe do JavaScript que guarda a descrição dos campos.</li>
+  <li><strong>{ nome: String }</strong> — o formato curto: o nome do campo e o <strong>construtor</strong> do tipo (<code>String</code>, <code>Number</code>, <code>Boolean</code>, <code>Date</code>, <code>Array</code>…). É a forma que se lê melhor quando o campo não tem opções.</li>
+  <li><strong>{ type: Boolean, default: false }</strong> — o formato longo, um objeto de opções. <code>type</code> é o tipo; <code>default</code> é o valor que entra quando você não informa nada. Toda opção (obrigatório, tamanho mínimo, lista de valores) mora aqui.</li>
+  <li><strong>;</strong> — o ponto e vírgula fecha a instrução. Não muda o resultado, mas deixa claro onde o Schema termina.</li>
+</ul>
 
 <p>Dá para inspecionar o Schema depois de criado. O mapa <code>schema.paths</code> tem uma entrada por campo, e cada entrada sabe o tipo e as opções:</p>
 
@@ -164,11 +164,11 @@ console.log(clienteSchema.path('idade').instance);
 console.log(clienteSchema.path('vip').defaultValue);</pre>
 
 <pre class="term">$ node inspecionar.js
-[ 'nome', 'email', 'idade', 'cidade', 'vip', '_id', '__v' ]
+[ 'nome', 'email', 'idade', 'cidade', 'vip', '_id' ]
 Number
 false</pre>
 
-<p>Note os dois campos que você não escreveu: <code>_id</code> e <code>__v</code>. O primeiro é o identificador único que o MongoDB cria para todo documento (aula <a href="_id.html">O campo _id</a>); o segundo é o contador interno de versão do Mongoose, usado para avisar quando dois programas gravam o mesmo documento ao mesmo tempo. Os dois entram sozinhos e você quase nunca precisa mexer neles.</p>
+<p>Note o campo que você não escreveu: <code>_id</code>, o identificador único que o MongoDB cria para todo documento (aula <a href="_id.html">O campo _id</a>). Ele aparece aqui porque é um caminho do Schema como outro qualquer. Já o <code>__v</code>, o contador interno de versão, <strong>não</strong> está nessa lista: ele não é um caminho declarado, é um campo que o Mongoose acrescenta na hora de gravar (você o vê no documento salvo, na aula <a href="create-mongoose.html">Criando Documentos</a>).</p>
 
 <hr>
 
@@ -261,17 +261,21 @@ console.log(paulistas);</pre>
 
 <p><em>Casting</em> é conversão de tipo. Quando o valor que você entrega não é do tipo declarado no Schema, o Mongoose tenta converter antes de reclamar. Isso é conforto no começo e armadilha depois, então vale ver acontecendo:</p>
 
-<pre class="file" data-file="casting.js">const doc = new Cliente({ nome: '  Ana  ', idade: '28', vip: 'true' });
+<pre class="file" data-file="casting.js">const doc = new Cliente({ nome: 'Ana', idade: '28', vip: 'true' });
 console.log(doc.idade, typeof doc.idade);
 console.log(doc.vip, typeof doc.vip);
-console.log(JSON.stringify(doc.nome));</pre>
+console.log(JSON.stringify(doc.nome));
+
+const comEspaco = new Cliente({ nome: '  Ana  ' });
+console.log(JSON.stringify(comEspaco.nome));</pre>
 
 <pre class="term">$ node casting.js
 28 number
 true boolean
-"Ana"</pre>
+"Ana"
+"  Ana  "</pre>
 
-<p>Três conversões de uma vez: o texto <code>'28'</code> virou o número <code>28</code>; o texto <code>'true'</code> virou o booleano <code>true</code>; e os espaços em volta do nome sumiram por causa da opção <code>trim</code> (que aparece na aula <a href="schema.html">Schema</a>). O que o Mongoose <strong>não</strong> consegue converter vira erro, com nome e sobrenome: <code>CastError</code>. É o assunto da aula <a href="consultas-mongoose.html">Consultando</a>.</p>
+<p>Duas conversões de uma vez: o texto <code>'28'</code> virou o número <code>28</code>; o texto <code>'true'</code> virou o booleano <code>true</code>. A terceira linha é a lição inversa: o <code>nome</code> foi declarado só como <code>String</code>, sem a opção <code>trim</code>, e os espaços ficaram <strong>exatamente</strong> como entraram. Casting converte tipo; não arruma texto. Para cortar espaço é preciso declarar <code>trim: true</code> (aula <a href="schema.html">Schema</a>). E o que o Mongoose <strong>não</strong> consegue converter vira erro, com nome e sobrenome: <code>CastError</code>, assunto da aula <a href="consultas-mongoose.html">Consultando</a>.</p>
 
 <div class="note">
 <strong>Por que isso importa para quem vem de planilha</strong>
