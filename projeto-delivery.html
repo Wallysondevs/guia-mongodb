@@ -306,7 +306,7 @@ status_1_criadoEm_1</pre>
 ])</pre>
 
 <dl class="anatomy">
-  <dt>$project: { cliente: 1, minutos: … }</dt><dd>cria o campo calculado <code>minutos</code> e <strong>mantém</strong> o <code>cliente</code> e o <code>_id</code>. Tudo o que não estiver listado some — no <code>$project</code>, o resultado é montado do zero.</dd>
+  <dt>$project</dt><dd>a etapa que monta a saída do zero. Aqui ela lista <code>cliente: 1</code>, <code>_id</code> e o campo calculado <code>minutos</code>; <strong>tudo o que não estiver listado some</strong>.</dd>
   <dt>$subtract: [a, b]</dt><dd>subtrai <code>b</code> de <code>a</code>. Com datas, devolve a diferença em milissegundos. A ordem importa: invertida, o resultado é negativo (seção 9).</dd>
   <dt>60000</dt><dd>milissegundos em um minuto. Número literal, sem aspas: se virar texto, a divisão falha.</dd>
   <dt>$group com _id: null</dt><dd>junta todos os documentos numa pilha só. É o padrão para "total geral" e "média geral".</dd>

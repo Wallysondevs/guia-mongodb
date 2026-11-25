@@ -12,8 +12,8 @@ Autor: redator dos projetos 7 a 12. Laboratório próprio: `~/lab-mongo`, porta 
 | `projeto-chat.html` | Chat | 5.052 | 3 | 11 | 3 | 3 |
 | `projeto-estoque.html` | Controle de Estoque | 4.424 | 3 | 10 | 3 | 4 |
 | `projeto-escola.html` | Sistema Escolar | 4.196 | 3 | 10 | 3 | 4 |
-| `projeto-delivery.html` | Delivery | 4.031 | 3 | 10 | 3 | 4 |
-| `projeto-portfolio.html` | Portfólio com CMS | 4.679 | 3 | 11 | 3 | 4 |
+| `projeto-delivery.html` | Delivery | 4.027 | 3 | 10 | 3 | 4 |
+| `projeto-portfolio.html` | Portfólio com CMS | 4.685 | 3 | 11 | 3 | 4 |
 
 Todas com 2 `dl.anatomy`, 3 `.mc`, 1 `.exercise` e `<h2>Resumo</h2>`.
 
@@ -95,6 +95,24 @@ para datas de exemplo antigas".
 Se alguém for escrever uma aula de "erro do `$unwind` quando o campo não é lista", vai errar: o
 servidor real aceita e trata como item único. O único jeito de o `$unwind` "sumir" com documento é
 campo ausente/`null` sem `preserveNullAndEmptyArrays`.
+
+
+### 4.4 `dt` longo estoura a largura no celular (achado no `testar-navegador.js`)
+
+O script `assets/site.js` monta a linha "Anatomia" com um `span.anat-parte` por `<dt>`, e esse span
+não quebra linha. Um `<dt>` com mais de ~30 caracteres (por exemplo
+`{ $match: { status: "publicado" } }`) empurra a página para 405–415 px numa janela de 375 px, e o
+`testar-navegador.js` reprova a página por rolagem horizontal. Encontrei e corrigi nos meus dois
+casos (delivery, portfólio) encurtando o `<dt>` e levando a expressão completa para o `<dd>`.
+Sugestão: `span.anat-parte { max-width: 100%; overflow-wrap: anywhere }` no `style.css` (resolve para
+todos os autores de uma vez) **ou** uma linha no `CONTRIBUINDO` §3 limitando o `<dt>` a ~30
+caracteres. Como `assets/` é território de outro dono, não toquei.
+
+## 4.5 Medição usada
+
+Para achar o culpado sem editar `tools/`, subi um servidor estático e medi
+`document.documentElement.scrollWidth` a 375 px, listando os elementos fora da borda que **não**
+estão dentro de um container com `overflow-x`.
 
 ## 5. Observações de escrita
 

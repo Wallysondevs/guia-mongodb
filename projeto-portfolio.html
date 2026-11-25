@@ -281,7 +281,7 @@ slug_1</pre>
   <dt>db</dt><dd>o banco em uso.</dd>
   <dt>.posts</dt><dd>a coleção dos textos.</dd>
   <dt>.aggregate([ … ])</dt><dd>o pipeline: a lista de etapas, executadas em ordem.</dd>
-  <dt>{ $match: { status: "publicado" } }</dt><dd>primeiro filtra o que o público pode ver. Se você deixar para filtrar depois, a tag do rascunho entra na contagem — e o site exibe uma tag que não leva a lugar nenhum.</dd>
+  <dt>$match</dt><dd>a condição <code>{ status: "publicado" }</code>: primeiro filtra o que o público pode ver. Se você deixar para filtrar depois, a tag do rascunho entra na contagem — e o site exibe uma tag que não leva a lugar nenhum.</dd>
   <dt>$unwind: "$tags"</dt><dd>a etapa que <strong>explode a lista</strong>: um documento com duas tags vira dois documentos, cada um com um texto em <code>tags</code>. O valor é o caminho do campo, com cifrão e entre aspas.</dd>
   <dt>_id: "$tags"</dt><dd>depois do <code>$unwind</code>, <code>tags</code> é um texto simples, e agrupar por ele conta posts por tag.</dd>
   <dt>$sort: { posts: -1, _id: 1 }</dt><dd>mais usadas primeiro; empate resolvido em ordem alfabética. Sem o segundo critério, a ordem dos empates ficaria indefinida e a tela mudaria entre uma visita e outra.</dd>
@@ -393,7 +393,7 @@ db.posts.find(
 <dl class="anatomy">
   <dt>db.posts</dt><dd>a coleção que tem o índice de texto. Só pode existir <strong>um</strong> índice de texto por coleção.</dd>
   <dt>.createIndex</dt><dd>o método que constrói o índice. O valor <code>"text"</code> diz ao MongoDB para tratar o campo como texto pesquisável, e não como valor exato.</dd>
-  <dt>{ titulo: "text", resumo: "text" }</dt><dd>os campos que entram na busca. Cada um recebe <code>"text"</code>; você pode dar pesos diferentes, mas todos com o mesmo peso é o começo certo.</dd>
+  <dt>titulo: "text"</dt><dd>e <code>resumo: "text"</code> logo ao lado: os campos que entram na busca. Cada um recebe <code>"text"</code>; você pode dar pesos diferentes, mas todos com o mesmo peso é o começo certo.</dd>
   <dt>$text</dt><dd>o operador de busca textual. Ele <strong>exige</strong> o índice: sem ele, o comando falha (seção 10).</dd>
   <dt>$search: "serigrafia"</dt><dd>o que procurar. Com mais de uma palavra, o MongoDB procura por qualquer uma e ordena por relevância; com aspas dentro do texto, procura a expressão exata.</dd>
   <dt>$meta: "textScore"</dt><dd>a nota que o próprio índice calcula para cada resultado. Só existe durante essa consulta: não é um campo gravado no documento.</dd>
