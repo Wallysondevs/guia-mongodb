@@ -73,7 +73,7 @@
 <pre class="file" data-file="tem-vip.js">db.usuarios.find({ vip: { $exists: true } })</pre>
 
 <dl class="anatomy">
-  <dt>vip</dt><dd>o nome do campo que está sendo verificado, escrito exatamente como foi gravado. Um erro de letra aqui não dá mensagem de erro: nenhum documento tem o campo (seção 9).</dd>
+  <dt>vip</dt><dd>o nome do campo que está sendo verificado, escrito exatamente como foi gravado. Um erro de letra aqui não dá mensagem de erro: nenhum documento tem o campo (a seção 11 mostra o tropeço).</dd>
   <dt>: &#123; … &#125;</dt><dd>o dois-pontos e as chaves abrem o <strong>objeto de operadores</strong> daquele campo. É o mesmo lugar onde você escreveria <code>{ vip: { $eq: true } }</code>. Sem as chaves, o valor seria comparado com o literal "objeto", e não é isso que queremos.</dd>
   <dt>$exists</dt><dd>o operador. Ele não olha o conteúdo do campo: olha só se o campo está lá.</dd>
   <dt>true</dt><dd>o argumento: "o campo tem de estar presente". Sem aspas, porque é o valor booleano. Com aspas, viraria o texto "true" — que também funciona, mas por acidente (seção 6).</dd>

@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Modelando os Dados — o desenho da ficha | Guia MongoDB</title>
+<meta name="description" content="Modelagem de dados no MongoDB para quem nunca usou banco: decidir o que fica junto na mesma ficha, as três perguntas antes de desenhar, cardinalidade e o teto de 16 MB.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Modelando os Dados</span></h1>
+
+<p class="intro">A <strong>Ana</strong> vende camisetas e guarda tudo num fichário de papel: uma ficha por cliente, uma ficha por pedido. Um dia ela percebeu que a ficha do pedido não dizia <em>qual</em> camiseta, só o valor. Ela então desenhou um formulário novo, com uma linha para cada item. Esse desenho — decidir quais campos existem, que tipo cada um tem e o que fica dentro do quê — é o que chamamos de <strong>modelagem de dados</strong>. No MongoDB, modelar é desenhar a ficha <em>antes</em> de escrever o primeiro comando. Nesta aula você vai ver como o documento de um pedido real é por dentro, as três perguntas que decidem o desenho e o limite de 16 MB que obriga a pensar antes.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é modelagem de dados e por que ela vem antes do código.</li>
+  <li>A ler um documento inteiro, com campos aninhados e listas, e a medir o tamanho dele.</li>
+  <li>O critério prático do MongoDB: <strong>o que é lido junto fica junto</strong>.</li>
+  <li>As três perguntas que decidem qualquer desenho: quem lê, com que frequência e quanto cresce.</li>
+  <li>A reconhecer <strong>um para um</strong>, <strong>um para muitos</strong> e <strong>muitos para muitos</strong> no seu próprio negócio.</li>
+  <li>O que a <strong>projeção</strong> economiza e por que ela faz parte do desenho.</li>
+  <li>O teto de <strong>16 MB</strong> por documento e o que acontece quando você o ultrapassa.</li>
+  <li>Por que nome de campo é contrato: maiúscula, acento e plural mudam a busca.</li>
+  <li>Os três erros reais desta aula, com a mensagem que o MongoDB devolve.</li>
+  <li>A comparar dois desenhos possíveis para o mesmo pedido e escolher com um motivo.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador, já com o banco padrão do guia carregado.</p>
+
+<hr>
+
+<h2>1. A ideia: o formulário do fichário</h2>
+
+<p>Quando a Ana abriu a loja, o fichário dela tinha uma ficha por venda com quatro linhas: data, nome do cliente, valor e "o que levou". Funcionou até a primeira venda de três peças diferentes: ela escreveu tudo na mesma linha, separado por vírgula, e depois não conseguiu somar quantas camisetas tinham saído no mês. O problema não era o fichário — era o <strong>desenho</strong> dele.</p>
+
+<p>Modelar é isso: decidir, antes de guardar o primeiro dado, <em>o que</em> cada ficha tem, <em>como</em> cada informação é escrita (texto, número, data) e <em>o que</em> fica dentro do quê. No MongoDB a ficha é um <strong>documento</strong> — um objeto parecido com JSON, com pares <code>campo: valor</code> — e a gaveta é a <strong>coleção</strong>. Você já viu como inserir documentos; agora o assunto é o <strong>formato</strong> deles.</p>
+
+<p>A diferença em relação a uma planilha é que o documento aceita <strong>listas</strong> e <strong>documentos dentro de documentos</strong> sem criar uma aba nova para cada coisa. É essa liberdade que exige critério: se você pode guardar qualquer coisa em qualquer lugar, precisa de uma regra para não criar um fichário que ninguém entende depois.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário da Ana</th><th>No MongoDB</th></tr>
+<tr><td>O formulário em branco, desenhado antes da primeira venda</td><td>A <strong>modelagem</strong>: os campos e os tipos que o documento vai ter</td></tr>
+<tr><td>Uma ficha preenchida</td><td>Um <strong>documento</strong> (o objeto com <code>{ }</code>)</td></tr>
+<tr><td>A lista de itens no verso da ficha</td><td>Um <strong>array</strong> de documentos aninhados (<code>itens: [ { … } ]</code>)</td></tr>
+<tr><td>A gaveta "pedidos"</td><td>A <strong>coleção</strong></td></tr>
+<tr><td>A etiqueta da gaveta: "pedidos 2025"</td><td>O <strong>nome da coleção</strong> e o <strong>nome dos campos</strong></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Modelar não é enfeite</strong>
+<p>Um desenho ruim não dá erro na hora de gravar. Ele dá prejuízo seis meses depois, quando você precisa responder "quantas camisetas vendi?" e descobre que a resposta está espalhada em texto livre. O MongoDB não obriga um formato; por isso a decisão é sua — e é aqui que a aula importa.</p>
+</div>
+
+<hr>
+
+<h2>2. A ficha inteira de um pedido</h2>
+
+<p>Comece olhando um pedido pronto. O comando é o <code>findOne()</code>, que devolve um documento só — o primeiro que casar com o filtro (aula <a href="findOne.html">findOne()</a>). Repare que ele traz uma <strong>lista de itens</strong> dentro dele.</p>
+
+<pre class="file" data-file="pedido.js">db.pedidos.findOne({ _id: 1 })</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual da sessão, aqui o <code>loja</code>. O nome dele aparece no começo do prompt.</dd>
+  <dt>.pedidos</dt><dd>a coleção (a gaveta). O ponto quer dizer "dentro de": dentro do banco, pegue a coleção <code>pedidos</code>.</dd>
+  <dt>.findOne</dt><dd>o método que busca <strong>um</strong> documento. Diferente do <code>find()</code>, que devolve uma lista.</dd>
+  <dt>( { _id: 1 } )</dt><dd>o filtro. Aqui pedimos a ficha cujo identificador é <code>1</code>. Sem filtro, o <code>findOne()</code> devolve o primeiro documento da gaveta, qualquer um.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.findOne({ _id: 1 })
+{
+  _id: 1,
+  cliente: 'Ana',
+  status: 'entregue',
+  itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+}</pre>
+
+<p>Leia de fora para dentro. Os quatro campos de cima são simples: <code>_id</code> (o número da ficha), <code>cliente</code> (texto), <code>status</code> (texto) e <code>itens</code>. O quarto é diferente: começa com <code>[</code>, ou seja, é uma <strong>lista</strong>. Hoje ela tem um item; amanhã pode ter dez. Cada item é um documento pequeno, com <code>produto</code>, <code>qtd</code> e <code>preco</code>.</p>
+
+<p>Por que o <code>preco</code> está dentro do item se ele também existe na coleção <code>produtos</code>? Porque o preço da camiseta muda com o tempo, e a ficha do pedido precisa guardar <strong>o preço do dia da venda</strong>. Voltaremos a essa duplicação na aula <a href="dados-repetidos.html">Quando Repetir Dados</a>. Por ora, guarde a lição: o documento não é um recorte da planilha, é o <strong>registro completo do fato</strong>.</p>
+
+<div class="trymongosh" data-goal="outre:produto: 'Camiseta' semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo mostra só o nome do cliente em cada pedido. Faça aparecer a <strong>ficha inteira</strong> do pedido <code>1</code>, com os itens, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.find({}, { cliente: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.findOne({ _id: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>3. O que fica junto e o que fica separado</h2>
+
+<p>A regra mais útil do MongoDB cabe numa frase: <strong>o que é lido junto fica junto</strong>. Quando a Ana abre um pedido para conferir, ela quer o cliente, o status e os itens na mesma tela. Se essas três informações moram no mesmo documento, uma leitura resolve. Se moram em três coleções, são três consultas (ou uma agregação com <code>$lookup</code>, que é ainda mais trabalho).</p>
+
+<p>Mas "junto" tem preço. Um documento maior ocupa mais espaço em disco, viaja mais bytes pela rede e é reescrito inteiro a cada alteração. Já um dado separado precisa de uma segunda consulta e de um identificador para ligar as partes. Não existe desenho gratuito: existe o desenho que combina com a sua pergunta mais frequente.</p>
+
+<pre class="file" data-file="junto.js">db.pedidos.find({ cliente: "Ana" })</pre>
+
+<pre class="term">loja> db.pedidos.find({ cliente: "Ana" })
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+  }
+]</pre>
+
+<p>Uma consulta, um documento, a resposta completa. Se o item estivesse numa coleção separada, você veria o pedido sem saber o que foi vendido — e teria de perguntar de novo. Esse é o argumento a favor de embutir. O argumento contrário aparece quando o dado de dentro muda muito ou cresce sem limite — os dois assuntos das próximas seções.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>O que costuma valer</th><th>O custo</th></tr>
+<tr><td>O dado só faz sentido junto (itens de um pedido)</td><td>Embutir no mesmo documento</td><td>Documento maior a cada item</td></tr>
+<tr><td>O dado é reutilizado por muitos (o cadastro do cliente)</td><td>Guardar uma vez e referenciar</td><td>Uma consulta a mais para juntar</td></tr>
+<tr><td>A lista pode crescer para sempre (histórico de acessos)</td><td>Referenciar ou separar em outra coleção</td><td>Mais trabalho para montar a tela</td></tr>
+<tr><td>O dado muda toda hora e aparece em muitos lugares</td><td>Referenciar (uma fonte da verdade)</td><td>Atualizar em um lugar só, mas ler em dois</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. As três perguntas antes de desenhar</h2>
+
+<p>Antes de escrever o primeiro <code>insertOne()</code>, responda três perguntas. Elas não são teoria: cada resposta muda o desenho.</p>
+
+<p><strong>1. Quem lê esse dado e em que tela?</strong> Se a tela do pedido mostra os itens, os itens ficam no pedido. Se ninguém nunca lê o dado sozinho, ele provavelmente é um campo do documento maior.</p>
+
+<p><strong>2. Com que frequência ele muda?</strong> Preço e endereço mudam de vez em quando; o nome do produto no momento da venda não muda nunca. Dado que muda muito e aparece em muitos lugares pede referência — uma fonte da verdade, atualizada num lugar só.</p>
+
+<p><strong>3. Quanto ele cresce?</strong> Um pedido tem de um a vinte itens, quase sempre. Um cliente pode ter milhares de pedidos ao longo dos anos. O primeiro caso cabe dentro do documento; o segundo não, e vira uma coleção própria com o identificador do cliente em cada pedido.</p>
+
+<pre class="file" data-file="contar.js">db.usuarios.countDocuments({ vip: { $exists: true } })</pre>
+
+<pre class="term">loja> db.usuarios.countDocuments({ vip: { $exists: true } })
+1</pre>
+
+<p>A contagem acima parece boba, mas é a pergunta 3 em ação: campo que só alguns têm é sinal de que o desenho está começando a variar. Não é errado — o MongoDB aceita documentos com formatos diferentes na mesma coleção —, mas você precisa saber <em>por que</em> varia. Variação por descuido vira bug; variação por projeto vira recurso.</p>
+
+<div class="trymongosh" data-goal="cmd:insertOne outre:qtd: 3 semerro">
+<p class="try-task"><strong>Missão:</strong> o pedido abaixo guarda o item como um texto solto, e por isso não tem quantidade. Faça um pedido novo para a Carla com <strong>dois itens</strong>, um deles com <code>qtd: 3</code>, e mostre a ficha gravada.</p>
+<pre class="script" data-file="mongosh">db.pedidos.insertOne({ _id: 9, cliente: "Carla", status: "pendente", itens: "Adesivo" });
+db.pedidos.findOne({ _id: 9 })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.insertOne({ _id: 9, cliente: "Carla", status: "pendente", itens: [ { produto: "Adesivo", qtd: 3, preco: 5 }, { produto: "Caneca", qtd: 1, preco: 29.9 } ] });
+db.pedidos.findOne({ _id: 9 })</pre>
+</div>
+
+<hr>
+
+<h2>5. Cardinalidade: quem aponta para quem</h2>
+
+<p><strong>Cardinalidade</strong> é o nome chique de uma pergunta simples: quantos de um lado se ligam a quantos do outro? Um cliente tem vários pedidos? Um pedido tem vários produtos? Um produto aparece em vários pedidos? A resposta define se você embute uma lista, um identificador, ou cria uma terceira coleção.</p>
+
+<p>No banco da Ana, os três casos convivem. Cada usuário é uma pessoa só (o <code>_id</code> é único). Cada usuário pode ter muitos pedidos. Cada pedido tem muitos itens, e cada produto aparece em muitos pedidos — esse último é o caso <strong>muitos para muitos</strong>, que ganha aula própria.</p>
+
+<pre class="file" data-file="tags.js">db.usuarios.find({ tags: "dev" })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: "dev" })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]</pre>
+
+<p>Note o filtro: você pediu <code>tags: "dev"</code>, um texto, e o MongoDB entrou na lista e comparou com cada elemento. É o comportamento de array na busca (aula <a href="arrays-campos.html">Arrays Dentro do Documento</a>). Um array de textos pequenos é barato; um array de documentos com dezenas de campos já pesa no documento e no índice.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Relação</th><th>Exemplo da loja</th><th>Desenho comum</th></tr>
+<tr><td>Um para um</td><td>Usuário e o endereço principal</td><td>O endereço embutido no usuário</td></tr>
+<tr><td>Um para poucos</td><td>Pedido e seus itens</td><td>Array de documentos dentro do pedido</td></tr>
+<tr><td>Um para muitos (sem limite)</td><td>Cliente e todos os pedidos</td><td><code>cliente_id</code> em cada pedido</td></tr>
+<tr><td>Muitos para muitos</td><td>Produtos e tags/categorias</td><td>Array de identificadores ou coleção de ligação</td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>As próximas aulas são exatamente estas linhas</strong>
+<p><a href="embed-vs-ref.html">Embutir × Referenciar</a> compara os dois mecanismos; <a href="one-to-many.html">Um para Muitos</a> mostra as três formas de fazer o caso mais comum; <a href="many-to-many.html">Muitos para Muitos</a> resolve o caso das tags e das matrículas. Aqui você só precisa saber reconhecer qual é o seu.</p>
+</div>
+
+<hr>
+
+<h2>6. O tamanho importa: 16 MB por documento</h2>
+
+<p>O MongoDB guarda o documento inteiro numa gaveta só, e a gaveta tem tamanho máximo: <strong>16 MB</strong>. Não é um número escolhido para atrapalhar; é o que cabe confortavelmente na memória do servidor junto com outros documentos. Um pedido com 118 bytes cabe 140 mil vezes nesse espaço. Já um array com milhões de leituras não cabe.</p>
+
+<p>Para ver o tamanho de um documento, use o operador de agregação <code>$bsonSize</code>, que devolve quantos bytes o documento ocupa no formato BSON (o JSON binário que o MongoDB usa para guardar — aula <a href="json-bson.html">JSON e BSON</a>).</p>
+
+<pre class="file" data-file="tamanho.js">db.pedidos.aggregate([{ $project: { tamanho: { $bsonSize: "$$ROOT" } } }])</pre>
+
+<dl class="anatomy">
+  <dt>.aggregate</dt><dd>o método que roda um <strong>pipeline</strong>: uma fila de estágios que transformam os documentos (aula <a href="aggregate.html">O Pipeline de Agregação</a>).</dd>
+  <dt>[ ]</dt><dd>o pipeline é uma lista — os estágios são executados na ordem em que aparecem.</dd>
+  <dt>$project</dt><dd>o estágio que escolhe e calcula campos da saída.</dd>
+  <dt>$bsonSize</dt><dd>a expressão que mede o tamanho, em bytes, do documento indicado.</dd>
+  <dt>$$ROOT</dt><dd>a variável que representa o documento inteiro, do jeito que chegou ao estágio.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.aggregate([{ $project: { tamanho: { $bsonSize: "$$ROOT" } } }])
+[ { _id: 1, tamanho: 118 }, { _id: 2, tamanho: 118 } ]</pre>
+
+<p>Cento e dezoito bytes para um pedido com um item. Um pedido com vinte itens teria uns 900 bytes. Para chegar aos 16 MB, seriam necessários quase 20 mil itens no <em>mesmo</em> pedido — algo que não acontece numa loja de camisetas, mas acontece num histórico de acessos, num chat ou num log. É por isso que a pergunta 3 ("quanto cresce?") decide o desenho.</p>
+
+<div class="warning">
+<strong>Lista sem limite é dívida</strong>
+<p>Se o array pode crescer para sempre, ele vai bater no teto — talvez em dois anos, mas vai. Pior: um documento grande é movido de lugar no disco quando cresce, e o índice que aponta para ele também engorda. Quando a lista não tem limite natural, ela vira uma coleção.</p>
+</div>
+
+<hr>
+
+<h2>7. Nome de campo é contrato</h2>
+
+<p>No MongoDB, o nome do campo faz parte do dado. <code>cidade</code>, <code>Cidade</code> e <code>CIDADE</code> são três campos diferentes. Acento conta, espaço conta (e é má ideia), ponto tem significado especial (separar caminho). Escolher o nome é decisão de modelagem, não detalhe.</p>
+
+<p>A Ana descobriu isso do jeito difícil: digitou <code>Cidade</code> com maiúscula numa consulta e recebeu uma tela vazia. Nenhum erro, nenhum aviso — só o silêncio de uma busca que não encontrou nada.</p>
+
+<pre class="file" data-file="maiuscula.js">db.usuarios.find({ Cidade: "São Paulo" })</pre>
+
+<pre class="term">loja> db.usuarios.find({ Cidade: "São Paulo" })
+
+loja> db.usuarios.find({ cidade: "são paulo" })
+
+loja></pre>
+
+<p>As duas consultas acima devolvem uma linha em branco, que é como o <code>mongosh</code> mostra um resultado vazio (aula <a href="find.html">find()</a>). A primeira errou a maiúscula; a segunda errou o acento. Nenhuma das duas é erro de sintaxe: o servidor entendeu o pedido, procurou e não achou.</p>
+
+<div class="tip">
+<strong>Um padrão para o fichário inteiro</strong>
+<p>Este guia usa nomes em minúsculas, sem acento, no singular quando o campo guarda um valor (<code>nome</code>, <code>preco</code>, <code>cidade</code>) e no plural quando guarda uma lista (<code>tags</code>, <code>itens</code>). Escolha um padrão e escreva-o no README do projeto. O próximo programador — muitas vezes você mesmo, seis meses depois — agradece.</p>
+</div>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>Os três tropeços abaixo foram reproduzidos no laboratório e as mensagens foram copiadas como saíram. Repare que dois deles <strong>não</strong> são erros de sintaxe: são desenhos que produzem resultado errado em silêncio.</p>
+
+<div class="cenario">
+<strong>Erro 1 — o documento passou de 16 MB</strong>
+<p>Aqui a Ana tentou guardar um texto gigante (17 milhões de caracteres) num documento. O servidor recusou antes de gravar:</p>
+<pre class="file" data-file="grande.js">db.logs.insertOne({ _id: 1, texto: "x".repeat(17 * 1000 * 1000) })</pre>
+<pre class="out">MongoServerError: BSONObj size: 17000127 (0x10366BF) is invalid. Size must be between 0 and 16793600(16MB) First element: insert: "logs"</pre>
+<p>Traduzindo: o objeto BSON ficou com 17.000.127 bytes (o <code>0x10366BF</code> é o mesmo número em hexadecimal) e o tamanho tem de ficar entre 0 e 16.793.600 bytes. O "First element: insert" é a primeira chave do comando que o shell enviou. A correção não é aumentar o limite — ele não é configurável: é <strong>mudar o desenho</strong>, quebrando o texto em vários documentos ou usando GridFS (aula <a href="gridfs.html">GridFS</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o campo com maiúscula não existe</strong>
+<p>Este é o mais traiçoeiro porque a tela não acusa nada:</p>
+<pre class="file" data-file="errado.js">db.usuarios.find({ Cidade: "São Paulo" })</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>Não há erro: <code>Cidade</code> é um campo que simplesmente não existe em nenhum documento, então nenhum casa. Antes de concluir que perdeu os dados, rode <code>db.usuarios.findOne()</code> e leia os nomes exatos. Uma variação desse erro é usar o plural errado: <code>db.usuario</code> em vez de <code>db.usuarios</code> — mesma tela vazia.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — gravar o item como texto em vez de lista</strong>
+<p>Aqui o desenho está errado, mas o MongoDB aceita: <code>itens</code> vira uma string, e a pergunta "quantas camisetas?" fica sem resposta.</p>
+<pre class="file" data-file="item-texto.js">db.pedidos.insertOne({ _id: 9, cliente: "Carla", itens: "Adesivo" });
+db.pedidos.findOne({ _id: 9 })</pre>
+<pre class="out">{ _id: 9, cliente: 'Carla', itens: 'Adesivo' }</pre>
+<p>Repare nas aspas simples em volta de <code>'Adesivo'</code>: é um texto, não uma lista. Agora qualquer consulta que use <code>itens.qtd</code> devolve vazio, e uma soma de quantidades soma zero. A gravação não falhou; o <strong>modelo</strong> falhou. A correção é regravar o documento com <code>itens: [ { produto: "Adesivo", qtd: 3, preco: 5 } ]</code> — e, em produção, criar uma validação com <a href="json-schema.html">JSON Schema</a> para o erro não voltar.</p>
+</div>
+
+<hr>
+
+<h2>9. Dois desenhos para o mesmo pedido</h2>
+
+<p>Existem várias formas de representar o mesmo fato. Conhecer duas é o que permite escolher com motivo.</p>
+
+<p><strong>Desenho A — tudo embutido.</strong> O pedido tem o nome do cliente, o endereço de entrega e a lista de itens com preço. Uma leitura mostra tudo. O endereço do cliente aparece repetido em cada pedido — e isso é bom: se ele mudar de casa, os pedidos antigos continuam com o endereço para onde a entrega realmente foi.</p>
+
+<p><strong>Desenho B — referências.</strong> O pedido guarda só <code>cliente_id</code> e a lista de itens com <code>produto_id</code>. O nome e o endereço vivem na coleção <code>clientes</code>; o preço atual, na coleção <code>produtos</code>. O documento fica pequeno e não repete nada, mas a tela precisa de duas ou três consultas para montar a resposta.</p>
+
+<pre class="file" data-file="projecao.js">db.usuarios.find({}, { nome: 1, cidade: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, cidade: 1, _id: 0 })
+[
+  { nome: 'Ana', cidade: 'São Paulo' },
+  { nome: 'Bruno', cidade: 'Rio de Janeiro' },
+  { nome: 'Carla', cidade: 'São Paulo' }
+]</pre>
+
+<p>A projeção acima é a versão pequena do desenho B: em vez de trazer o documento inteiro, você pede só os campos que a tela usa. Ela não substitui a modelagem, mas reduz o custo de rede e deve ser combinada com ela. Um documento de 118 bytes não parece problema; multiplicado por 50 mil pedidos por dia, cada campo a mais é banda e memória.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Critério</th><th>Desenho A (embutido)</th><th>Desenho B (referências)</th></tr>
+<tr><td>Consultas para montar a tela do pedido</td><td>1</td><td>2 ou 3 (ou um <code>$lookup</code>)</td></tr>
+<tr><td>Atualizar o endereço do cliente</td><td>Repetir em cada pedido</td><td>Um documento só</td></tr>
+<tr><td>Tamanho do documento</td><td>Cresce com a repetição</td><td>Pequeno e previsível</td></tr>
+<tr><td>Histórico fiel do que foi vendido</td><td>Sim, o preço fica gravado</td><td>Só se você copiar o preço para o item</td></tr>
+<tr><td>Risco principal</td><td>Bater no teto de 16 MB</td><td>Referência quebrada e consulta extra</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="out: { nome: 'Ana', cidade: 'São Paulo' } semerro">
+<p class="try-task"><strong>Missão:</strong> a busca abaixo traz os documentos completos. Use uma <strong>projeção</strong> para mostrar só <code>nome</code> e <code>cidade</code>, sem o <code>_id</code>, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ tags: "dev" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ tags: "dev" }, { nome: 1, cidade: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida da modelagem</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Decisão</th><th>Pergunta que responde</th><th>Sinal de que está errado</th></tr>
+<tr><td>Embutir um documento</td><td>Ele é sempre lido junto com o pai?</td><td>Você atualiza o mesmo dado em vários lugares</td></tr>
+<tr><td>Embutir uma lista</td><td>A lista tem tamanho natural pequeno?</td><td>O array cresce sem limite</td></tr>
+<tr><td>Referenciar com <code>_id</code></td><td>O dado é reutilizado e muda?</td><td>Você faz <code>$lookup</code> em quase toda tela</td></tr>
+<tr><td>Criar coleção de ligação</td><td>A relação é muitos para muitos com dados próprios?</td><td>Arrays duplicados em dois lados, sempre fora de sincronia</td></tr>
+<tr><td>Copiar um valor (snapshot)</td><td>O valor do dia precisa ficar registrado?</td><td>Você não sabe se o preço é o de hoje ou o da venda</td></tr>
+<tr><td>Separar em outra coleção</td><td>O dado cresce sem limite?</td><td>Documento perto de 16 MB</td></tr>
+<tr><td>Projetar só alguns campos</td><td>A tela precisa de tudo?</td><td>Tráfego alto com campos que ninguém lê</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual é o critério mais importante para decidir se um dado fica embutido no documento?</p><label><input type="radio" name="q1"> se o dado é bonito</label><label><input type="radio" name="q1"> se o dado é lido junto com o documento pai</label><label><input type="radio" name="q1"> se o dado tem acento</label><label><input type="radio" name="q1"> se o dado é um texto</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Um pedido guarda <code>itens: [ { produto: "Camiseta", qtd: 1 } ]</code>. Como buscar os pedidos que têm Camiseta?</p><label><input type="radio" name="q2"> <code>find({ item: "Camiseta" })</code></label><label><input type="radio" name="q2"> <code>find({ itens: "Camiseta.qtd" })</code></label><label><input type="radio" name="q2"> <code>find({ "itens.produto": "Camiseta" })</code></label><label><input type="radio" name="q2"> não é possível buscar dentro de um array</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que acontece ao tentar gravar um documento de 17 MB?</p><label><input type="radio" name="q3"> o servidor recusa com erro de tamanho BSON inválido</label><label><input type="radio" name="q3"> o MongoDB divide o documento em dois automaticamente</label><label><input type="radio" name="q3"> o documento é gravado, mas sem os últimos campos</label><label><input type="radio" name="q3"> o limite é de 64 MB, então grava</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos.<input data-answer="findOne">({ _id: 1 })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><strong>Modelar</strong> é decidir os campos, os tipos e o que fica dentro do quê — antes de gravar o primeiro documento.</li>
+  <li>A regra prática do MongoDB: <strong>o que é lido junto fica junto</strong>; o que muda muito e é reutilizado vira referência.</li>
+  <li>Três perguntas decidem o desenho: quem lê, com que frequência muda e quanto cresce.</li>
+  <li>Cardinalidade é a contagem das ligações: um para um, um para muitos e muitos para muitos.</li>
+  <li>Um documento não pode passar de <strong>16 MB</strong>; o erro real é <code>BSONObj size … is invalid. Size must be between 0 and 16793600(16MB)</code>.</li>
+  <li><code>$bsonSize</code> mede o documento; um pedido simples deste guia tem 118 bytes.</li>
+  <li>Nome de campo diferencia maiúsculas, acentos e plural: <code>Cidade</code> não acha <code>cidade</code> e não dá erro.</li>
+  <li>A <strong>projeção</strong> (<code>{ nome: 1, cidade: 1, _id: 0 }</code>) reduz o que trafega e faz parte do desenho.</li>
+  <li>Nenhum desenho é de graça: embutir economiza consultas e gasta espaço; referenciar economiza espaço e gasta consultas.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

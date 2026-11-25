@@ -980,3 +980,6 @@ figcaption { margin-top: 8px; font-size: .92rem; color: var(--muted); line-heigh
 .trymongosh .try-err { color: var(--bad); font: 13px/1.6 ui-monospace, monospace; margin-top: 6px; }
 .trymongosh .try-check.ok, .trymongosh .try-task.ok { outline: 2px solid var(--ok); }
 @media (max-width: 600px) { .trymongosh { padding: 4px 10px 12px; } }
+
+/* token longo (connection string, URL) dentro do exercício de completar */
+.ex-code { overflow-wrap: anywhere; }

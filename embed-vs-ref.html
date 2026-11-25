@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Embutir × Referenciar — duas formas de ligar dados | Guia MongoDB</title>
+<meta name="description" content="Embutir ou referenciar no MongoDB, para quem nunca usou banco: o documento completo contra o bilhete com o _id, o custo de atualizar, o custo de espaço e o $lookup explicado.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Embutir × Referenciar</span></h1>
+
+<p class="intro">A <strong>Ana</strong> tem dois jeitos de anotar o endereço de entrega na ficha do pedido. No primeiro, ela copia o endereço inteiro dentro da ficha: quem lê o pedido já sabe para onde entregar. No segundo, ela escreve só "cliente nº 1" e mantém o endereço numa ficha separada, na gaveta de clientes. O primeiro jeito se chama <strong>embutir</strong>; o segundo, <strong>referenciar</strong>. Os dois funcionam, os dois têm preço, e escolher errado custa consultas extras ou dados desatualizados. Nesta aula você vai ver os dois desenhos com documentos reais, atualizar um endereço nos dois e descobrir o que acontece quando a referência aponta para uma ficha que não existe.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é <strong>embutir</strong> um documento e como ele aparece na saída do <code>mongosh</code>.</li>
+  <li>O que é <strong>referenciar</strong> e por que o campo se chama <code>cliente_id</code> e não <code>cliente</code>.</li>
+  <li>Como fazer a "junção" de duas coleções com <code>$lookup</code> e por que isso <strong>não</strong> é um JOIN.</li>
+  <li>O custo de atualizar um dado repetido: três documentos contra um.</li>
+  <li>O custo de espaço medido de verdade, com <code>$bsonSize</code>.</li>
+  <li>O que é uma <strong>referência órfã</strong> e por que o MongoDB não reclama dela.</li>
+  <li>O erro silencioso de comparar <code>ObjectId</code> com texto.</li>
+  <li>Uma regra de decisão em quatro perguntas, com tabela de "qual usar".</li>
+  <li>Os três enganos reais desta aula, com a saída que eles produzem.</li>
+  <li>Quando vale copiar um valor de propósito (o preço do dia da venda).</li>
+</ul>
+</div>
+
+<p>As saídas abaixo foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>). As coleções <code>clientes</code>, <code>pedidos_ref</code> e <code>pedidos_emb</code> foram criadas para esta aula; as caixas "Experimente" rodam no simulador do <code>mongosh</code> com o banco padrão do guia.</p>
+
+<hr>
+
+<h2>1. A ideia: dentro da ficha ou um bilhete para outra ficha</h2>
+
+<p>Pense no fichário de uma clínica. Na ficha de cada consulta, a recepcionista pode escrever o nome, o telefone e o endereço do paciente <em>de novo</em>, toda vez. A ficha fica autossuficiente: quem pega aquela folha sabe tudo. O problema aparece quando o paciente muda de telefone — é preciso corrigir em todas as fichas antigas, e basta esquecer uma para o cadastro virar uma bagunça.</p>
+
+<p>A alternativa é a ficha da consulta trazer apenas o número do prontuário: "paciente nº 42". O telefone e o endereço ficam numa ficha única, a do prontuário. Mudou o telefone? Uma correção. Mas agora, para ligar para o paciente, a recepcionista precisa de <strong>duas</strong> folhas: a da consulta e a do prontuário.</p>
+
+<p>No MongoDB é exatamente assim. <strong>Embutir</strong> é copiar o documento para dentro do outro. <strong>Referenciar</strong> é guardar o <code>_id</code> do outro e buscar depois. A decisão não é de gosto: é sobre qual operação você faz mais — ler tudo de uma vez ou manter um dado único e atualizado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na clínica</th><th>No MongoDB</th></tr>
+<tr><td>Copiar telefone e endereço em cada ficha de consulta</td><td><strong>Embutir</strong>: <code>endereco: { rua: "…", cidade: "…" }</code></td></tr>
+<tr><td>Escrever "paciente nº 42" na ficha</td><td><strong>Referenciar</strong>: <code>cliente_id: 1</code></td></tr>
+<tr><td>O prontuário único, na gaveta de pacientes</td><td>A coleção <code>clientes</code></td></tr>
+<tr><td>Pegar as duas folhas para responder</td><td><code>$lookup</code>, a junção feita na hora da leitura</td></tr>
+<tr><td>Corrigir o telefone em um lugar só</td><td><code>updateOne()</code> no documento referenciado</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>As duas coisas convivem</strong>
+<p>Não é preciso escolher um desenho para o banco inteiro. O mesmo pedido pode embutir os itens (que só existem ali) e referenciar o cliente (que existe fora). Modelagem é decisão por campo, não por projeto.</p>
+</div>
+
+<hr>
+
+<h2>2. Embutir: o pedido que já traz tudo</h2>
+
+<p>O banco padrão do guia já tem um exemplo de embutir: o pedido guarda a lista de itens. O documento responde sozinho "o que foi vendido".</p>
+
+<pre class="file" data-file="embutido.js">db.pedidos.findOne({ _id: 1 })</pre>
+
+<dl class="anatomy">
+  <dt>db.pedidos</dt><dd>a coleção onde o documento mora. Tudo o que está dentro das chaves viaja junto com ele, numa leitura só.</dd>
+  <dt>.findOne()</dt><dd>devolve um documento, não uma lista. É o método certo quando você já sabe o identificador.</dd>
+  <dt>{ _id: 1 }</dt><dd>o filtro pelo número da ficha. Sem ele, viria o primeiro documento da coleção, que pode não ser o que você quer.</dd>
+  <dt>itens: [ { … } ]</dt><dd>o campo embutido: um <strong>array de documentos</strong>. Cada item tem seus próprios campos e não existe fora do pedido.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.findOne({ _id: 1 })
+{
+  _id: 1,
+  cliente: 'Ana',
+  status: 'entregue',
+  itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+}</pre>
+
+<p>Repare que o nome da cliente está ali como texto: <code>cliente: 'Ana'</code>. Esse é um caso de embutir que costuma enganar. O nome não é do pedido — é da pessoa. Copiá-lo para o pedido é <strong>repetir dado</strong>, assunto da aula <a href="dados-repetidos.html">Quando Repetir Dados</a>. Há um motivo legítimo para repetir (o nome que estava na nota fiscal), mas não é o mesmo motivo de guardar os itens.</p>
+
+<p>A vantagem de embutir é direta: uma consulta, uma resposta, nenhuma coordenação. A desvantagem também é direta: o dado repetido precisa ser atualizado em todos os lugares, e o documento cresce. Um pedido com 20 itens e o endereço completo passa de 900 bytes — ainda pouco, mas é 14 vezes o pedido simples que você acabou de ver.</p>
+
+<div class="trymongosh" data-goal="cmd:insertOne outre:endereco: \{ semerro">
+<p class="try-task"><strong>Missão:</strong> o cliente abaixo guarda o endereço como um texto solto. Troque para um <strong>documento embutido</strong> com <code>rua</code> e <code>cidade</code>, e mostre a ficha gravada.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertOne({ _id: 1, nome: "Ana", endereco: "Rua das Acácias, 12" });
+db.clientes.findOne({ _id: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertOne({ _id: 1, nome: "Ana", endereco: { rua: "Rua das Acácias, 12", cidade: "São Paulo" } });
+db.clientes.findOne({ _id: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>3. Referenciar: o bilhete com o número da ficha</h2>
+
+<p>No desenho referenciado, cada informação mora num lugar só. O cliente tem nome, e-mail e endereço. O pedido tem o <strong>número</strong> do cliente, não o nome.</p>
+
+<pre class="file" data-file="clientes.js">db.clientes.insertMany([
+  { _id: 1, nome: "Ana", email: "ana@notebook",
+    endereco: { rua: "Rua das Acácias, 12", cidade: "São Paulo", cep: "01000-000" } },
+  { _id: 2, nome: "Bruno", email: "bruno@exemplo.com",
+    endereco: { rua: "Av. Atlântica, 500", cidade: "Rio de Janeiro", cep: "22000-000" } }
+])
+
+db.pedidos_ref.insertMany([
+  { _id: 1, cliente_id: 1, status: "entregue", total: 49.9 },
+  { _id: 2, cliente_id: 2, status: "pendente", total: 59.8 }
+])</pre>
+
+<dl class="anatomy">
+  <dt>clientes</dt><dd>a coleção que é a <strong>fonte da verdade</strong> do cadastro. O nome e o endereço existem uma vez só.</dd>
+  <dt>_id: 1</dt><dd>o identificador que o outro lado vai citar. Aqui usamos números para facilitar a leitura; em produção o normal é <code>ObjectId</code>.</dd>
+  <dt>cliente_id</dt><dd>o <strong>bilhete</strong>: um campo que guarda o <code>_id</code> do cliente. O sufixo <code>_id</code> é convenção — deixa claro que aquilo é uma ligação, não um nome.</dd>
+  <dt>total: 49.9</dt><dd>um valor que pertence ao pedido e não ao cliente. Fica onde é lido.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos_ref.find()
+[
+  { _id: 1, cliente_id: 1, status: 'entregue', total: 49.9 },
+  { _id: 2, cliente_id: 2, status: 'pendente', total: 59.8 }
+]
+
+loja> db.clientes.findOne({ _id: 1 })
+{
+  _id: 1,
+  nome: 'Ana',
+  email: 'ana@notebook',
+  endereco: { rua: 'Rua das Acácias, 12', cidade: 'São Paulo', cep: '01000-000' }
+}</pre>
+
+<p>Agora a tela do pedido precisa de duas leituras: uma no pedido, outra no cliente. Se a tela mostra uma lista de pedidos, é pior: uma leitura para os pedidos e mais uma para cada cliente diferente, ou uma agregação que junta tudo. Esse é o preço que você paga em consultas para não pagar em atualização.</p>
+
+<div class="trymongosh" data-goal="outre:cliente_id: 1[,\s}] semerro">
+<p class="try-task"><strong>Missão:</strong> a busca abaixo traz o pedido do cliente <code>2</code>. Traga só o <strong>pedido do cliente 1</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos_ref.find({ cliente_id: 2 })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos_ref.find({ cliente_id: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>4. Juntar as duas na hora da leitura: <code>$lookup</code></h2>
+
+<p>Quando você precisa das duas coleções num resultado só, o MongoDB tem o estágio <code>$lookup</code>, dentro do pipeline de agregação. Ele pega o valor de um campo do documento atual e procura documentos com o mesmo valor na outra coleção, colocando o resultado num campo novo.</p>
+
+<pre class="file" data-file="lookup.js">db.pedidos_ref.aggregate([
+  { $lookup: {
+      from: "clientes",
+      localField: "cliente_id",
+      foreignField: "_id",
+      as: "cliente"
+  } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>.aggregate([ … ])</dt><dd>o método que roda uma fila de estágios. Diferente do <code>find()</code>, ele pode transformar e combinar documentos.</dd>
+  <dt>$lookup</dt><dd>o estágio da junção: "para cada documento que passa por aqui, busque na outra coleção".</dd>
+  <dt>from: "clientes"</dt><dd>a coleção do outro lado. É o <strong>nome</strong> da coleção, entre aspas.</dd>
+  <dt>localField: "cliente_id"</dt><dd>o campo do documento atual — o bilhete.</dd>
+  <dt>foreignField: "_id"</dt><dd>o campo do outro lado que deve ter o mesmo valor. Aqui, o identificador do cliente.</dd>
+  <dt>as: "cliente"</dt><dd>o nome do campo novo que vai receber o resultado. Sempre um <strong>array</strong>, mesmo quando só um documento casa.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos_ref.aggregate([{ $lookup: { from: "clientes", localField: "cliente_id", foreignField: "_id", as: "cliente" } }])
+[
+  {
+    _id: 1,
+    cliente_id: 1,
+    status: 'entregue',
+    total: 49.9,
+    cliente: [
+      {
+        _id: 1,
+        nome: 'Ana',
+        email: 'ana@notebook',
+        endereco: {
+          rua: 'Rua das Acácias, 12',
+          cidade: 'São Paulo',
+          cep: '01000-000'
+        }
+      }
+    ]
+  },
+  {
+    _id: 2,
+    cliente_id: 2,
+    status: 'pendente',
+    total: 59.8,
+    cliente: [
+      {
+        _id: 2,
+        nome: 'Bruno',
+        email: 'bruno@exemplo.com',
+        endereco: {
+          rua: 'Av. Atlântica, 500',
+          cidade: 'Rio de Janeiro',
+          cep: '22000-000'
+        }
+      }
+    ]
+  }
+]</pre>
+
+<p>O resultado tem o documento inteiro dentro de um array de um elemento. Na prática quase sempre se acrescenta <code>$unwind</code> para "desembrulhar" esse array e <code>$project</code> para escolher só o que a tela mostra:</p>
+
+<pre class="file" data-file="lookup2.js">db.pedidos_ref.aggregate([
+  { $lookup: { from: "clientes", localField: "cliente_id", foreignField: "_id", as: "cliente" } },
+  { $unwind: "$cliente" },
+  { $project: { _id: 0, status: 1, "cliente.nome": 1, "cliente.endereco.cidade": 1 } }
+])</pre>
+
+<pre class="term">loja> db.pedidos_ref.aggregate([{ $lookup: { from: "clientes", localField: "cliente_id", foreignField: "_id", as: "cliente" } }, { $unwind: "$cliente" }, { $project: { _id: 0, status: 1, "cliente.nome": 1, "cliente.endereco.cidade": 1 } }])
+[
+  {
+    status: 'entregue',
+    cliente: { nome: 'Ana', endereco: { cidade: 'São Paulo' } }
+  },
+  {
+    status: 'pendente',
+    cliente: { nome: 'Bruno', endereco: { cidade: 'Rio de Janeiro' } }
+  }
+]</pre>
+
+<div class="warning">
+<strong><code>$lookup</code> não é um JOIN</strong>
+<p>Um JOIN de SQL é resolvido pelo planejador do banco, com índices dos dois lados, e pode ser muito rápido. O <code>$lookup</code> é uma segunda consulta feita <em>para cada documento</em> que chega ao estágio. Se a coleção do outro lado não tiver índice no <code>foreignField</code>, o MongoDB varre a coleção inteira a cada pedido. Com 10 pedidos, ninguém nota; com 100 mil, o relatório não termina. Aula de índices: <a href="createIndex.html">createIndex()</a>.</p>
+</div>
+
+<hr>
+
+<h2>5. O custo de atualizar</h2>
+
+<p>A Ana mudou de casa: saiu da rua das Acácias, 12, e foi para o número 20. No desenho embutido, o endereço estava copiado em três pedidos. No desenho referenciado, ele existe uma vez só. Veja a diferença no resultado dos dois comandos.</p>
+
+<pre class="file" data-file="atualiza-emb.js">db.pedidos_emb.updateMany(
+  { cliente: "Ana" },
+  { $set: { "endereco.rua": "Rua das Acácias, 20" } }
+)</pre>
+
+<pre class="term">loja> db.pedidos_emb.updateMany({ cliente: "Ana" }, { $set: { "endereco.rua": "Rua das Acácias, 20" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 3,
+  upsertedCount: 0
+}
+
+loja> db.clientes.updateOne({ _id: 1 }, { $set: { "endereco.rua": "Rua das Acácias, 20" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}</pre>
+
+<p><code>matchedCount: 3</code> e <code>modifiedCount: 3</code> querem dizer que três documentos casaram e três foram realmente alterados. No desenho referenciado, <code>matchedCount: 1</code>: um documento. Menos trabalho, menos chance de esquecer um. O preço aparece na leitura: quem lê o pedido antigo vê o endereço novo, e não o endereço para onde a entrega foi de fato.</p>
+
+<p>Esse detalhe importa para documentos históricos. Se a nota fiscal precisa mostrar o endereço de entrega do dia, referenciar é <strong>errado</strong> — porque o cadastro muda e o passado muda junto. Nesse caso, copie o endereço para o pedido de propósito. É o padrão <em>snapshot</em>, e ele é tão legítimo quanto referenciar; a diferença é que você sabe por que copiou.</p>
+
+<div class="trymongosh" data-goal="cmd:insertOne outre:cliente_id: 1 semerro">
+<p class="try-task"><strong>Missão:</strong> crie um cliente novo (a Carla, <code>_id: 3</code>) e um pedido dela que <strong>referencie</strong> o cliente pelo <code>_id</code>, no campo <code>cliente_id</code>. Depois mostre o pedido.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertOne({ _id: 3, nome: "Carla", endereco: { rua: "Rua do Sol, 8", cidade: "São Paulo" } });
+db.pedidos_ref.insertOne({ _id: 3, cliente: "Carla", status: "pendente", total: 5 });
+db.pedidos_ref.findOne({ _id: 3 })</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertOne({ _id: 3, nome: "Carla", endereco: { rua: "Rua do Sol, 8", cidade: "São Paulo" } });
+db.pedidos_ref.insertOne({ _id: 3, cliente_id: 3, status: "pendente", total: 5 });
+db.pedidos_ref.findOne({ _id: 3 })</pre>
+</div>
+
+<hr>
+
+<h2>6. O custo de espaço, medido</h2>
+
+<p>O argumento de que "embutir ocupa mais espaço" é fácil de repetir e difícil de sentir. Vamos medir. O operador <code>$bsonSize</code> devolve o tamanho do documento em bytes, no formato BSON que o MongoDB usa por baixo do JSON (aula <a href="json-bson.html">JSON e BSON</a>).</p>
+
+<pre class="file" data-file="tamanhos.js">db.pedidos_emb.aggregate([{ $project: { tamanho: { $bsonSize: "$$ROOT" } } }])</pre>
+
+<pre class="term">loja> db.pedidos_emb.aggregate([{ $project: { tamanho: { $bsonSize: "$$ROOT" } } }])
+[
+  { _id: 1, tamanho: 120 },
+  { _id: 2, tamanho: 120 },
+  { _id: 3, tamanho: 119 }
+]
+
+loja> db.pedidos_ref.aggregate([{ $match: { _id: { $in: [1, 2] } } }, { $project: { tamanho: { $bsonSize: "$$ROOT" } } }])
+[ { _id: 1, tamanho: 66 }, { _id: 2, tamanho: 66 } ]</pre>
+
+<p>Cento e vinte bytes contra sessenta e seis: o pedido embutido é quase o dobro. Parece pouco — e é, num documento. Mas o raciocínio escala: 100 mil pedidos embutidos guardam o mesmo endereço 100 mil vezes. Se o cliente tem nome, e-mail, três linhas de endereço e um telefone, são 150 bytes repetidos por pedido; em 100 mil pedidos, 15 MB de dado que só precisava existir uma vez.</p>
+
+<p>Há também o efeito nos índices. Cada índice guarda as chaves que você escolheu <em>mais</em> o identificador do documento. Índice em campo que fica dentro de um array (multikey) tem uma entrada por elemento; índice em campo repetido em muitos documentos tem muitas entradas. Índice ocupa disco e memória, e cada escrita precisa atualizá-lo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operação</th><th>Embutido</th><th>Referenciado</th></tr>
+<tr><td>Ler a tela com cliente + pedido</td><td>1 leitura</td><td>2 leituras (ou 1 <code>$lookup</code>)</td></tr>
+<tr><td>Atualizar o endereço</td><td>N documentos</td><td>1 documento</td></tr>
+<tr><td>Espaço por pedido</td><td>120 bytes (medido)</td><td>66 bytes + 1 cliente (medido)</td></tr>
+<tr><td>Risco de esquecer uma cópia</td><td>Alto</td><td>Nenhum</td></tr>
+<tr><td>Risco de referência quebrada</td><td>Nenhum</td><td>Existe (seção 8)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. Regra de decisão em quatro perguntas</h2>
+
+<p>Depois de ver os dois lados, a escolha fica mecânica. Faça as perguntas na ordem; a primeira resposta "não" já decide.</p>
+
+<ol>
+  <li><strong>Esse dado existe em outro lugar?</strong> Se o dado só faz sentido ali (os itens do pedido), embuta. Se é uma entidade própria (o cliente), referencie.</li>
+  <li><strong>A lista pode crescer sem limite?</strong> Se sim, referencie: o teto de 16 MB não perdoa.</li>
+  <li><strong>O valor precisa ficar congelado no tempo?</strong> Se é o preço ou o endereço do dia da venda, copie de propósito, mesmo que já exista em outro lugar.</li>
+  <li><strong>Você lê esse dado em quase toda tela?</strong> Se sim e a lista é pequena, embutir economiza consultas; se a resposta é "só às vezes", a consulta extra não dói.</li>
+</ol>
+
+<p>Perceba que a pergunta 3 é a única que autoriza repetir. Ela não é uma exceção à regra — é outro requisito. Quando não há motivo histórico, repetir é dívida.</p>
+
+<hr>
+
+<h2>8. Quando a referência quebra</h2>
+
+<p>Referenciar troca um problema por outro. O MongoDB não tem chave estrangeira: nada impede que um pedido aponte para o cliente <code>99</code> que não existe. A ligação é uma convenção sua, e as falhas são silenciosas.</p>
+
+<pre class="file" data-file="orfao.js">db.pedidos_ref.insertOne({ _id: 3, cliente_id: 99, status: "pendente", total: 10 })
+
+db.pedidos_ref.aggregate([
+  { $match: { _id: 3 } },
+  { $lookup: { from: "clientes", localField: "cliente_id", foreignField: "_id", as: "cliente" } }
+])</pre>
+
+<pre class="term">loja> db.pedidos_ref.aggregate([{ $match: { _id: 3 } }, { $lookup: { from: "clientes", localField: "cliente_id", foreignField: "_id", as: "cliente" } }])
+[
+  {
+    _id: 3,
+    cliente_id: 99,
+    status: 'pendente',
+    total: 10,
+    cliente: []
+  }
+]</pre>
+
+<p>O <code>$lookup</code> não reclama: devolve um array vazio. Na tela, isso vira "cliente não encontrado" ou, pior, um espaço em branco que ninguém percebe. Detectar órfãos é trabalho seu: uma agregação com <code>$match</code> em <code>cliente: { $size: 0 }</code> lista todos os pedidos sem dono.</p>
+
+<p>O segundo engano é mais sutil e não tem a ver com existir ou não: é o <strong>tipo</strong>. Um <code>ObjectId</code> não é igual a um texto, mesmo que o texto contenha exatamente os mesmos caracteres.</p>
+
+<pre class="file" data-file="tipo.js">db.clientes.insertOne({ _id: ObjectId("6650a1b2c3d4e5f60718293a"), nome: "Carla" })
+
+db.pedidos_ref.insertOne({ _id: 4, cliente_id: "6650a1b2c3d4e5f60718293a", status: "pendente", total: 5 })</pre>
+
+<pre class="term">loja> db.pedidos_ref.aggregate([{ $match: { _id: 4 } }, { $lookup: { from: "clientes", localField: "cliente_id", foreignField: "_id", as: "cliente" } }])
+[
+  {
+    _id: 4,
+    cliente_id: '6650a1b2c3d4e5f60718293a',
+    status: 'pendente',
+    total: 5,
+    cliente: []
+  }
+]</pre>
+
+<p>Repare nas aspas: <code>'6650a1b2c3d4e5f60718293a'</code> é texto. O cliente existe, o valor é "o mesmo", mas o tipo é outro — e a comparação do MongoDB é sensível ao tipo. A ligação não acontece e nada avisa. A correção é usar <code>ObjectId("…")</code> nos dois lados, sem aspas em volta.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três enganos, todos reproduzidos no laboratório. Note que nenhum deles é erro de sintaxe: os três <strong>rodam sem mensagem</strong> e devolvem resultado errado.</p>
+
+<div class="cenario">
+<strong>Erro 1 — a referência órfã</strong>
+<p>O pedido aponta para um cliente que foi removido (ou nunca existiu):</p>
+<pre class="file" data-file="orfao2.js">db.pedidos_ref.aggregate([{ $lookup: { from: "clientes", localField: "cliente_id", foreignField: "_id", as: "cliente" } }, { $match: { cliente: { $size: 0 } } }])</pre>
+<pre class="out">[ { _id: 3, cliente_id: 99, status: 'pendente', total: 10, cliente: [] } ]</pre>
+<p>Nenhuma mensagem de erro: a consulta <em>encontra</em> o problema, mas só porque você pediu. Em produção, rode essa verificação de tempos em tempos e, antes de apagar um cliente, decida o que fazer com os pedidos dele (apagar junto, arquivar ou manter o nome copiado).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>ObjectId</code> gravado como texto</strong>
+<p>Aqui o valor é idêntico caractere por caractere, mas o tipo não:</p>
+<pre class="file" data-file="tipo2.js">db.pedidos_ref.insertOne({ _id: 4, cliente_id: "6650a1b2c3d4e5f60718293a", total: 5 })</pre>
+<pre class="out">{ acknowledged: true, insertedId: 4 }</pre>
+<p>A gravação passa, porque o campo aceita qualquer coisa. A leitura com <code>$lookup</code> devolve <code>cliente: []</code>. Compare com <code>db.clientes.findOne()</code> e olhe a saída: <code>ObjectId('6650a1b2c3d4e5f60718293a')</code>, sem aspas. Gravar sempre o mesmo tipo nos dois lados é parte do desenho — e uma validação com <a href="json-schema.html">JSON Schema</a> impede o texto de entrar.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o nome da coleção no <code>$lookup</code></strong>
+<p>O clássico: a coleção se chama <code>clientes</code>, mas você escreveu <code>cliente</code> no <code>from</code>.</p>
+<pre class="file" data-file="colecao.js">db.pedidos_ref.aggregate([{ $lookup: { from: "cliente", localField: "cliente_id", foreignField: "_id", as: "cliente" } }])</pre>
+<pre class="out">[
+  { _id: 1, cliente_id: 1, status: 'entregue', total: 49.9, cliente: [] },
+  { _id: 2, cliente_id: 2, status: 'pendente', total: 59.8, cliente: [] }
+]</pre>
+<p>Array vazio em todos os documentos, sem erro. Confira os nomes com <code>show collections</code> (aula <a href="show-dbs.html">show dbs e show collections</a>) e lembre que <code>from</code> é o nome da <strong>coleção</strong>, não o nome do campo que você quer.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida: embutir ou referenciar</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Escolha</th><th>Por quê</th></tr>
+<tr><td>Itens de um pedido</td><td>Embutir (array de documentos)</td><td>Só existem ali; lidos juntos; lista curta</td></tr>
+<tr><td>Endereço atual do cliente</td><td>Referenciar</td><td>Muda e é usado em muitas telas</td></tr>
+<tr><td>Endereço da entrega já feita</td><td>Copiar (snapshot)</td><td>Precisa ficar congelado no tempo</td></tr>
+<tr><td>Preço do produto no pedido</td><td>Copiar (snapshot)</td><td>O preço de hoje não vale para a venda de ontem</td></tr>
+<tr><td>Histórico de acessos</td><td>Coleção separada com <code>usuario_id</code></td><td>Cresce sem limite</td></tr>
+<tr><td>Comentários de um post (poucos)</td><td>Embutir</td><td>Lidos junto com o post</td></tr>
+<tr><td>Comentários de um post (milhares)</td><td>Referenciar</td><td>Estouraria o limite de 16 MB</td></tr>
+<tr><td>Categoria de um produto (uma)</td><td>Copiar o nome ou referenciar</td><td>Se o nome muda, referencie; se é fixo, copie</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Para que serve</th></tr>
+<tr><td><code>db.pedidos.findOne({ _id: 1 })</code></td><td>ver um documento embutido inteiro</td></tr>
+<tr><td><code>db.pedidos_ref.find({ cliente_id: 1 })</code></td><td>buscar pela referência (precisa de índice para ser rápido)</td></tr>
+<tr><td><code>$lookup</code></td><td>juntar duas coleções na leitura, com <code>from</code>, <code>localField</code>, <code>foreignField</code> e <code>as</code></td></tr>
+<tr><td><code>$unwind</code></td><td>transformar o array devolvido pelo <code>$lookup</code> em um documento</td></tr>
+<tr><td><code>$bsonSize</code></td><td>medir o tamanho do documento em bytes</td></tr>
+<tr><td><code>{ $size: 0 }</code></td><td>achar referências que não casaram com nada</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que significa <strong>referenciar</strong> um cliente dentro de um pedido?</p><label><input type="radio" name="q1"> copiar o nome e o endereço do cliente para o pedido</label><label><input type="radio" name="q1"> guardar no pedido o <code>_id</code> do cliente</label><label><input type="radio" name="q1"> criar uma cópia da coleção de clientes</label><label><input type="radio" name="q1"> apagar o cliente depois de usar</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Por que o <code>$lookup</code> pode ficar lento numa coleção grande?</p><label><input type="radio" name="q2"> porque ele apaga os documentos antigos</label><label><input type="radio" name="q2"> porque ele só funciona com <code>ObjectId</code></label><label><input type="radio" name="q2"> porque é uma segunda consulta para cada documento que chega ao estágio</label><label><input type="radio" name="q2"> porque o MongoDB não tem agregação</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Um pedido aponta para <code>cliente_id: "abc"</code> (texto) e a coleção <code>clientes</code> tem <code>_id: ObjectId("abc…")</code>. O que o <code>$lookup</code> devolve?</p><label><input type="radio" name="q3"> um array vazio, sem mensagem de erro</label><label><input type="radio" name="q3"> um erro de tipo</label><label><input type="radio" name="q3"> o cliente certo, porque o texto é igual</label><label><input type="radio" name="q3"> todos os clientes da coleção</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos_ref.aggregate([{ <input data-answer="$lookup">: { from: "clientes", localField: "cliente_id", foreignField: "_id", as: "cliente" } }])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><strong>Embutir</strong> é colocar o documento dentro do outro: uma leitura resolve, mas o dado se repete.</li>
+  <li><strong>Referenciar</strong> é guardar o <code>_id</code> do outro documento: nada se repete, mas a leitura precisa de duas consultas.</li>
+  <li><code>$lookup</code> junta as coleções na hora da leitura e <strong>não é um JOIN</strong>: ele consulta a outra coleção documento por documento.</li>
+  <li>Atualizar dado embutido custa N documentos (<code>modifiedCount: 3</code>); atualizar dado referenciado custa um (<code>modifiedCount: 1</code>).</li>
+  <li>Medido com <code>$bsonSize</code>: o pedido embutido tinha 120 bytes; o referenciado, 66.</li>
+  <li>O MongoDB não tem chave estrangeira: uma referência para <code>_id</code> inexistente devolve <code>cliente: []</code>, sem erro.</li>
+  <li>Os tipos importam: <code>ObjectId("…")</code> não casa com <code>"…"</code> em texto.</li>
+  <li>Copiar um valor de propósito é correto quando ele precisa ficar congelado (preço e endereço da venda).</li>
+  <li>A decisão é por campo: o mesmo documento pode embutir uma parte e referenciar outra.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

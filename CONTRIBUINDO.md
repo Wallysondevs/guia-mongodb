@@ -117,7 +117,7 @@ loja> db.usuarios.find({ cidade: "São Paulo" })
 ### Experimente (`.trymongosh`) — simulador do mongosh
 
 ```html
-<div class="trymongosh" data-goal="outre:'nome': 'Ana'">
+<div class="trymongosh" data-goal="cmd:find\(\{\s*nome semerro">
 <p class="try-task"><strong>Missão:</strong> busque só a Ana e clique em Rodar.</p>
 <pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
 <pre class="solucao" data-file="mongosh">db.usuarios.find({ nome: "Ana" })</pre>
@@ -162,7 +162,7 @@ Coleções vazias podem ser criadas no próprio script (`db.nova.insertOne(...)`
 
 Antes de escrever a caixa, decida qual **saída** prova que o aluno acertou. A meta olha a saída
 (`out:`/`outre:`), não o código — exceto quando o que importa é o comando (`cmd:`). Exemplo bom:
-`outre:'nome': 'Ana'`. Exemplo ruim: `out:Ana` (casa com qualquer coisa que tenha "Ana").
+`cmd:find\(\{\s*nome` (o comando tem de ser um find com filtro por `nome`) + `semerro`. Exemplo ruim: `outre:'nome': 'Ana'` — o código inicial `find({})` já mostra a Ana e o testador reprova com "o código INICIAL já cumpre a meta". Sempre rode o testador para ver se a sua meta separa o inicial da solução.
 
 ## 6. Fidelidade: o laboratório
 

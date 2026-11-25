@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O Editor do Guia — o simulador do mongosh | Guia MongoDB</title>
+<meta name="description" content="Como funciona a caixa Experimente do Guia MongoDB: o banco de exemplo, os botões, as missões, o que o simulador do mongosh faz igual ao servidor real e o que ele não faz.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>O Editor do Guia: o <span class="hl">simulador do mongosh</span></h1>
+
+<p class="intro">A <strong>Ana</strong> não queria instalar nada para começar a aprender. Instalar servidor, criar pasta de dados, abrir porta, lembrar de subir o processo: muita coisa antes da primeira pergunta "quem mora em São Paulo?". Por isso este guia traz um <strong>mongosh de treino dentro da página</strong>. Você digita, clica em Rodar e vê a resposta — no mesmo formato do servidor de verdade. Esta aula explica o que essa caixa faz, o que ela <em>não</em> faz e por que a diferença importa.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é a caixa <strong>Experimente</strong> e por que ela é um <em>simulador</em>, não o MongoDB.</li>
+  <li>Para que serve cada botão: Rodar, Resetar banco, Verificar missão e Ver solução.</li>
+  <li>Qual banco você recebe em toda caixa e por que ele é sempre o mesmo.</li>
+  <li>O que o simulador faz igual ao <code>mongosh</code> real — e o que ele não faz.</li>
+  <li>Como as <strong>missões</strong> são verificadas e o que acontece quando a resposta está quase certa.</li>
+  <li>Onde procurar a verdade: o laboratório com o MongoDB de verdade.</li>
+</ul>
+</div>
+
+<p>Todas as saídas de <code>pre.term</code> deste guia foram colhidas no <strong>MongoDB 8.0.4</strong> com o <code>mongosh</code> 2.5.6, num servidor de verdade. A caixa Experimente foi escrita para reproduzir o comportamento dessas saídas — e onde não consegue, ela <strong>avisa</strong> em vez de inventar.</p>
+
+<hr>
+
+<h2>1. A ideia: a oficina de treino que responde como o carro</h2>
+
+<p>Numa autoescola, o aluno não começa no carro da família em avenida movimentada. Ele começa num simulador de direção: o volante é o mesmo, o pedal está no mesmo lugar, a rua aparece na tela com faixa e semáforo. O que muda é o risco: se ele errar, ninguém amassa nada.</p>
+
+<p>A caixa Experimente é esse simulador. O <em>jeito de digitar</em> é o mesmo do <code>mongosh</code>, o banco tem os mesmos nomes, os comandos são os mesmos e a resposta aparece no mesmo formato — aspas simples, chaves alinhadas, <code>ObjectId</code>. A diferença é que não existe servidor, não existe disco e não existe outro usuário mexendo ao mesmo tempo: tudo acontece na memória do seu navegador.</p>
+
+<p>Isso basta para aprender. Praticamente tudo o que este guia ensina é <strong>lógica de consulta</strong> — montar filtro, escolher operador, projetar campo, agrupar. Essa parte o simulador resolve igual ao servidor. O que ele não resolve é o que depende da máquina de verdade: desempenho, índice de verdade, réplica, transação, autenticação. Nas aulas em que isso aparece, o texto diz claramente "aqui é no servidor real".</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na autoescola</th><th>No Guia MongoDB</th></tr>
+<tr><td>O simulador de direção</td><td>A caixa <strong>Experimente</strong>, com o simulador do mongosh</td></tr>
+<tr><td>O carro de verdade, na rua</td><td>O <code>mongod</code> 8.0 no laboratório, com o <code>mongosh</code></td></tr>
+<tr><td>O instrutor que corrige a manobra</td><td>O botão <strong>Verificar missão</strong></td></tr>
+<tr><td>O manual do carro</td><td>As aulas de referência e o <code>help</code> do próprio shell</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. As partes da caixa</h2>
+
+<p>Toda caixa Experimente tem a mesma anatomia: uma tarefa em texto, o código editável, uma barra de botões e o terminal onde a resposta aparece.</p>
+
+<dl class="anatomy">
+  <dt>Missão</dt><dd>o enunciado em uma ou duas frases. Diz <strong>o que</strong> você precisa conseguir, não <strong>como</strong> — a escolha do comando é sua.</dd>
+  <dt>Código</dt><dd>o bloco escuro onde você digita. Não é uma imagem: é texto de verdade, você pode apagar tudo, colar um comando novo e usar <kbd>Ctrl</kbd>+<kbd>Enter</kbd> para rodar sem tirar a mão do teclado.</dd>
+  <dt>▶ Rodar</dt><dd>executa o código e mostra a resposta no terminal. Rodar de novo <strong>não</strong> acumula: cada Rodar recomeça do banco padrão.</dd>
+  <dt>↺ Resetar banco</dt><dd>devolve o banco ao estado inicial <em>e</em> devolve o código original da caixa. É o botão do "deixa eu tentar de novo do zero".</dd>
+  <dt>✔ Verificar missão</dt><dd>confere se a resposta que você produziu cumpre o objetivo. Aparece só nas caixas que têm meta.</dd>
+  <dt>Ver solução</dt><dd>mostra o código de referência do guia. Use depois de tentar: ler a solução antes de errar não ensina nada.</dd>
+</dl>
+
+<p>O terminal da caixa mostra o <strong>prompt com o banco atual</strong>, igual ao shell de verdade: <code>loja></code> quando o banco é o <code>loja</code>, <code>teste></code> depois de um <code>use teste</code>. Comando em várias linhas aparece com a continuação <code>...</code>, e os erros vêm em vermelho, com a mesma classe de mensagem do MongoDB (<code>MongoServerError</code>, <code>MongoInvalidArgumentError</code>).</p>
+
+<hr>
+
+<h2>3. Cada Rodar começa do zero: o banco padrão</h2>
+
+<p>Se cada caixa guardasse o que a anterior fez, a aula viraria uma bagunça: o aluno que rodou o exemplo duas vezes veria números diferentes do texto. Por isso <strong>toda caixa começa com o mesmo banco</strong>, o <code>loja</code>, com três clientes, três produtos e dois pedidos (o conteúdo está na <a href="index.html">página inicial</a> e no <a href="ref-comandos.html">guia de comandos</a>).</p>
+
+<p>Isso tem uma consequência prática que vale decorar: <strong>um comando que altera dados não enxerga o que você fez na caixa anterior</strong>. Se a missão é "atualize o preço da Caneca", a caixa não pode contar com um <code>insert</code> que você rodou antes; o documento já está lá desde o começo. E se o exemplo precisa de um dado que não existe no banco padrão, o próprio código da caixa começa inserindo esse dado — assim ele funciona sozinho, na primeira vez.</p>
+
+<pre class="file" data-file="padrao.js">// toda caixa começa assim
+db.usuarios.find()
+// [
+//   { _id: 1, nome: 'Ana',   idade: 28, cidade: 'São Paulo',      tags: [ 'dev', 'leitura' ], vip: true },
+//   { _id: 2, nome: 'Bruno', idade: 34, cidade: 'Rio de Janeiro', tags: [ 'dev', 'musica' ] },
+//   { _id: 3, nome: 'Carla', idade: 25, cidade: 'São Paulo',      tags: [ 'design' ] }
+// ]</pre>
+
+<p>Repare que os <code>_id</code> são <strong>números</strong> (1, 2, 3) porque o guia os escreveu assim. No seu banco de verdade, o MongoDB criaria um <code>ObjectId</code> para cada documento novo — é o que acontece quando você insere sem informar o <code>_id</code> (aula <a href="_id.html">O Campo _id</a>).</p>
+
+<div class="trymongosh" data-goal="outre:'Carla'">
+<p class="try-task"><strong>Missão:</strong> a busca abaixo traz só a Ana. Faça aparecer também a <strong>Carla</strong> — e clique em Rodar duas vezes para ver que o resultado não muda nem acumula.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: "Ana" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.findOne({ nome: "Carla" })
+{
+  _id: 3,
+  nome: 'Carla',
+  idade: 25,
+  cidade: 'São Paulo',
+  tags: [ 'design' ]
+}</pre>
+
+<p>Isso é a mesma coisa que a caixa mostra ao rodar <code>db.usuarios.findOne({ nome: "Carla" })</code>: um documento, sem colchetes, com aspas simples nos textos. Se você vir colchetes na sua resposta, é porque usou <code>find()</code> em vez de <code>findOne()</code> — a diferença está na aula <a href="find.html">find()</a>.</p>
+
+<h2>4. O que o simulador faz igual ao servidor</h2>
+
+<p>A lista abaixo é a parte que você pode confiar sem medo. Em todos esses casos, a resposta da caixa é igual à do MongoDB 8.0 — inclusive o formato, o alinhamento e as aspas simples.</p>
+
+<ul>
+  <li><strong>Consultar</strong>: <code>find()</code>, <code>findOne()</code>, filtro, projeção, <code>sort()</code>, <code>limit()</code>, <code>skip()</code>, <code>countDocuments()</code>, <code>distinct()</code>.</li>
+  <li><strong>Operadores</strong>: comparação (<code>$eq</code>, <code>$gt</code>, <code>$in</code>…), lógicos (<code>$and</code>, <code>$or</code>, <code>$not</code>, <code>$nor</code>), de elemento (<code>$exists</code>, <code>$type</code>), <code>$regex</code>, <code>$elemMatch</code>, <code>$size</code> e <code>$all</code>.</li>
+  <li><strong>Escrever</strong>: <code>insertOne()</code>, <code>insertMany()</code>, <code>updateOne()</code>, <code>updateMany()</code>, <code>replaceOne()</code>, <code>deleteOne()</code>, <code>deleteMany()</code>, com <code>$set</code>, <code>$unset</code>, <code>$inc</code>, <code>$push</code>, <code>$pull</code> e <code>$addToSet</code>.</li>
+  <li><strong>Agregação</strong>: pipeline com <code>$match</code>, <code>$group</code>, <code>$project</code>, <code>$sort</code>, <code>$limit</code>, <code>$unwind</code>, <code>$lookup</code>, <code>$addFields</code> e os acumuladores <code>$sum</code>, <code>$avg</code>, <code>$min</code>, <code>$max</code>.</li>
+  <li><strong>Índices</strong>: <code>createIndex()</code>, <code>getIndexes()</code> e o erro de chave duplicada (<code>E11000</code>) com a mensagem real.</li>
+  <li><strong>Shell</strong>: <code>use</code>, <code>show dbs</code>, <code>show collections</code>, <code>db</code>, <code>help</code>, <code>quit</code>.</li>
+</ul>
+
+<hr>
+
+<h2>5. As missões: como o "Verificar" decide</h2>
+
+<p>O botão <strong>Verificar missão</strong> não olha se você copiou a solução. Ele roda o seu código e compara <strong>o resultado</strong> com o que a missão pede. Uma missão pode exigir três tipos de coisa:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Tipo de meta</th><th>O que confere</th><th>Exemplo</th></tr>
+<tr><td><code>out:</code></td><td>a saída contém um texto exato</td><td>a saída tem de conter <code>deletedCount: 1</code></td></tr>
+<tr><td><code>outre:</code></td><td>a saída casa com um padrão (regex)</td><td>tem de aparecer <code>nome: 'Ana'</code></td></tr>
+<tr><td><code>cmd:</code></td><td>o comando digitado casa com um padrão</td><td>o comando tem de ser um <code>find</code> com filtro por <code>nome</code></td></tr>
+<tr><td><code>semerro</code></td><td>o código rodou sem erro</td><td>a consulta tem de funcionar</td></tr>
+<tr><td><code>erro:</code></td><td>a mensagem de erro casa com um padrão</td><td>tem de dar <code>E11000</code></td></tr>
+</table>
+</div>
+
+<p>Quando você acerta, a caixa e o enunciado ficam com uma borda verde e o botão muda para <strong>✅ Missão cumprida!</strong>. Quando não acerta, ele diz <strong>❌ Ainda não</strong> e explica qual exigência faltou — em vez de só dizer "errado". Isso é de propósito: o objetivo é você entender o que a consulta produziu, não adivinhar.</p>
+
+<div class="trymongosh" data-goal="cmd:countDocuments semerro">
+<p class="try-task"><strong>Missão:</strong> conte quantos usuários existem. O código abaixo conta a lista na mão; troque por <code>db.usuarios.countDocuments()</code> e verifique.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find().length</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>6. O que o editor não faz</h2>
+
+<p>Esta é a parte mais importante da aula. Um simulador que finge demais ensina errado. O que a caixa <strong>não</strong> reproduz:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O que</th><th>Por quê</th><th>O que a caixa faz</th></tr>
+<tr><td><code>explain()</code> e planos de consulta</td><td>não existe otimizador nem coleção de estatísticas</td><td>recusa com a mensagem <code>o simulador do Guia MongoDB não reproduz db.…explain()</code></td></tr>
+<tr><td>Desempenho e uso de índice</td><td>não há disco: os documentos estão numa lista em memória</td><td>o índice aparece em <code>getIndexes()</code>, mas não acelera nada</td></tr>
+<tr><td>Réplica, sharding e eleição</td><td>é um processo só, sem rede</td><td>o texto da aula avisa que é no servidor real</td></tr>
+<tr><td>Transações (<code>startSession</code>)</td><td>não existe sessão nem log de operações</td><td>a aula mostra o comando e o resultado real do laboratório</td></tr>
+<tr><td>Autenticação e usuários</td><td>não há controle de acesso</td><td>a aula de segurança usa a saída colhida no servidor</td></tr>
+<tr><td>Arquivos (<code>mongodump</code>, <code>mongoimport</code>)</td><td>são programas externos, não comandos do shell</td><td>a aula mostra o terminal do Linux, no laboratório</td></tr>
+<tr><td>Tamanho real de banco no <code>show dbs</code></td><td>os números são fixos, só para ilustrar</td><td>mostra valores de exemplo, iguais em toda sessão</td></tr>
+<tr><td>Persistência</td><td>recarregar a página apaga tudo</td><td>cada caixa recomeça do banco padrão</td></tr>
+</table>
+</div>
+
+<div class="cenario">
+<strong>Cuidado: o que parece funcionar e não funciona</strong>
+<p>Como o simulador é tolerante, um comando <em>errado</em> pode "passar" e te dar uma falsa confiança. O caso clássico é o índice: <code>createIndex()</code> devolve o nome do índice e ele aparece em <code>getIndexes()</code>, mas <strong>nada fica mais rápido</strong>, porque não há disco para percorrer. Se a sua dúvida é "isso vai ficar lento?", a resposta não está na caixa — está na aula de <a href="explain.html">explain()</a>, com número medido no servidor real.</p>
+<pre class="file" data-file="indice.js">db.usuarios.createIndex({ cidade: 1 })   // devolve cidade_1, mas não acelera nada aqui</pre>
+</div>
+
+<hr>
+
+<h2>7. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>O erro de sintaxe não chega ao "servidor"</strong>
+<p>Digite <code>db.usuarios.find({cidade = "x"})</code> e a caixa responde com o mesmo erro do shell de verdade — o JavaScript recusa antes de enviar qualquer coisa:</p>
+<pre class="out">Uncaught:
+SyntaxError: Invalid shorthand property initializer</pre>
+<p>No <code>mongosh</code> real a mensagem vem com a posição: <code>SyntaxError: Invalid shorthand property initializer. (1:25)</code>, e ainda um trecho com um acento circunflexo embaixo do <code>=</code>. A caixa mostra a primeira linha; a posição exata é a que o servidor informa. Em ambos os casos, a correção é a mesma: <code>:</code> no lugar de <code>=</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Comando que o simulador não conhece</strong>
+<p>Se você usar algo fora do escopo (um <code>explain()</code>, um comando de administração), a caixa não inventa resultado: ela diz o que não reproduz.</p>
+<pre class="out">Uncaught MongoshSimError: o simulador do Guia MongoDB não reproduz db.usuarios.explain()</pre>
+<p>Leia isso como "aqui não é o lugar de aprender este comando" e vá para o laboratório, onde o servidor de verdade responde.</p>
+</div>
+
+<div class="cenario">
+<strong>A meta que não fecha</strong>
+<p>Às vezes a consulta roda sem erro e mesmo assim o botão diz que a missão não foi cumprida. Quase sempre é a <strong>saída</strong> diferente do pedido: falta um campo na projeção, sobrou um documento no filtro, o <code>sort</code> está na ordem inversa.</p>
+<pre class="out">❌ Ainda não: a saída não contém "deletedCount: 1"</pre>
+<p>Confira o que apareceu no terminal da caixa antes de mexer no código. O erro mais comum é filtrar por um campo que não existe naquele documento — e aí o <code>delete</code> apaga zero, com toda a razão.</p>
+</div>
+
+<hr>
+
+<h2>8. O mesmo comando no terminal de verdade</h2>
+
+<p>Quando você sair do guia e abrir o <code>mongosh</code> na sua máquina, o comando é o mesmo, palavra por palavra. O que muda é o que vem antes: o servidor precisa estar rodando, e o banco precisa existir.</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.deleteMany({ nome: "Bruno" })
+{ acknowledged: true, deletedCount: 1 }</pre>
+
+<p>Essa saída é do MongoDB 8.0.4 real. A caixa da missão abaixo devolve exatamente a mesma coisa — e é isso que você deve buscar quando estudar: <strong>a caixa para praticar a lógica, o servidor para confirmar o comportamento</strong>.</p>
+
+<div class="trymongosh" data-goal="out:deletedCount: 1">
+<p class="try-task"><strong>Missão:</strong> remova <strong>um</strong> documento só, de forma que a resposta diga <code>deletedCount: 1</code>. (Dica: o filtro abaixo procura uma cidade que não existe no banco.)</p>
+<pre class="script" data-file="mongosh">db.usuarios.deleteMany({ cidade: "Curitiba" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.deleteMany({ nome: "Bruno" })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que a caixa Experimente executa quando você clica em Rodar?</p><label><input type="radio" name="q1"> um servidor MongoDB na nuvem, pela internet</label><label><input type="radio" name="q1"> o MongoDB instalado na sua máquina</label><label><input type="radio" name="q1"> um simulador em JavaScript, com o banco em memória</label><label><input type="radio" name="q1"> o mesmo programa que o <code>mongosh</code> usa</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que acontece com o banco depois que você clica em Rodar duas vezes?</p><label><input type="radio" name="q2"> as alterações da primeira vez continuam lá</label><label><input type="radio" name="q2"> cada Rodar recomeça do banco padrão</label><label><input type="radio" name="q2"> o banco fica vazio na segunda vez</label><label><input type="radio" name="q2"> aparece um erro de duplicidade</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Você quer saber se uma consulta usa índice. Onde testar?</p><label><input type="radio" name="q3"> na caixa Experimente, com <code>explain()</code></label><label><input type="radio" name="q3"> na caixa, olhando o <code>getIndexes()</code></label><label><input type="radio" name="q3"> em qualquer lugar, o resultado é o mesmo</label><label><input type="radio" name="q3"> no <code>mongod</code> real: a caixa não reproduz <code>explain()</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="countDocuments">()</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>A caixa <strong>Experimente</strong> é um <strong>simulador</strong> do <code>mongosh</code>: roda no seu navegador, sem servidor e sem instalar nada.</li>
+  <li>Os botões são <strong>▶ Rodar</strong>, <strong>↺ Resetar banco</strong>, <strong>✔ Verificar missão</strong> e <strong>Ver solução</strong>; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> roda sem tirar a mão do teclado.</li>
+  <li>Toda caixa começa do <strong>banco padrão</strong> (<code>loja</code>); cada Rodar recomeça do zero, sem acumular.</li>
+  <li>Consulta, operadores, escrita, agregação e índices devolvem o mesmo formato do MongoDB real — inclusive aspas simples e <code>ObjectId</code>.</li>
+  <li>A verificação olha a <strong>saída</strong> (<code>out:</code>, <code>outre:</code>), o <strong>comando</strong> (<code>cmd:</code>) ou o <strong>erro</strong> (<code>erro:</code>, <code>semerro</code>) — nunca o texto que você copiou.</li>
+  <li>Não há <code>explain()</code>, desempenho, réplica, sharding, transação, autenticação nem persistência: quando a aula depende disso, a resposta vem do laboratório real.</li>
+  <li>Terminal deste guia = MongoDB 8.0.4 + mongosh 2.5.6 de verdade. Caixa = treino. Use as duas.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

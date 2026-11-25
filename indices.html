@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O que é um Índice no MongoDB — o atalho que evita ler tudo | Guia MongoDB</title>
+<meta name="description" content="Índice no MongoDB do zero: o _id_ que toda coleção já tem, getIndexes() para ver a lista, o explain() para medir documentos lidos e o preço em disco e escrita.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>O que é um <span class="hl">Índice</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abriu a lojinha de camisetas com três clientes no fichário. Hoje são dois mil eventos por semana: cada visita, cada compra, cada clique. O <code>find()</code> que respondia na hora começou a demorar, e ela já perguntou se "o banco estragou". Não estragou. O MongoDB está fazendo exatamente o que você mandou: <strong>lendo ficha por ficha</strong> até achar a que interessa. Nesta aula você conhece o índice — a lista que fica ao lado do fichário e diz, em qual gaveta está cada ficha. É o assunto que separa um banco que responde em milissegundos de um que parece travado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um índice, com a analogia das abas do fichário de biblioteca.</li>
+  <li>Por que <strong>toda</strong> coleção já nasce com um índice chamado <code>_id_</code>.</li>
+  <li>A ver os índices de uma coleção com <code>getIndexes()</code> e a ler cada campo da saída.</li>
+  <li>O que é uma <strong>varredura completa</strong> (<code>COLLSCAN</code>) e por que ela é lenta.</li>
+  <li>A medir a diferença de verdade com o <code>explain()</code>, sem confiar em "acho que ficou mais rápido".</li>
+  <li>Os números que importam no <code>explain</code>: <code>totalDocsExamined</code>, <code>totalKeysExamined</code> e <code>nReturned</code>.</li>
+  <li>Que um índice também serve para <strong>ordenar</strong> sem trabalho extra (a diferença entre <code>SORT</code> e <code>IXSCAN</code>).</li>
+  <li>Os tipos de índice que existem e em qual aula deste nível cada um é ensinado.</li>
+  <li>O preço: índice ocupa espaço em disco e deixa a escrita mais lenta.</li>
+  <li>Os três erros reais desta aula, com a mensagem do <code>mongosh</code> explicada.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador e conferem com o servidor.</p>
+
+<hr>
+
+<h2>1. A ideia: as abas do fichário</h2>
+
+<p>Pense no fichário da biblioteca do bairro. As fichas ficam numa gaveta, uma atrás da outra. Quando alguém pergunta "onde está o livro da Ana?", o atendente tem duas maneiras de responder. A primeira: tirar todas as fichas, uma a uma, e ler o nome de cada uma até achar. Com trezentas fichas, isso leva minutos. A segunda: usar a <strong>lista de nomes</strong> que fica colada na tampa da gaveta — uma folha com nomes em ordem alfabética e, ao lado de cada nome, a posição da ficha. "Ana: ficha 12." O atendente vai direto.</p>
+
+<p>Essa lista colada na tampa é um <strong>índice</strong>. Ela não é o fichário: ela é um <em>resumo ordenado</em> de uma parte do fichário, com atalhos para as fichas originais. No MongoDB é igual: o índice é uma estrutura separada, guardada ao lado da coleção, que mantém um valor de cada documento em ordem — e um ponteiro para o documento inteiro. Quando você busca por aquele valor, o banco consulta a lista pequena, acha a posição e pega só o documento que interessa.</p>
+
+<p>Repare no que o índice <strong>não</strong> é: ele não é uma cópia da coleção, não é uma tabela nova e não muda o resultado do seu <code>find()</code>. Os documentos que você vê são os mesmos, na mesma forma. O índice só muda <em>como</em> o banco chega até eles. É como a lista de nomes da tampa: ela não substitui nenhuma ficha e não altera o que está escrito nelas.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na biblioteca</th><th>No MongoDB</th></tr>
+<tr><td>A gaveta com todas as fichas</td><td>A coleção (por exemplo, <code>eventos</code>)</td></tr>
+<tr><td>Uma ficha de papel</td><td>Um documento (o objeto JSON)</td></tr>
+<tr><td>O campo "nome" no alto da ficha</td><td>O campo indexado, como <code>codigo</code></td></tr>
+<tr><td>A lista de nomes colada na tampa</td><td>O índice <code>codigo_1</code></td></tr>
+<tr><td>O número da ficha ao lado do nome</td><td>O ponteiro para o documento original</td></tr>
+<tr><td>Ler ficha por ficha, sem a lista</td><td>A varredura completa: <code>COLLSCAN</code></td></tr>
+<tr><td>Ir direto pela lista</td><td>A busca pelo índice: <code>IXSCAN</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Por que isto vem antes de tudo no nível 2</strong>
+<p>Índice é a primeira coisa que separa "funciona na minha máquina com três documentos" de "funciona na loja da Ana com dois mil documentos por semana". Sem entender índice, todo o resto do nível 2 — agregação, modelagem, Mongoose — vai parecer mágica lenta.</p>
+</div>
+
+<hr>
+
+<h2>2. O índice que nasce com toda coleção: o <code>_id_</code></h2>
+
+<p>Você nunca criou um índice e, mesmo assim, toda coleção já tem um. Quando o MongoDB cria uma coleção, ele cria junto um índice no campo <code>_id</code>, chamado <code>_id_</code>. É por causa dele que buscar um documento pelo <code>_id</code> é sempre rápido, mesmo com milhões de documentos, e é por causa dele que <strong>dois documentos não podem ter o mesmo <code>_id</code></strong> (aula <a href="_id.html">O Campo _id</a>).</p>
+
+<p>Para ver isso, peça a lista de índices da coleção <code>usuarios</code> — a mesma que a Ana encheu nas primeiras aulas:</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.getIndexes()</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.getIndexes()
+[ { v: 2, key: { _id: 1 }, name: '_id_' } ]</pre>
+
+<p>Uma lista com um objeto só. Esse objeto é a certidão de nascimento do índice e tem três partes que você vai ver em <em>todo</em> índice, para sempre:</p>
+
+<ul>
+  <li><code>v: 2</code> — a <strong>versão</strong> do formato do índice. O MongoDB moderno usa 2. Não é algo que você escolhe; está aí para o servidor saber ler índices criados por versões antigas.</li>
+  <li><code>key: { _id: 1 }</code> — <strong>em qual campo</strong> o índice foi feito e em que ordem. O <code>1</code> significa "crescente" (do menor para o maior) e o <code>-1</code> significa "decrescente". Aqui, o campo é o <code>_id</code>.</li>
+  <li><code>name: '_id_'</code> — o <strong>nome</strong> do índice. O MongoDB inventa um nome a partir do campo e da ordem: campo <code>_id</code>, ordem <code>1</code>, nome <code>_id_</code>. Você pode escolher outro nome, e vai ver como na próxima aula.</li>
+</ul>
+
+<p>Guarde essa ideia: <strong>índice é uma lista ordenada de valores de um campo</strong>. O <code>_id_</code> é a lista ordenada de todos os <code>_id</code> da coleção. Quando você cria um índice em <code>cidade</code>, o MongoDB monta a lista ordenada de todas as cidades — e, para cada cidade, a lista de documentos que moram lá. Duas cidades iguais apontam para documentos diferentes, e isso é normal: só o <code>_id_</code> é obrigatoriamente único.</p>
+
+<hr>
+
+<h2>3. Ver os índices de uma coleção: <code>getIndexes()</code></h2>
+
+<p>O comando que mostra a lista é o <code>getIndexes()</code> ("pegar índices"). Ele devolve um <strong>array</strong> — uma lista — com um objeto por índice. Vamos destrinchar a chamada:</p>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco de dados atual</strong>, o que está aberto na sessão do <code>mongosh</code>. Aqui, <code>loja</code>. O nome dele aparece no começo do prompt.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) cujos índices você quer ver. O ponto quer dizer "dentro de". Se a coleção não existir, o MongoDB devolve só o índice <code>_id_</code>, sem criar nada e sem reclamar.</dd>
+  <dt>.getIndexes</dt><dd>o <strong>método</strong> que lista os índices. Ele é de leitura: não cria, não apaga, não altera nada.</dd>
+  <dt>()</dt><dd>os <strong>parênteses</strong> que executam o método. Sem eles, você está apenas <em>mostrando a função</em>, não rodando — e a saída vira uma parede de detalhes internos (seção 12).</dd>
+</dl>
+
+<p>Agora a Ana cria um índice na coleção de eventos dela. Essa coleção não vem no banco padrão do guia: ela é a demonstração desta aula, com 2.000 documentos, cada um com um <code>codigo</code> (1 a 2000) e um <code>tipo</code> (<code>"compra"</code> ou <code>"visita"</code>). Crie a sua para acompanhar:</p>
+
+<pre class="file" data-file="criar-eventos.js">db.eventos.drop()
+
+const lote = []
+for (let i = 1; i &lt;= 2000; i++) {
+  lote.push({ codigo: i, tipo: (i % 3 === 0 ? "compra" : "visita") })
+}
+
+print(db.eventos.insertMany(lote).insertedCount)</pre>
+
+<p>O <code>for</code> é um laço: repete o que está entre chaves 2.000 vezes, mudando o <code>i</code> de 1 até 2000. A cada volta, ele empilha um documento na lista <code>lote</code>. No fim, <code>insertMany</code> grava tudo de uma vez (aula <a href="primeiro-documento.html">O Primeiro Documento</a>) e o <code>print</code> mostra quantos entraram. A saída é só um número:</p>
+
+<pre class="term">$ mongosh
+loja> db.eventos.countDocuments()
+2000
+loja> db.eventos.getIndexes()
+[ { v: 2, key: { _id: 1 }, name: '_id_' } ]</pre>
+
+<p>Só o <code>_id_</code>. Nenhum índice em <code>codigo</code>, nenhum em <code>tipo</code>. Isso significa que, neste momento, toda busca por qualquer campo que não seja o <code>_id</code> é uma leitura de ficha por ficha. É exatamente a situação da Ana quando o site começou a arrastar.</p>
+
+<div class="trymongosh" data-goal="cmd:createIndex\(\s*\{\s*cidade\s*:\s*1\s*\}\s*\) semerro out:cidade_1">
+<p class="try-task"><strong>Missão:</strong> a lista abaixo mostra só o índice <code>_id_</code>. Crie um índice no campo <code>cidade</code>, em ordem crescente, e mostre a lista de novo.</p>
+<pre class="script" data-file="mongosh">db.usuarios.getIndexes()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })
+db.usuarios.getIndexes()</pre>
+</div>
+
+<hr>
+
+<h2>4. O problema de verdade: 2.000 fichas lidas para achar 1</h2>
+
+<p>Antes de criar índice, vale sentir o tamanho do problema. A Ana quer um evento específico, o de <code>codigo: 1500</code>. Sem índice em <code>codigo</code>, o MongoDB faz o seguinte: começa no primeiro documento da coleção, compara o <code>codigo</code>, não é; vai para o segundo, não é; e assim por diante, até achar. Se o documento for o último, ele leu 2.000. Se for o primeiro, leu 1. Na média, mil e poucas leituras — e é a média que dói, porque a loja faz essa busca o dia inteiro.</p>
+
+<p>Com um índice em <code>codigo</code>, a história é outra. O MongoDB mantém a lista ordenada de códigos: 1, 2, 3, … 2000, cada um apontando para o seu documento. Buscar 1500 vira uma busca binária nessa lista: ele olha o meio, vê se 1500 é maior ou menor, descarta metade, repete. Em 2.000 itens, isso são umas 11 comparações — e, como a lista já está ordenada, ele acha também as <em>faixas</em>: "todos os códigos entre 100 e 200" é um trecho contínuo da lista, não uma varredura.</p>
+
+<p>É por isso que índice serve para igualdade (<code>{ codigo: 1500 }</code>), para faixa (<code>{ codigo: { $gt: 1000 } }</code>, aula <a href="op-numeros.html">$gt e cia</a>) e para ordenação (<code>sort({ codigo: 1 })</code>): os três são perguntas sobre <strong>ordem</strong>, e o índice é justamente uma lista em ordem.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta da Ana</th><th>Sem índice</th><th>Com índice em <code>codigo</code></th></tr>
+<tr><td>"qual é o evento 1500?"</td><td>lê até achar (até 2.000)</td><td>1 leitura no índice, 1 no documento</td></tr>
+<tr><td>"quais eventos entre 100 e 200?"</td><td>lê os 2.000 e separa</td><td>lê só o trecho do índice</td></tr>
+<tr><td>"liste em ordem de código"</td><td>lê tudo e ordena na memória</td><td>o índice já está nessa ordem</td></tr>
+<tr><td>"quais têm tipo compra?"</td><td>lê os 2.000</td><td>continua lento: não há índice em <code>tipo</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. Ler o <code>explain()</code>: o raio X da consulta</h2>
+
+<p>Como saber se o banco usou o índice ou leu tudo? O <code>explain()</code> ("explicar") devolve o <strong>plano</strong> que o MongoDB escolheu para aquela consulta: por onde ele começou, quantos documentos examinou, quantas chaves de índice leu. É o raio X da busca, e é a única forma honesta de dizer "ficou mais rápido".</p>
+
+<p>O jeito de usar é encaixar o <code>explain()</code> no fim da consulta, antes do resultado sair. O argumento <code>"executionStats"</code> pede as estatísticas de execução — sem ele, você vê só o plano, sem os números.</p>
+
+<pre class="file" data-file="explain.js">db.eventos.find({ codigo: 1500 }).explain("executionStats")</pre>
+
+<dl class="anatomy">
+  <dt>db.eventos</dt><dd>a coleção onde a consulta vai rodar. O <code>explain()</code> explica <em>uma</em> consulta, não a coleção.</dd>
+  <dt>.find({ codigo: 1500 })</dt><dd>a consulta de verdade, com o filtro. O <code>explain()</code> não executa a busca para devolver documentos: ele descreve o plano dela.</dd>
+  <dt>.explain</dt><dd>o método que pede o plano. Ele vem <strong>depois</strong> do <code>find()</code> e antes de qualquer acesso ao resultado.</dd>
+  <dt>("executionStats")</dt><dd>o nível de detalhe. <code>"queryPlanner"</code> (o padrão) mostra só o plano; <code>"executionStats"</code> mostra também quantos documentos foram lidos e quanto tempo levou.</dd>
+  <dt>.executionStats</dt><dd>só um atalho de leitura: pega a parte de estatísticas do objeto devolvido, para não imprimir 60 linhas de plano. Você vai usar muito isso.</dd>
+</dl>
+
+<p>Rode na coleção ainda sem índice e veja o que o servidor responde:</p>
+
+<pre class="term">loja> db.eventos.find({ codigo: 1500 }).explain("executionStats").executionStats
+{
+  executionSuccess: true,
+  nReturned: 1,
+  executionTimeMillis: 0,
+  totalKeysExamined: 0,
+  totalDocsExamined: 2000,
+  executionStages: {
+    isCached: false,
+    stage: 'COLLSCAN',
+    filter: { codigo: { '$eq': 1500 } },
+    nReturned: 1,
+    executionTimeMillisEstimate: 1,
+    works: 2001,
+    advanced: 1,
+    needTime: 1999,
+    needYield: 0,
+    saveState: 0,
+    restoreState: 0,
+    isEOF: 1,
+    direction: 'forward',
+    docsExamined: 2000
+  }
+}</pre>
+
+<p>Traduzindo linha por linha, porque é aqui que a maioria dos tutoriais passa rápido demais:</p>
+
+<ul>
+  <li><code>nReturned: 1</code> — a consulta devolveu <strong>um</strong> documento. Esse é o seu objetivo.</li>
+  <li><code>totalKeysExamined: 0</code> — quantas entradas de <em>índice</em> foram lidas. Zero! O banco não tocou em índice nenhum.</li>
+  <li><code>totalDocsExamined: 2000</code> — quantos <strong>documentos inteiros</strong> ele abriu. Dois mil para devolver um. Aí está o desperdício.</li>
+  <li><code>stage: 'COLLSCAN'</code> — "collection scan", <strong>varredura da coleção</strong>. É o nome técnico de "leu ficha por ficha". Sempre que vir isso numa consulta frequente, desconfie.</li>
+  <li><code>works: 2001</code> e <code>needTime: 1999</code> — o esforço interno: 2001 unidades de trabalho, das quais 1999 foram "olhar e descartar". <code>advanced: 1</code> foi o único documento que sobreviveu ao filtro.</li>
+  <li><code>executionTimeMillis: 0</code> — zero milissegundos, e <strong>isso não quer dizer que está bom</strong>. Com 2.000 documentos numa máquina parada, tudo é rápido. O número confiável é <code>totalDocsExamined</code>, que não depende de sorte nem de cache.</li>
+</ul>
+
+<div class="note">
+<strong>Não confie no tempo; confie na contagem</strong>
+<p><code>executionTimeMillis</code> muda a cada execução, depende do cache, do disco e do que mais está rodando na máquina. <code>totalDocsExamined</code> é estável: é quantas fichas o banco abriu. Se esse número é 2.000 e você devolveu 1, você tem trabalho a fazer.</p>
+</div>
+
+<hr>
+
+<h2>6. Criar o primeiro índice e ver a diferença</h2>
+
+<p>Criar índice é uma chamada só, e é o assunto inteiro da próxima aula (aula <a href="createIndex.html">createIndex()</a>). Aqui o objetivo é ver o efeito. Você entrega um objeto com o campo e a ordem — <code>{ codigo: 1 }</code> para crescente — e o MongoDB monta a lista e responde com o <strong>nome</strong> do índice criado.</p>
+
+<pre class="file" data-file="criar-indice.js">db.eventos.createIndex({ codigo: 1 })
+db.eventos.getIndexes()</pre>
+
+<pre class="term">loja> db.eventos.createIndex({ codigo: 1 })
+codigo_1
+loja> db.eventos.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { codigo: 1 }, name: 'codigo_1' }
+]</pre>
+
+<p>Dois índices agora: o <code>_id_</code> que já existia e o <code>codigo_1</code> que você acabou de criar. O nome saiu do próprio pedido — campo <code>codigo</code>, ordem <code>1</code>, nome <code>codigo_1</code>; campo <code>cidade</code>, ordem <code>-1</code>, nome <code>cidade_-1</code>. Você pode escolher outro nome com a opção <code>name</code>, e a aula de <code>createIndex()</code> mostra quando vale a pena.</p>
+
+<p>Agora a mesma consulta de antes, com o mesmo filtro, para comparar:</p>
+
+<pre class="term">loja> db.eventos.find({ codigo: 1500 }).explain("executionStats").executionStats
+{
+  executionSuccess: true,
+  nReturned: 1,
+  executionTimeMillis: 1,
+  totalKeysExamined: 1,
+  totalDocsExamined: 1,
+  executionStages: {
+    isCached: false,
+    stage: 'FETCH',
+    nReturned: 1,
+    executionTimeMillisEstimate: 0,
+    works: 2,
+    advanced: 1,
+    needTime: 0,
+    needYield: 0,
+    saveState: 0,
+    restoreState: 0,
+    isEOF: 1,
+    docsExamined: 1,
+    alreadyHasObj: 0,
+    inputStage: {
+      stage: 'IXSCAN',
+      nReturned: 1,
+      executionTimeMillisEstimate: 0,
+      works: 2,
+      advanced: 1,
+      needTime: 0,
+      needYield: 0,
+      saveState: 0,
+      restoreState: 0,
+      isEOF: 1,
+      keyPattern: { codigo: 1 },
+      indexName: 'codigo_1',
+      isMultiKey: false,
+      multiKeyPaths: { codigo: [] },
+      isUnique: false,
+      isSparse: false,
+      isPartial: false,
+      indexVersion: 2,
+      direction: 'forward',
+      indexBounds: { codigo: [ '[1500, 1500]' ] },
+      keysExamined: 1,
+      seeks: 1,
+      dupsTested: 0,
+      dupsDropped: 0
+    }
+  }
+}</pre>
+
+<p><strong>2.000 virou 1.</strong> O <code>totalDocsExamined</code> caiu de 2000 para 1, e o <code>totalKeysExamined</code> subiu de 0 para 1 — porque agora ele leu uma entrada do índice. O plano mudou de forma: apareceu um <code>inputStage</code> com <code>stage: 'IXSCAN'</code> ("index scan", leitura de índice) e o <code>FETCH</code> por cima, que é a etapa de "ir buscar o documento inteiro no lugar apontado".</p>
+
+<p>Duas linhas merecem atenção especial:</p>
+
+<ul>
+  <li><code>indexBounds: { codigo: [ '[1500, 1500]' ] }</code> — o <strong>trecho do índice</strong> que ele visitou: de 1500 até 1500, ou seja, um ponto só. Se o filtro fosse <code>{ codigo: { $gt: 1000 } }</code>, você veria algo como <code>(1000, MaxKey)</code>: um trecho contínuo, e não 2.000 posições soltas.</li>
+  <li><code>seeks: 1</code> — quantos "pulos" ele deu dentro do índice para começar a ler. Um pulo, uma leitura. É esse o atalho.</li>
+</ul>
+
+<hr>
+
+<h2>7. Índice também serve para ordenar</h2>
+
+<p>A Ana precisa da lista de eventos em ordem de código para conferir a numeração. Escrever <code>sort({ codigo: 1 })</code> é fácil; o problema é o que o banco faz por baixo. Sem índice, ele precisa ler <strong>todos</strong> os documentos, jogar tudo na memória e ordenar — a etapa <code>SORT</code>. Com índice em <code>codigo</code>, a lista já está na ordem pedida: ele só percorre o índice do começo ao fim e vai pegando os documentos. É o mesmo trabalho de uma leitura sequencial, sem ordenação nenhuma.</p>
+
+<pre class="file" data-file="ordenar.js">db.eventos.find({}).sort({ codigo: 1 }).explain("executionStats").queryPlanner.winningPlan.stage</pre>
+
+<pre class="term">loja> db.eventos.dropIndex("codigo_1")
+{ nIndexesWas: 2, ok: 1 }
+loja> db.eventos.find({}).sort({ codigo: 1 }).explain("executionStats").queryPlanner.winningPlan.stage
+SORT
+loja> db.eventos.createIndex({ codigo: 1 })
+codigo_1
+loja> db.eventos.find({}).sort({ codigo: 1 }).explain("executionStats").queryPlanner.winningPlan
+{
+  isCached: false,
+  stage: 'FETCH',
+  inputStage: {
+    stage: 'IXSCAN',
+    keyPattern: { codigo: 1 },
+    indexName: 'codigo_1',
+    isMultiKey: false,
+    multiKeyPaths: { codigo: [] },
+    isUnique: false,
+    isSparse: false,
+    isPartial: false,
+    indexVersion: 2,
+    direction: 'forward',
+    indexBounds: { codigo: [ '[MinKey, MaxKey]' ] }
+  }
+}</pre>
+
+<p>Sem índice, o plano é uma etapa <code>SORT</code>. Com índice, não existe mais <code>SORT</code> nenhum: é <code>FETCH</code> sobre <code>IXSCAN</code>, com limites <code>[MinKey, MaxKey]</code> — "do menor possível ao maior possível", ou seja, o índice inteiro, já em ordem. O <code>dropIndex("codigo_1")</code> que aparece no meio apaga um índice pelo nome e devolve quantos existiam antes; ele existe para a comparação ficar limpa.</p>
+
+<p>E por que isso importa tanto? Porque a ordenação em memória tem <strong>teto</strong>. Veja o que o <code>SORT</code> carrega:</p>
+
+<pre class="term">loja> db.eventos.find({}).sort({ codigo: 1 }).explain("executionStats").executionStats
+{
+  executionSuccess: true,
+  nReturned: 2000,
+  executionTimeMillis: 6,
+  totalKeysExamined: 0,
+  totalDocsExamined: 2000,
+  executionStages: {
+    isCached: false,
+    stage: 'SORT',
+    nReturned: 2000,
+    executionTimeMillisEstimate: 0,
+    works: 4002,
+    advanced: 2000,
+    needTime: 2001,
+    needYield: 0,
+    saveState: 0,
+    restoreState: 0,
+    isEOF: 1,
+    sortPattern: { codigo: 1 },
+    memLimit: 104857600,
+    type: 'simple',
+    totalDataSizeSorted: 166000,
+    usedDisk: false,
+    spills: 0,
+    spilledDataStorageSize: 0,
+    inputStage: {
+      stage: 'COLLSCAN',
+      nReturned: 2000,
+      executionTimeMillisEstimate: 0,
+      works: 2001,
+      advanced: 2000,
+      needTime: 0,
+      needYield: 0,
+      restoreState: 0,
+      saveState: 0,
+      isEOF: 1,
+      direction: 'forward',
+      docsExamined: 2000
+    }
+  }
+}</pre>
+
+<p><code>memLimit: 104857600</code> são 100 MB: o máximo que essa ordenação pode ocupar na memória. <code>totalDataSizeSorted: 166000</code> são os 166 KB que a Ana está ordenando — cabe folgado, <code>usedDisk: false</code> e <code>spills: 0</code> (nada foi para o disco). Numa coleção grande, quando o volume passa do limite, o MongoDB escreve no disco para terminar a ordenação (<code>usedDisk: true</code>) e a consulta fica muito mais lenta. Com índice na ordem certa, esse problema nem aparece.</p>
+
+<p>Duas armadilhas que valem desde já. Primeira: a ordem do <code>sort</code> precisa bater com a do índice. Um índice <code>{ codigo: 1 }</code> serve para <code>sort({ codigo: 1 })</code>; para <code>sort({ codigo: -1 })</code> ele também serve, porque o MongoDB pode percorrer o índice de trás para frente (<code>direction: 'backward'</code>). Mas <code>sort({ tipo: 1 })</code> não é ajudado por um índice em <code>codigo</code>. Segunda: ordenar por um campo <strong>sem</strong> índice, filtrando por outro <strong>com</strong> índice, ainda gera <code>SORT</code> — o índice do filtro não ajuda na ordem.</p>
+
+<div class="trymongosh" data-goal="out:idade_-1 semerro">
+<p class="try-task"><strong>Missão:</strong> crie um índice no campo <code>idade</code> dos usuários em ordem <strong>decrescente</strong> e observe o nome que o MongoDB escolhe para ele.</p>
+<pre class="script" data-file="mongosh">db.usuarios.createIndex({ idade: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ idade: -1 })</pre>
+</div>
+
+<hr>
+
+<h2>8. Os tipos de índice (e onde cada um é ensinado)</h2>
+
+<p>Até aqui você viu o índice mais comum: um campo, uma ordem, valores podem repetir. Mas "índice" é uma família. Cada tipo resolve um tipo de pergunta, e escolher errado custa espaço sem ganho. Este é o mapa do nível 2:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Tipo</th><th>Para que serve</th><th>Onde aprender</th></tr>
+<tr><td>Simples (<code>{ campo: 1 }</code>)</td><td>igualdade, faixa e ordenação por um campo</td><td><a href="createIndex.html">createIndex()</a></td></tr>
+<tr><td>Único (<code>{ unique: true }</code>)</td><td>impedir valores repetidos, como e-mail ou CPF</td><td><a href="indice-unico.html">Índice Único</a></td></tr>
+<tr><td>Composto (<code>{ a: 1, b: -1 }</code>)</td><td>consultas que filtram e ordenam por mais de um campo</td><td><a href="indice-composto.html">Índice Composto</a></td></tr>
+<tr><td>De texto (<code>{ campo: "text" }</code>)</td><td>procurar palavras dentro de frases</td><td><a href="indice-texto.html">Índice de Texto</a></td></tr>
+<tr><td>TTL (<code>{ expireAfterSeconds }</code>)</td><td>apagar documentos sozinhos depois de um tempo</td><td><a href="ttl.html">Índice TTL</a></td></tr>
+<tr><td>Geoespacial (<code>2dsphere</code>)</td><td>"o mais perto de mim"</td><td>nível 3, grupo Geo</td></tr>
+<tr><td>Hashed</td><td>distribuir documentos em cluster (sharding)</td><td>nível 3, grupo Escala</td></tr>
+</table>
+</div>
+
+<p>Repare que todos são o mesmo objeto <code>{ campo: ordem }</code>, com opções a mais. O <code>getIndexes()</code> mostra as opções quando existem: um índice único traz <code>unique: true</code>, um TTL traz <code>expireAfterSeconds</code>. Isso serve de conferência rápida: se a opção não aparece na lista, ela não está valendo.</p>
+
+<p>Uma última ideia antes do preço: índices também podem ser <strong>parciais</strong> (só os documentos que passam num filtro) e <strong>esparsos</strong> (só os documentos que têm o campo). São atalhos para economizar espaço quando só uma parte da coleção importa — "só os pedidos pendentes", por exemplo. Ficam para o nível 3; o importante agora é saber que existem e que a opção se chama <code>partialFilterExpression</code>.</p>
+
+<hr>
+
+<h2>9. O preço: espaço no disco e escrita mais lenta</h2>
+
+<p>Nada disso é de graça, e quem promete índice sem custo está vendendo ilusão. O índice é uma <strong>segunda estrutura</strong>, guardada em disco e mantida na memória, e ela precisa ser atualizada a cada documento que entra, sai ou muda. A Ana paga duas contas.</p>
+
+<p><strong>Conta 1: espaço.</strong> Dá para medir. O <code>stats()</code> de uma coleção mostra o tamanho dos dados e o tamanho de cada índice:</p>
+
+<pre class="file" data-file="tamanho.js">db.eventos.stats().size
+db.eventos.stats().indexSizes</pre>
+
+<pre class="term">loja> db.eventos.stats().size
+102000
+loja> db.eventos.stats().indexSizes
+{ _id_: 4096, codigo_1: 36864 }</pre>
+
+<p>Os documentos ocupam 102.000 bytes (uns 100 KB). O índice <code>codigo_1</code> ocupa 36.864 bytes — mais de um terço do tamanho dos dados, para indexar <em>um</em> campo de número inteiro. Se a Ana criar índices em cinco campos, o banco guarda os dados + cinco listas. Em textos longos, o índice pode ficar maior que o dado, porque cada valor de texto é guardado inteiro na lista.</p>
+
+<p><strong>Conta 2: escrita.</strong> Cada <code>insertOne</code>, cada <code>updateOne</code> e cada <code>deleteOne</code> precisa mexer no documento <em>e</em> em cada índice. Um documento com sete índices custa oito gravações, não uma. Pior: inserir no meio de uma lista ordenada obriga o banco a reorganizar parte da estrutura (a árvore balanceada, o <em>B-tree</em>, que é como o índice é guardado).</p>
+
+<div class="note">
+<strong>Medição honesta, sem promessa</strong>
+<p>Nesta máquina, inserir 2.000 documentos em sequência levou entre 7 e 14 segundos, com ou sem índices extras — a variação de uma rodada para outra foi maior que a diferença entre os casos. Ou seja: <strong>não use tempo de parede como prova</strong>. A prova do custo de escrita é estrutural (todo índice é atualizado em toda gravação) e aparece de verdade em coleções grandes e com muitos índices. O número que você pode conferir é o do <code>indexSizes</code>.</p>
+</div>
+
+<p>Daí a regra prática: <strong>índice é para a consulta que você faz o tempo todo</strong>. Uma consulta de relatório que roda uma vez por mês não merece índice; a busca que a loja faz a cada visita merece. Cada índice novo é uma promessa de leitura mais rápida paga com escrita mais lenta e disco ocupado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O que o índice entrega</th><th>O que ele cobra</th></tr>
+<tr><td>busca por igualdade quase instantânea</td><td>espaço em disco (e memória, se couber)</td></tr>
+<tr><td>faixas (<code>$gt</code>, <code>$lt</code>) sem ler tudo</td><td>uma gravação extra por documento inserido ou alterado</td></tr>
+<tr><td>ordenação pronta, sem <code>SORT</code></td><td>tempo na criação: montar o índice lê a coleção inteira</td></tr>
+<tr><td>garantia de unicidade, quando <code>unique</code></td><td>o servidor recusa inserções duplicadas (é o objetivo, mas dá erro)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Quando o índice não ajuda</h2>
+
+<p>Ter índice não significa que ele será usado. O MongoDB escolhe o plano a cada consulta, e às vezes o índice não serve para a pergunta feita. Três casos que a Ana vai encontrar:</p>
+
+<p><strong>1. O filtro é em outro campo.</strong> Índice em <code>codigo</code> não acelera <code>find({ tipo: "compra" })</code>. Parece óbvio, mas é o erro número um: a pessoa cria um índice, testa com uma consulta diferente e conclui que "índice não funciona".</p>
+
+<p><strong>2. A busca é por pedaço de texto, sem âncora.</strong> Índice comum guarda valores inteiros, em ordem. Uma expressão regular que procura <code>"ompra"</code> em qualquer posição não pode pular direto: o banco precisa testar cada valor do índice. Veja a diferença no <code>totalKeysExamined</code> (chaves lidas):</p>
+
+<pre class="term">loja> db.eventos.find({ tipo: "compra" }).explain("executionStats").executionStats.totalKeysExamined
+666
+loja> db.eventos.find({ tipo: { $regex: "ompra" } }).explain("executionStats").executionStats.totalKeysExamined
+2000
+loja> db.eventos.find({ tipo: { $regex: "^compra" } }).explain("executionStats").executionStats.totalKeysExamined
+667</pre>
+
+<p>Na igualdade, ele leu 666 chaves (as 666 compras). Sem âncora, leu <strong>2.000</strong> — o índice inteiro, um valor por vez, porque "compra" pode estar em qualquer lugar da string. Com o <code>^</code> (início do texto), voltou a 667: ele já sabe o trecho do índice onde as strings começam com "compra". Para busca de palavras de verdade, o caminho é o índice de texto (aula <a href="indice-texto.html">Índice de Texto</a>).</p>
+
+<p><strong>3. A consulta devolve quase tudo.</strong> Se o filtro casa com 90% da coleção, ler o índice e depois ir buscar cada documento pode custar mais que ler a coleção em sequência. O planejador do MongoDB avalia as duas opções e pode escolher <code>COLLSCAN</code> mesmo com índice disponível — e faz bem. Índice é para <em>diminuir</em> o número de fichas lidas; quando o número já é quase todas, não há o que diminuir.</p>
+
+<div class="cenario">
+<strong>Erro 1 — criar índice sem dizer o campo</strong>
+<p>É o tropeço de quem decora o nome do método e esquece o argumento:</p>
+<pre class="file" data-file="errado.js">db.usuarios.createIndex()</pre>
+<pre class="out">MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Collection.createIndex)</pre>
+<p>"Missing required argument at position 0" quer dizer <strong>argumento obrigatório faltando na posição 0</strong> — o primeiro (e único) argumento. O <code>createIndex</code> precisa saber <em>qual campo</em> indexar; sem isso, não há o que montar. O certo é entregar o objeto:</p>
+<pre class="file" data-file="certo.js">db.usuarios.createIndex({ cidade: 1 })</pre>
+<p>Como o erro aconteceu antes de qualquer coisa ir ao servidor, nada foi criado. É um erro do <code>mongosh</code> (por isso o prefixo <code>Mongosh</code>, não <code>MongoServer</code>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — apagar índice que não existe</strong>
+<p>Você copia um comando de um tutorial, o índice tem outro nome na sua coleção, e:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.dropIndex("cidade_1")</pre>
+<pre class="out">MongoServerError[IndexNotFound]: index not found with name [cidade_1]</pre>
+<p><code>IndexNotFound</code> é o código do erro; a frase diz "índice não encontrado com o nome [cidade_1]". O nome tem de ser exatamente o que aparece em <code>getIndexes()</code>, inclusive maiúsculas e o <code>_1</code> do fim. Antes de apagar, olhe a lista:</p>
+<pre class="file" data-file="certo2.js">db.usuarios.getIndexes()</pre>
+<p>Nome de índice é sensível a maiúsculas e minúsculas, como nome de campo. <code>Cidade_1</code> não é <code>cidade_1</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — inventar um modo de <code>explain</code></strong>
+<p>O <code>explain()</code> aceita três modos, e só três. Quem tenta "stats", "true" ou "verbose" recebe:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find().explain("stats")</pre>
+<pre class="out">MongoServerError[BadValue]: Enumeration value 'stats' for field 'explain.verbosity' is not a valid value.</pre>
+<p>"Enumeration value ... is not a valid value" quer dizer <strong>valor fora da lista permitida</strong>. A lista é <code>"queryPlanner"</code> (o padrão, só o plano), <code>"executionStats"</code> (plano + números de execução, o que usamos aqui) e <code>"allPlansExecution"</code> (todos os planos testados). O certo:</p>
+<pre class="file" data-file="certo3.js">db.usuarios.find({ cidade: "São Paulo" }).explain("executionStats")</pre>
+<p>O erro vem do <strong>servidor</strong> (<code>MongoServerError</code>): o <code>mongosh</code> aceitou a chamada e mandou para o MongoDB, que recusou o valor.</p>
+</div>
+
+<hr>
+
+<h2>11. Formas diferentes de ver e criar índices</h2>
+
+<p>Nem todo mundo usa o <code>mongosh</code>. Em código de aplicação (Node, Python, Java) você chama os mesmos métodos pelo driver, com outro nome de variável. No shell, os comandos são estes:</p>
+
+<pre class="file" data-file="formas.js">// 1) listar os índices da coleção (o mais usado)
+db.usuarios.getIndexes()
+
+// 2) o mesmo, mas devolvendo um cursor em vez de um array
+db.usuarios.listIndexes()
+
+// 3) criar um índice simples
+db.usuarios.createIndex({ cidade: 1 })
+
+// 4) criar vários de uma vez, com opções
+db.usuarios.createIndexes([
+  { key: { cidade: 1 }, name: "cidade_1" },
+  { key: { nome: 1 }, name: "nome_1" }
+])</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que devolve</th><th>Quando usar</th></tr>
+<tr><td><code>getIndexes()</code></td><td>um array de objetos</td><td>conferir na mão, no dia a dia</td></tr>
+<tr><td><code>listIndexes()</code></td><td>um cursor</td><td>em código que percorre muitos índices</td></tr>
+<tr><td><code>createIndex(chave, opcoes)</code></td><td>o nome do índice (texto)</td><td>um índice por vez</td></tr>
+<tr><td><code>createIndexes([...])</code></td><td>uma lista de nomes</td><td>vários índices numa chamada só</td></tr>
+<tr><td><code>dropIndex(nome)</code></td><td><code>{ nIndexesWas, ok }</code></td><td>apagar um índice pelo nome</td></tr>
+<tr><td><code>dropIndexes()</code></td><td><code>{ nIndexesWas, ok }</code></td><td>apagar todos, menos o <code>_id_</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida dos índices</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Termo</th><th>O que significa</th></tr>
+<tr><td>índice</td><td>lista ordenada de valores de um campo, com ponteiro para o documento</td></tr>
+<tr><td><code>_id_</code></td><td>o índice que toda coleção ganha de graça, no campo <code>_id</code></td></tr>
+<tr><td><code>COLLSCAN</code></td><td>varredura da coleção: leu ficha por ficha</td></tr>
+<tr><td><code>IXSCAN</code></td><td>leitura pelo índice: foi direto ao trecho certo</td></tr>
+<tr><td><code>FETCH</code></td><td>a etapa que busca o documento inteiro depois de achar a posição</td></tr>
+<tr><td><code>SORT</code></td><td>ordenação em memória, quando nenhum índice entrega a ordem</td></tr>
+<tr><td><code>totalDocsExamined</code></td><td>quantos documentos o banco abriu — o número que importa</td></tr>
+<tr><td><code>totalKeysExamined</code></td><td>quantas entradas de índice ele leu</td></tr>
+<tr><td><code>1</code> e <code>-1</code></td><td>ordem crescente e decrescente do índice</td></tr>
+<tr><td><code>name</code></td><td>nome do índice; o padrão é <code>campo_ordem</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que faz o <code>db.usuarios.getIndexes()</code>?</p><label><input type="radio" name="q1"> cria um índice novo no campo <code>_id</code></label><label><input type="radio" name="q1"> lista os índices que existem na coleção</label><label><input type="radio" name="q1"> apaga todos os índices da coleção</label><label><input type="radio" name="q1"> mostra os documentos em ordem alfabética</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. No <code>explain</code>, a consulta devolveu 1 documento e mostra <code>totalDocsExamined: 2000</code>. O que isso quer dizer?</p><label><input type="radio" name="q2"> o banco abriu 2.000 documentos para devolver 1 — não usou índice</label><label><input type="radio" name="q2"> o banco usou o índice e foi direto ao documento</label><label><input type="radio" name="q2"> a coleção tem 2.000 índices</label><label><input type="radio" name="q2"> o resultado saiu em 2.000 milissegundos</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">3. Qual é o preço de criar um índice em <code>cidade</code>?</p><label><input type="radio" name="q3"> nenhum: índice não ocupa espaço nem atrapalha</label><label><input type="radio" name="q3"> o banco apaga os documentos duplicados</label><label><input type="radio" name="q3"> ocupa espaço em disco e deixa cada gravação mais lenta</label><label><input type="radio" name="q3"> troca a coleção por uma tabela</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="getIndexes">()</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Índice é uma <strong>lista ordenada</strong> de valores de um campo, com ponteiro para o documento — como a lista de nomes colada na tampa do fichário.</li>
+  <li>Toda coleção já tem o índice <code>_id_</code>; ele é o que impede dois documentos com o mesmo <code>_id</code> e o que torna essa busca instantânea.</li>
+  <li><code>db.colecao.getIndexes()</code> mostra os índices e as opções de cada um (<code>key</code>, <code>name</code>, <code>unique</code>…).</li>
+  <li>Sem índice, a busca é <code>COLLSCAN</code>: lê ficha por ficha. Com índice, é <code>IXSCAN</code> e um <code>FETCH</code> para buscar o documento.</li>
+  <li>O <code>explain("executionStats")</code> é o raio X: confie em <code>totalDocsExamined</code>, não em <code>executionTimeMillis</code>.</li>
+  <li>Em <code>codigo: 1500</code>, o número de documentos examinados caiu de <strong>2.000 para 1</strong> depois do índice.</li>
+  <li>Índice também entrega ordem: sem ele aparece <code>SORT</code>; com ele, o plano nem tem a etapa de ordenação.</li>
+  <li>O custo é real: espaço em disco (36 KB para 2.000 códigos) e uma gravação extra em cada escrita.</li>
+  <li>Índice não ajuda em filtro de outro campo, em texto sem âncora (que lê o índice inteiro) nem quando a consulta devolve quase tudo.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -46,7 +46,7 @@
 
 <p>Quando a Ana pergunta "tem caneca?", ela está perguntando se <em>algum</em> item da caixa é caneca. Quando pergunta "tem quantidade 2?", pergunta se <em>algum</em> item tem quantidade 2. As duas perguntas são independentes, e é aí que mora o problema: se a ficha da Carla tem uma caneca de quantidade 1 e uma camiseta de quantidade 2, as duas perguntas respondem "sim" — e o pedido dela aparece na lista, mesmo sem ter caneca nenhuma de quantidade 2.</p>
 
-<p>O <code>$elemMatch</code> muda a pergunta para: "existe <strong>um único item</strong> que é caneca <em>e</strong> tem quantidade 2?". Ele força as condições a caírem no mesmo elemento da lista. É a diferença entre perguntar "alguém na sala fala inglês?" e "alguém na sala fala inglês e espanhol?" — na primeira, duas pessoas diferentes bastam; na segunda, precisa ser a mesma pessoa.</p>
+<p>O <code>$elemMatch</code> muda a pergunta para: "existe <strong>um único item</strong> que é caneca <strong>e</strong> tem quantidade 2?". Ele força as condições a caírem no mesmo elemento da lista. É a diferença entre perguntar "alguém na sala fala inglês?" e "alguém na sala fala inglês e espanhol?" — na primeira, duas pessoas diferentes bastam; na segunda, precisa ser a mesma pessoa.</p>
 
 <div class="table-wrap">
 <table class="ref">
@@ -157,11 +157,11 @@ db.pedidos.find({ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } })</pre>
 
 <div class="table-wrap">
 <table class="ref">
-<tr><th>Filtro</th><th>Pergunta de verdade</th><th>Pedido da Carla (caneca 1 + camiseta 2)</th></tr>
-<tr><td><code>{ "itens.produto": "Caneca", "itens.qtd": 2 }</code></td><td>tem caneca? tem quantidade 2?</td><td><strong>entra</strong> (itens diferentes)</td></tr>
-<tr><td><code>{ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } }</code></td><td>tem <em>um item</em> caneca com quantidade 2?</td><td>fica fora</td></tr>
-<tr><td><code>{ itens: { $elemMatch: { qtd: { $gt: 1 } } } }</code></td><td>tem um item com quantidade acima de 1?</td><td>entra (a camiseta)</td></tr>
-<tr><td><code>{ "itens.qtd": { $gt: 1 } }</code></td><td>algum valor de quantidade acima de 1?</td><td>entra</td></tr>
+<tr><th>Pergunta de verdade</th><th>Filtro</th><th>Pedido da Carla (caneca 1 + camiseta 2)</th></tr>
+<tr><td>tem caneca? tem quantidade 2?</td><td><code>{ "itens.produto": "Caneca", "itens.qtd": 2 }</code></td><td><strong>entra</strong> (itens diferentes)</td></tr>
+<tr><td>tem <em>um item</em> caneca com quantidade 2?</td><td><code>{ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } }</code></td><td>fica fora</td></tr>
+<tr><td>tem um item com quantidade acima de 1?</td><td><code>{ itens: { $elemMatch: { qtd: { $gt: 1 } } } }</code></td><td>entra (a camiseta)</td></tr>
+<tr><td>algum valor de quantidade acima de 1?</td><td><code>{ "itens.qtd": { $gt: 1 } }</code></td><td>entra</td></tr>
 </table>
 </div>
 
@@ -227,7 +227,7 @@ loja> db.usuarios.find({ tags: { $elemMatch: { $regex: "^d", $ne: "dev" } } }, {
 <dl class="anatomy">
   <dt>find(&#123; _id: 3 &#125;, …)</dt><dd>o primeiro argumento é o filtro: pega o pedido da Carla. A projeção nunca muda quem entra na lista, só o que aparece de cada documento.</dd>
   <dt>&#123; cliente: 1, itens: … &#125;</dt><dd>o segundo argumento é a projeção. <code>cliente: 1</code> inclui o campo; o <code>_id</code> vem junto por padrão, a menos que você peça <code>_id: 0</code>.</dd>
-  <dt>itens: &#123; $elemMatch: &#123; qtd: 2 &#125; &#125;</dt><dd>aqui o <code>$elemMatch</code> filtra os <strong>elementos do array</strong>: só os itens com <code>qtd: 2</code> aparecem no resultado. Se nenhum item casar, o campo <code>itens</code> nem é mostrado no documento.</dd>
+  <dt>itens: &#123; $elemMatch: … &#125;</dt><dd>aqui o <code>$elemMatch</code> filtra os <strong>elementos do array</strong>: só os itens com <code>qtd: 2</code> aparecem no resultado. Se nenhum item casar, o campo <code>itens</code> nem é mostrado no documento.</dd>
 </dl>
 
 <pre class="term">loja> db.pedidos.find({ _id: 3 }, { cliente: 1, itens: { $elemMatch: { qtd: 2 } } })
@@ -318,15 +318,15 @@ loja> db.usuarios.find({ tags: { $elemMatch: { $regex: "^d", $ne: "dev" } } }, {
 
 <div class="table-wrap">
 <table class="ref">
-<tr><th>Você escreve</th><th>Resultado no banco da aula</th></tr>
-<tr><td><code>{ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } }</code></td><td>Bruno (1 pedido)</td></tr>
-<tr><td><code>{ itens: { $elemMatch: { qtd: { $gt: 1 } } } }</code></td><td>Bruno e Carla</td></tr>
-<tr><td><code>{ itens: { $elemMatch: { qtd: { $not: { $lt: 2 } } } } }</code></td><td>Bruno</td></tr>
-<tr><td><code>{ tags: { $elemMatch: { $eq: "dev" } } }</code></td><td>Ana e Bruno</td></tr>
-<tr><td><code>{ tags: { $elemMatch: { $regex: "^d", $ne: "dev" } } }</code></td><td>Carla</td></tr>
-<tr><td><code>{ "itens.qtd": { $elemMatch: { $gt: 1 } } }</code></td><td>nenhum — caminho com ponto não é lista</td></tr>
-<tr><td><code>{ itens: { $elemMatch: { $size: 1 } } }</code></td><td>nenhum — <code>$size</code> conta itens da lista, não do item</td></tr>
-<tr><td><code>find(filtro, { itens: { $elemMatch: { qtd: 2 } } })</code></td><td>o documento com <strong>só</strong> o item que casou</td></tr>
+<tr><th>Pergunta</th><th>Filtro</th><th>Resultado no banco da aula</th></tr>
+<tr><td>caneca com quantidade 2, no mesmo item?</td><td><code>{ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } }</code></td><td>Bruno (1 pedido)</td></tr>
+<tr><td>algum item com quantidade acima de 1?</td><td><code>{ itens: { $elemMatch: { qtd: { $gt: 1 } } } }</code></td><td>Bruno e Carla</td></tr>
+<tr><td>algum item com quantidade não menor que 2?</td><td><code>{ itens: { $elemMatch: { qtd: { $not: { $lt: 2 } } } } }</code></td><td>Bruno</td></tr>
+<tr><td>uma etiqueta igual a dev?</td><td><code>{ tags: { $elemMatch: { $eq: "dev" } } }</code></td><td>Ana e Bruno</td></tr>
+<tr><td>uma etiqueta que começa com d e não é dev?</td><td><code>{ tags: { $elemMatch: { $regex: "^d", $ne: "dev" } } }</code></td><td>Carla</td></tr>
+<tr><td><code>$elemMatch</code> depois de um ponto?</td><td><code>{ "itens.qtd": { $elemMatch: { $gt: 1 } } }</code></td><td>nenhum — caminho com ponto não é lista</td></tr>
+<tr><td><code>$size</code> dentro do <code>$elemMatch</code>?</td><td><code>{ itens: { $elemMatch: { $size: 1 } } }</code></td><td>nenhum — <code>$size</code> conta itens da lista, não do item</td></tr>
+<tr><td>só o item que casou, na projeção?</td><td><code>find(filtro, { itens: { $elemMatch: { qtd: 2 } } })</code></td><td>o documento com <strong>só</strong> o item que casou</td></tr>
 </table>
 </div>
 

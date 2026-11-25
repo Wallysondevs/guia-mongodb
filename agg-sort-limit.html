@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $sort, $limit e $skip — ordenar e cortar a lista | Guia MongoDB</title>
+<meta name="description" content="Os estágios $sort, $limit e $skip do pipeline de agregação explicados do zero: ordem crescente e decrescente, vários campos, top 10, paginação, a ordem que muda o resultado e o erro real de memória.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$sort, $limit e $skip</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abriu a lojinha de camisetas às nove da manhã e já tinha três pedidos de cliente: <em>"me manda os produtos do mais caro para o mais barato"</em>, <em>"quero só os cinco primeiros da vitrine"</em> e <em>"me mostra a segunda página da lista, porque a primeira eu já vi"</em>. Na planilha, ela fazia isso clicando no cabeçalho da coluna e arrastando a barra de rolagem — até a planilha travar com quarenta linhas e mil fórmulas. No MongoDB, essas três vontades têm nome: <code>$sort</code> (ordenar), <code>$limit</code> (limitar o tamanho) e <code>$skip</code> (pular os primeiros). São os três estágios mais usados de todo o pipeline de agregação, porque quase toda tela de loja mostra <strong>uma lista ordenada e um pedaço dela</strong>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o pipeline de agregação e por que os estágios são escritos dentro de uma lista.</li>
+  <li>A anatomia do <code>$sort</code> e o significado de <code>1</code> e <code>-1</code>.</li>
+  <li>Como ordenar por dois campos e por um campo que está dentro do objeto.</li>
+  <li>O que o <code>$limit</code> faz e por que ele é o estágio mais barato do MongoDB.</li>
+  <li>Como o <code>$skip</code> pula documentos e por que ele custa caro em listas grandes.</li>
+  <li>Por que trocar a ordem de <code>$sort</code> e <code>$limit</code> muda a resposta.</li>
+  <li>A receita da paginação: página N com <code>$skip</code> + <code>$limit</code>.</li>
+  <li>Os erros reais: <code>$sort: 1</code>, <code>$limit: 0</code> e o estouro de memória do <code>$sort</code>.</li>
+  <li>A versão desses três estágios com <code>find()</code>: <code>.sort()</code>, <code>.limit()</code> e <code>.skip()</code>.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). O banco tem três coleções: <code>usuarios</code>, <code>produtos</code> e <code>pedidos</code>. As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador e usam os mesmos três produtos e os mesmos três usuários.</p>
+
+<hr>
+
+<h2>1. A ideia: a pilha de fichas, a janela e a fila de espera</h2>
+
+<p>Imagine que a Ana guarda as fichas de produto numa pilha, na ordem em que foram cadastradas. A Camiseta veio primeiro, depois a Caneca, depois o Adesivo. Essa é a ordem "natural" da pilha — e é a ordem em que o MongoDB devolve as fichas quando você não pede nada diferente. Só que o cliente não quer a ordem do cadastro: ele quer a ordem do <strong>preço</strong>. Ordenar é <strong>reescrever a pilha</strong> seguindo outro critério, e é exatamente isso que o <code>$sort</code> faz: ele lê todas as fichas, compara o campo que você indicou e entrega uma pilha nova, na ordem pedida.</p>
+
+<p>Agora pense numa janela de guichê. Você tem a pilha já ordenada na mão, mas o cliente só quer ver <strong>as cinco primeiras</strong> fichas. A janela é o <code>$limit</code>: ela deixa passar cinco e fecha. Repare que a janela não muda a ordem de nada — ela só decide onde a entrega para. E o <code>$skip</code> é a fila de espera: você <strong>descarta</strong> as primeiras fichas sem mostrar, e começa a entregar da sexta em diante. É o que a Ana precisa para ver "a segunda página" da lista.</p>
+
+<p>Três objetos, uma sequência: primeiro a pilha é reordenada, depois as fichas passam pela janela e pela fila. A ordem em que você escreve esses três estágios no código <strong>é</strong> a ordem em que eles acontecem — e, como você vai ver na seção 7, trocar dois de lugar muda a resposta. Essa é a diferença mental mais importante entre uma planilha e um pipeline: na planilha você arrasta colunas e reza para a fórmula acompanhar; no pipeline, cada passo é uma linha e acontece exatamente na ordem escrita.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja de verdade</th><th>No MongoDB</th></tr>
+<tr><td>A pilha de fichas na ordem em que foram cadastradas</td><td>Os documentos na ordem natural da coleção</td></tr>
+<tr><td>Reescrever a pilha pelo preço</td><td><code>{ $sort: { preco: -1 } }</code></td></tr>
+<tr><td>A janela do guichê que só entrega 5 fichas</td><td><code>{ $limit: 5 }</code></td></tr>
+<tr><td>As fichas descartadas antes de começar a entregar</td><td><code>{ $skip: 5 }</code></td></tr>
+<tr><td>A lista de pedidos que o cliente leva para casa</td><td>O resultado do <code>aggregate()</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Por que não usar só o <code>find()</code>?</strong>
+<p>O <code>find()</code> também ordena e corta — com <code>.sort()</code>, <code>.limit()</code> e <code>.skip()</code> (aula <a href="limit-skip.html">limit() e skip()</a>). A diferença é que o <code>find()</code> só busca e projeta; o <code>aggregate()</code> é uma <strong>esteira de passos</strong>, e essa esteira pode continuar depois do corte: agrupar, juntar outra coleção, calcular totais. Nesta aula usamos o <code>aggregate()</code> porque é lá que esses três nomes aparecem com cifrão; a seção 11 mostra o outro jeito, lado a lado.</p>
+</div>
+
+<hr>
+
+<h2>2. Onde esses três estágios entram no pipeline</h2>
+
+<p>O <code>aggregate()</code> recebe <strong>uma lista de estágios</strong>. Cada estágio é um objeto com um nome que começa com <code>$</code> e um valor que diz o que ele deve fazer. A lista é escrita entre colchetes, e o MongoDB executa de cima para baixo: o primeiro estágio recebe os documentos da coleção, o segundo recebe o que o primeiro devolveu, e assim por diante. O resultado final é o que o último estágio entregar.</p>
+
+<pre class="file" data-file="vitrine.js">db.produtos.aggregate([
+  { $sort: { preco: -1 } },
+  { $limit: 2 }
+])</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual da sessão do <code>mongosh</code>, o <code>loja</code>. Aparece no começo do prompt.</dd>
+  <dt>.produtos</dt><dd>a coleção (a gaveta) de onde os documentos entram na esteira. O ponto quer dizer "dentro de".</dd>
+  <dt>.aggregate</dt><dd>o método que monta o pipeline. Todo estágio precisa estar dentro dele; não existe <code>$sort</code> solto fora de um <code>aggregate()</code>.</dd>
+  <dt>( [ … ] )</dt><dd>os parênteses chamam o método e a lista entre colchetes é o <strong>pipeline</strong>: a sequência de estágios. Uma lista vazia <code>[]</code> devolveria os documentos como estão.</dd>
+  <dt>{ $sort: … }</dt><dd>o primeiro estágio da lista. As chaves delimitam um objeto; a regra é <strong>um estágio por objeto</strong>, com uma única chave.</dd>
+  <dt>{ $limit: 2 }</dt><dd>o segundo estágio, separado do primeiro por uma <strong>vírgula</strong>. Ele recebe o que o <code>$sort</code> entregou, não a coleção original.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $sort: { preco: -1 } },
+...   { $limit: 2 }
+... ])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>Repare no <code>... </code> no começo das linhas: é o <code>mongosh</code> dizendo "continuo esperando, o comando não terminou". Ele só executa quando você fecha os colchetes e o parêntese. Se você esquecer uma chave, o shell fica parado nesse <code>...</code> para sempre — não é travamento, é comando incompleto. Aula <a href="copiar-colar.html">Copiando e Colando Comandos</a>.</p>
+
+<p>Um detalhe de custo que vale desde já: <code>$sort</code> é um estágio <strong>bloqueante</strong> — ele precisa ler tudo o que recebeu antes de entregar o primeiro documento, porque não sabe qual é o menor preço até ver todos. Já <code>$limit</code> e <code>$skip</code> são baratos: o <code>$limit</code> avisa aos estágios anteriores que ele só quer N documentos, e o pipeline pode parar de produzir antes do fim. Numa coleção de milhões de documentos, essa diferença é a diferença entre milissegundos e minutos.</p>
+
+<hr>
+
+<h2>3. O <code>$sort</code>: colocando a lista em ordem</h2>
+
+<p>O <code>$sort</code> recebe um objeto onde cada chave é o <strong>campo</strong> pelo qual ordenar e cada valor é a <strong>direção</strong>: <code>1</code> para crescente (do menor para o maior, do A para o Z) e <code>-1</code> para decrescente. Não existe outra opção — nem <code>true</code>, nem <code>"asc"</code>, nem <code>2</code>. Isso confunde quem vem de SQL, onde se escreve <code>ORDER BY preco DESC</code>; aqui o <code>DESC</code> virou o número <code>-1</code>.</p>
+
+<pre class="file" data-file="ordem.js">db.produtos.aggregate([{ $sort: { preco: -1 } }])</pre>
+
+<dl class="anatomy">
+  <dt>$sort</dt><dd>o nome do estágio. O cifrão faz parte do nome: é ele que diz ao MongoDB "isto é um estágio do pipeline", e não um campo qualquer chamado <code>sort</code>.</dd>
+  <dt>{ preco: -1 }</dt><dd>o objeto de ordenação: <strong>campo</strong> à esquerda, <strong>direção</strong> à direita. <code>-1</code> é decrescente (do maior preço para o menor). Trocar por <code>1</code> inverte a lista inteira.</dd>
+  <dt>preco</dt><dd>o nome do campo como ele foi gravado. <code>Preco</code> com P maiúsculo é outro campo, e o MongoDB não acha nada: nomes de campo diferenciam maiúsculas de minúsculas.</dd>
+  <dt>-1</dt><dd>o sinal também vale como "do fim para o começo". Para texto, <code>-1</code> é Z antes de A; para datas, é a mais recente primeiro.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.aggregate([{ $sort: { preco: -1 } }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>A saída tem os mesmos três documentos de antes, com os mesmos <code>_id</code>. O que mudou foi só a <strong>ordem</strong>: 49,9 depois 29,9 depois 5. O <code>_id</code> 3 (Adesivo) saiu do fim e veio para o fim de novo — porque 5 é o menor preço. Em coleções pequenas a diferença parece boba; num catálogo com 5 mil produtos, é o que faz o cliente ver primeiro o que você quer vender.</p>
+
+<p>Para enxergar a ordem sem rolar a tela, o truque é juntar um <code>$project</code> mostrando só dois campos. A saída fica curta e a comparação fica óbvia:</p>
+
+<pre class="file" data-file="curto.js">db.produtos.aggregate([
+  { $sort: { preco: -1 } },
+  { $project: { _id: 0, nome: 1, preco: 1 } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $sort: { preco: -1 } },
+...   { $project: { _id: 0, nome: 1, preco: 1 } }
+... ])
+[
+  { nome: 'Camiseta', preco: 49.9 },
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Adesivo', preco: 5 }
+]</pre>
+
+<div class="trymongosh" data-goal="outre:\[\s*\{\s*_id: 1,\s*nome: 'Camiseta' semerro">
+<p class="try-task"><strong>Missão:</strong> a lista abaixo está do mais barato para o mais caro. Inverta a ordem para o <strong>mais caro primeiro</strong> (a Camiseta precisa aparecer no topo) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([{ $sort: { preco: 1 } }])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([{ $sort: { preco: -1 } }])</pre>
+</div>
+
+<hr>
+
+<h2>4. Ordenar por dois campos e por campo de dentro do objeto</h2>
+
+<p>Quando dois documentos empatam no primeiro campo, o MongoDB não promete ordem nenhuma entre eles — a ordem fica "a que vier". Para desempatar, você põe um <strong>segundo campo</strong> no mesmo objeto de ordenação. A leitura é da esquerda para a direita: ordena pelo primeiro; quem empatar, ordena pelo segundo.</p>
+
+<pre class="file" data-file="dois-campos.js">db.produtos.aggregate([{ $sort: { categoria: 1, preco: -1 } }])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $sort: { categoria: 1, preco: -1 } }])
+[
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa'
+  },
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  }
+]</pre>
+
+<p>O resultado conta uma história clara: primeiro vêm os <code>casa</code> (Caneca e Adesivo), e dentro deles o mais caro antes; depois vem o <code>roupa</code>. Se você tivesse ordenado só por <code>categoria</code>, a Caneca e o Adesivo poderiam sair em qualquer ordem — e é justamente esse "qualquer ordem" que faz um relatório parecer errado sem estar.</p>
+
+<p>Campos de dentro de objetos e de arrays também podem ser usados, com a notação de ponto. A coleção <code>pedidos</code> guarda os itens num array, e cada item tem <code>qtd</code>:</p>
+
+<pre class="file" data-file="aninhado.js">db.pedidos.aggregate([{ $sort: { "itens.qtd": -1 } }])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([{ $sort: { "itens.qtd": -1 } }])
+[
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+  },
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+  }
+]</pre>
+
+<p>As <strong>aspas em volta de <code>"itens.qtd"</code> são obrigatórias</strong>: sem elas, o JavaScript entende <code>itens.qtd</code> como "o campo <code>qtd</code> dentro de uma variável chamada <code>itens</code>", que não existe, e o resultado sai errado ou nem sai. Sempre que a chave tiver ponto, use texto entre aspas. Aula <a href="campos-aninhados.html">Documentos Aninhados</a>.</p>
+
+<p>E o que acontece com quem <strong>não tem</strong> o campo? O MongoDB trata o campo ausente como <code>null</code>, e <code>null</code> é menor do que qualquer número ou texto. Ordenando crescente, os documentos sem o campo vêm primeiro; decrescente, vêm por último. Se isso importa para você, filtre antes com <code>$match</code> — estágios de filtro rodam antes da ordenação e reduzem o trabalho.</p>
+
+<hr>
+
+<h2>5. O <code>$limit</code>: cortar a lista pelo topo</h2>
+
+<p>O <code>$limit</code> recebe um número e deixa passar só os primeiros N documentos que chegarem até ele. Ele não escolhe <em>quais</em>: escolhe <strong>quantos</strong>, e sempre do começo. Por isso ele quase nunca anda sozinho — sozinho, ele pega o que estiver na ordem natural da coleção, que normalmente é a ordem em que os documentos foram inseridos.</p>
+
+<pre class="file" data-file="dois.js">db.produtos.aggregate([{ $limit: 2 }])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $limit: 2 }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>Os dois primeiros da coleção: Camiseta e Caneca. Se a Ana tivesse cadastrado o Adesivo antes, seria o Adesivo. É por isso que um <code>$limit</code> sem <code>$sort</code> antes não significa "os dois mais baratos" nem "os dois mais caros" — significa "os dois primeiros", e a definição de "primeiro" muda quando o banco muda por dentro.</p>
+
+<p>Na esteira, o <code>$limit</code> é o estágio mais <strong>barato</strong> que existe, porque ele corta o trabalho dos outros: se houver um <code>$sort</code> depois dele, o <code>$sort</code> ordena dois documentos em vez de três mil. E se houver um <code>$match</code> antes, o MongoDB pode até parar de varrer a coleção assim que junta N documentos. Numa coleção grande, pedir <code>$limit: 10</code> e receber 10 é absurdamente mais rápido do que receber 10 mil e jogar 9.990 fora no programa.</p>
+
+<div class="warning">
+<strong><code>$limit</code> conta documentos, não campos</strong>
+<p><code>{ $limit: 2 }</code> devolve dois <strong>documentos</strong> completos. Se você quiser só dois campos de cada documento, isso é trabalho do <code>$project</code> — são coisas diferentes, e misturar as duas é um dos erros mais comuns de quem começa.</p>
+</div>
+
+<hr>
+
+<h2>6. O <code>$skip</code>: pular os primeiros</h2>
+
+<p>O <code>$skip</code> é o irmão invisível do <code>$limit</code>: ele recebe um número e <strong>descarta</strong> os primeiros N documentos, entregando o resto. Os documentos descartados não aparecem em lugar nenhum — eles simplesmente não chegam ao próximo estágio.</p>
+
+<pre class="file" data-file="pular.js">db.produtos.aggregate([
+  { $sort: { preco: -1 } },
+  { $skip: 1 }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $sort: { preco: -1 } }, { $skip: 1 }])
+[
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>Depois de ordenar do mais caro para o mais barato, o <code>$skip: 1</code> jogou fora a Camiseta — a primeira da lista. Sobraram Caneca e Adesivo, já na ordem certa. Note que o <code>$skip</code> não "olha" o preço: ele conta posições. Se você pular 1 documento de uma lista desordenada, pula um qualquer.</p>
+
+<p>Pedir para pular mais do que existe é legal e não dá erro: o resultado é uma lista vazia. O <code>mongosh</code> não imprime nada nesse caso, o que assusta quem espera uma mensagem:</p>
+
+<pre class="term">loja> db.produtos.aggregate([{ $sort: { preco: 1 } }, { $skip: 5 }])
+loja></pre>
+
+<p>Três produtos, <code>$skip: 5</code> — sobra nada. Se a sua tela ficou em branco, antes de achar que perdeu os dados confira a contagem com <code>countDocuments()</code> (aula <a href="count.html">countDocuments()</a>) e veja quantos documentos o seu filtro realmente pegou.</p>
+
+<p>Sobre o custo: o <code>$skip</code> é <strong>mais caro</strong> do que parece, porque o MongoDB precisa produzir e descartar os documentos pulados. Pular 10 é nada; pular 100.000 faz o servidor caminhar por 100.000 documentos para jogar todos fora. Em listas grandes, o jeito profissional de paginar não é <code>$skip</code> alto, e sim "me dá os próximos depois deste preço/
