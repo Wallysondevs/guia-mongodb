@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $match — filtrando dentro do pipeline | Guia MongoDB</title>
+<meta name="description" content="$match no MongoDB: o filtro do find() dentro da agregação. Igualdade, $gt, $or, $in, campos aninhados, filtrar depois do $group e os erros reais do estágio.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$match</span></h1>
+
+<p class="intro">A <strong>Ana</strong> tem um pipeline funcionando — a esteira da aula <a href="aggregate.html">O Pipeline de Agregação</a> — mas percebeu um problema: ela está sempre mandando a coleção inteira pela esteira para, no fim, jogar quase tudo fora. É como acender todas as máquinas da fábrica para produzir três camisetas. O estágio que resolve isso é o <code>$match</code> (<em>match</em>, "casar", "combinar"): a <strong>porteira</strong> do pipeline. Ele fica na frente, olha cada documento e decide se deixa passar. E o melhor: o filtro dele é <strong>o mesmo</strong> que você já sabe escrever no <code>find()</code>. Nesta aula você vai ver onde ele muda de comportamento, como filtrar o resultado de um agrupamento e por que a posição dele no pipeline vale dinheiro.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>$match</code> faz e por que ele é quase sempre o primeiro estágio.</li>
+  <li>A anatomia do estágio: um objeto com a chave <code>$match</code> e o filtro como valor.</li>
+  <li>Que o filtro é <strong>o mesmo</strong> do <code>find()</code>, e o que isso economiza no seu aprendizado.</li>
+  <li>Igualdade e o problema do <strong>tipo</strong>: <code>28</code> não é <code>"28"</code>.</li>
+  <li>Comparações: <code>$gt</code>, <code>$gte</code>, <code>$lt</code>, <code>$lte</code>.</li>
+  <li>Duas condições no mesmo objeto (o <strong>E</strong>) e o <code>$and</code> explícito.</li>
+  <li>O <strong>OU</strong> com <code>$or</code> e o atalho <code>$in</code>.</li>
+  <li>Filtrar <strong>depois</strong> do <code>$group</code> — o que o <code>find()</code> nunca pôde fazer.</li>
+  <li>Campos aninhados e arrays dentro do <code>$match</code>.</li>
+  <li>Onde colocar o <code>$match</code> e o custo de cada posição.</li>
+</ul>
+</div>
+
+<p>As saídas abaixo foram colhidas no <strong>MongoDB 8.0.4</strong> com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (<code>ana@notebook</code>), no banco <code>loja</code>. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador e começam sempre do banco padrão da lojinha — três usuários, três produtos, dois pedidos.</p>
+
+<hr>
+
+<h2>1. A ideia: a porteira na entrada do galpão</h2>
+
+<p>Volte ao galpão da fábrica da aula passada. A esteira está montada, as estações ligadas. Agora coloque um <strong>porteiro</strong> na entrada: cada peça que chega é olhada, e só entra o que ele autoriza. As peças recusadas nem sobem na esteira — e, portanto, não custam nada às estações lá na frente.</p>
+
+<p>No dia a dia da loja, o mesmo papel é do <strong>filtro da planilha</strong>: antes de somar a coluna de valores, a Ana esconde as linhas que não interessam. Se ela esquece de filtrar, soma tudo e o total sai errado; se filtra no fim, já pagou o preço de carregar a planilha inteira. O <code>$match</code> é esse filtro, mas com uma diferença que muda tudo: ele pode aparecer <strong>no meio</strong> do pipeline, agindo sobre o que o estágio anterior produziu.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No galpão</th><th>No MongoDB</th></tr>
+<tr><td>O porteiro que autoriza a entrada</td><td>O estágio <code>$match</code></td></tr>
+<tr><td>A lista de quem pode entrar</td><td>O filtro, o mesmo objeto do <code>find()</code></td></tr>
+<tr><td>A peça que é recusada e volta</td><td>O documento que não casa: descartado, sem erro</td></tr>
+<tr><td>Um segundo porteiro no meio da esteira</td><td>Um <code>$match</code> depois de outro estágio</td></tr>
+</table>
+</div>
+
+<p>Repare no que o <code>$match</code> <strong>não</strong> faz: ele não transforma documento, não cria campo, não soma. Ele só diz "passa" ou "não passa". Quem transforma é o <code>$group</code>, o <code>$project</code> e companhia. Por isso o <code>$match</code> é o estágio mais fácil de entender e o mais importante de posicionar bem.</p>
+
+<hr>
+
+<h2>2. O <code>$match</code> aceita o mesmo filtro do <code>find()</code></h2>
+
+<p>Essa é a melhor notícia da aula: <strong>nada novo para decorar</strong>. Tudo o que você aprendeu no nível 1 — <code>{ campo: valor }</code>, <code>$gt</code>, <code>$in</code>, <code>$or</code>, <code>$exists</code> — vale dentro do <code>$match</code>, exatamente igual. Veja os dois comandos abaixo: o primeiro é um <code>find()</code>, o segundo é o mesmo pedido como pipeline.</p>
+
+<pre class="file" data-file="dois-jeitos.js">// balcão: o find() de sempre
+db.usuarios.find({ idade: { $gt: 30 } })
+
+// esteira: o mesmo filtro dentro do $match
+db.usuarios.aggregate([ { $match: { idade: { $gt: 30 } } } ])</pre>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $gt: 30 } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja> db.usuarios.aggregate([ { $match: { idade: { $gt: 30 } } } ])
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]</pre>
+
+<p>Saída idêntica, documento por documento. Isso não é coincidência: o <code>$match</code> foi feito para reaproveitar o filtro do <code>find()</code>. A diferença está no que vem <em>depois</em>: no <code>find()</code> não vem nada; no pipeline, você pode pendurar contagem, agrupamento, projeção — e mais um <code>$match</code>, se quiser.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O que você quer</th><th>No <code>find()</code></th><th>No pipeline</th></tr>
+<tr><td>trazer os documentos que casam</td><td><code>find(filtro)</code></td><td><code>aggregate([ { $match: filtro } ])</code></td></tr>
+<tr><td>contar os que casam</td><td><code>countDocuments(filtro)</code></td><td><code>aggregate([ { $match: filtro }, { $count: "n" } ])</code></td></tr>
+<tr><td>somar/agrupar os que casam</td><td>não dá</td><td><code>aggregate([ { $match: filtro }, { $group: … } ])</code></td></tr>
+<tr><td>filtrar o resultado de uma conta</td><td>não dá</td><td><code>aggregate([ { $group: … }, { $match: … } ])</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>3. A anatomia do <code>$match</code></h2>
+
+<p>O estágio inteiro é pequeno, mas tem quatro partes que precisam estar no lugar:</p>
+
+<pre class="file" data-file="anatomia.js">db.produtos.aggregate([ { $match: { estoque: 0 } } ])</pre>
+
+<dl class="anatomy">
+  <dt>[ ]</dt><dd>o <strong>array do pipeline</strong>. O <code>$match</code> é um item dessa lista; sozinho, ele é o pipeline inteiro.</dd>
+  <dt>{ }</dt><dd>as chaves do <strong>estágio</strong>: um objeto com <strong>uma única chave</strong>, como manda a regra da aula de <code>aggregate()</code>. Aqui dentro não vai o filtro ainda: vai o nome do estágio.</dd>
+  <dt>$match</dt><dd>o <strong>nome do estágio</strong>, com cifrão. Sem o cifrão, o MongoDB responde <code>Unrecognized pipeline stage name</code> (seção "Quando dá errado").</dd>
+  <dt>: { estoque: 0 }</dt><dd>o <strong>valor</strong> do estágio: o <strong>filtro</strong>, um objeto com pares <code>campo: valor</code> ou operadores. É o mesmo objeto que você passaria ao <code>find()</code>. Um filtro vazio <code>{}</code> deixa tudo passar.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.aggregate([ { $match: { estoque: 0 } } ])
+[
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>A saída é a ficha da Caneca, que é o único produto com <code>estoque: 0</code>. Note a <strong>aninhagem</strong>: um array, dentro dele um objeto de estágio, e dentro do estágio o objeto de filtro. São três níveis de chaves. Metade dos erros de quem começa vem de fechar no lugar errado — falta uma chave, sobra outra, e o <code>mongosh</code> reclama do objeto de estágio achando que o problema é o filtro.</p>
+
+<div class="tip">
+<strong>Conte as chaves</strong>
+<p>Ao escrever um <code>$match</code>, conte: <code>[</code> uma vez, <code>{</code> uma vez, e dentro do filtro as chaves que o filtro precisar. Fechar na ordem inversa. O <code>mongosh</code> ajuda mostrando <code>...</code> enquanto houver colchete aberto.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:nome: 'Bruno' semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo traz os clientes de São Paulo. Troque o valor do filtro para trazer <strong>só o cliente do Rio de Janeiro</strong> e clique em Rodar. A saída tem de mostrar o Bruno, sem a Ana nem a Carla.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([ { $match: { cidade: "São Paulo" } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $match: { cidade: "Rio de Janeiro" } } ])</pre>
+</div>
+
+<hr>
+
+<h2>4. Igualdade e o tipo do valor</h2>
+
+<p>A forma mais simples é <code>{ campo: valor }</code>. O valor tem de ser do <strong>tipo certo</strong>: texto entre aspas, número sem aspas, <code>true</code>/<code>false</code> sem aspas. O MongoDB compara <strong>valor e tipo</strong> — e, quando o tipo não bate, ele não reclama: simplesmente não casa.</p>
+
+<pre class="file" data-file="tipos.js">// certo: idade é um número na coleção
+db.usuarios.aggregate([ { $match: { idade: 28 } } ])
+
+// errado: texto não casa com número, e não dá erro
+db.usuarios.aggregate([ { $match: { idade: "28" } } ])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $match: { idade: 28 } } ])
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+loja> db.usuarios.aggregate([ { $match: { idade: "28" } } ])
+« lista vazia: nenhum documento casou</pre>
+
+<p>O primeiro comando achou a Ana. O segundo, com o mesmo número entre aspas, não achou nada e <strong>não deu erro</strong> — o <code>mongosh</code> só imprime uma linha em branco. Esse é o erro mais cruel para quem vem da planilha, onde "28" e 28 são a mesma célula. Aqui não são: um é texto, o outro é número, e o MongoDB guarda o tipo junto com o valor (aula <a href="tipos-bson.html">Tipos de Dados</a>).</p>
+
+<div class="warning">
+<strong>Saída vazia quase sempre é tipo errado</strong>
+<p>Antes de concluir que "os dados sumiram", teste a mesma igualdade com o outro tipo. Se <code>{ idade: 28 }</code> acha e <code>{ idade: "28" }</code> não, o problema está no valor que você digitou, não na coleção. O <code>findOne()</code> sem filtro (aula <a href="findOne.html">findOne()</a>) mostra a ficha crua e revela o tipo na hora.</p>
+</div>
+
+<p>Campo que <strong>não existe</strong> também não casa, nem com <code>false</code> nem com <code>null</code>. O Bruno e a Carla não têm o campo <code>vip</code>: buscar <code>{ vip: true }</code> devolve só a Ana, e buscar <code>{ vip: false }</code> devolve lista vazia. Para perguntar "tem esse campo?" existe o <code>$exists</code> (aula <a href="op-exists.html">$exists</a>), que funciona igual dentro do <code>$match</code>.</p>
+
+<hr>
+
+<h2>5. Comparações: <code>$gt</code>, <code>$gte</code>, <code>$lt</code>, <code>$lte</code></h2>
+
+<p>Para "maior que", "maior ou igual", "menor que" e "menor ou igual", o valor do campo no filtro deixa de ser um valor e passa a ser um <strong>objeto de operador</strong>. A estrutura fica <code>{ campo: { $operador: valor } }</code> — duas chaves em vez de uma.</p>
+
+<pre class="file" data-file="comparacao.js">db.usuarios.aggregate([
+  { $match: { idade: { $gte: 28 }, cidade: "São Paulo" } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $match: { idade: { $gte: 28 }, cidade: "São Paulo" } }
+... ])
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<p>A Ana tem exatamente 28, então entra no <code>$gte</code> ("maior <em>ou igual</em>"). A Carla também é de São Paulo, mas tem 25 e fica de fora. O Bruno tem 34, mas é do Rio. Só a Ana casa com as duas condições ao mesmo tempo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>Lê-se</th><th>Exemplo</th><th>Casa com</th></tr>
+<tr><td><code>$gt</code></td><td>maior que</td><td><code>{ idade: { $gt: 28 } }</code></td><td>Bruno (34)</td></tr>
+<tr><td><code>$gte</code></td><td>maior ou igual</td><td><code>{ idade: { $gte: 28 } }</code></td><td>Ana (28) e Bruno (34)</td></tr>
+<tr><td><code>$lt</code></td><td>menor que</td><td><code>{ idade: { $lt: 28 } }</code></td><td>Carla (25)</td></tr>
+<tr><td><code>$lte</code></td><td>menor ou igual</td><td><code>{ idade: { $lte: 28 } }</code></td><td>Ana (28) e Carla (25)</td></tr>
+<tr><td><code>$ne</code></td><td>diferente de</td><td><code>{ cidade: { $ne: "São Paulo" } }</code></td><td>Bruno (e quem não tem o campo)</td></tr>
+<tr><td><code>$eq</code></td><td>igual a (explícito)</td><td><code>{ cidade: { $eq: "São Paulo" } }</code></td><td>igual a <code>{ cidade: "São Paulo" }</code></td></tr>
+</table>
+</div>
+
+<p>Os operadores de comparação só comparam <strong>dentro do mesmo tipo</strong>. Se você escrever <code>{ idade: { $gte: "28" } }</code>, o resultado é vazio — o texto <code>"28"</code> não é maior nem menor que o número 28; é outro tipo. A única exceção é a comparação entre tipos numéricos diferentes, que o MongoDB resolve convertendo.</p>
+
+<div class="trymongosh" data-goal="outre:\{ total: 1 \} cmd:\$gt semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo conta os moradores de São Paulo. Troque o filtro por <strong>idade maior que 30</strong> (com <code>$gt</code>) e deixe a contagem no fim: a saída tem de ser <code>[ { total: 1 } ]</code>, porque só o Bruno tem mais de 30. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([ { $match: { cidade: "São Paulo" } }, { $count: "total" } ])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $match: { idade: { $gt: 30 } } }, { $count: "total" } ])</pre>
+</div>
+
+<hr>
+
+<h2>6. Duas condições no mesmo objeto: o <strong>E</strong></h2>
+
+<p>Pôr dois pares no mesmo filtro é exigir que <strong>os dois</strong> valham. É o "E" da lógica, sem escrever nada — a vírgula já significa "e". Você viu isso na seção 5: <code>{ idade: { $gte: 28 }, cidade: "São Paulo" }</code> pede as duas coisas.</p>
+
+<p>Quando você precisa do "E" <strong>explícito</strong>, existe o <code>$and</code>, com um array de filtros:</p>
+
+<pre class="file" data-file="e-logico.js">db.usuarios.aggregate([
+  { $match: { $and: [ { cidade: "São Paulo" }, { idade: { $lt: 26 } } ] } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $match: { $and: [ { cidade: "São Paulo" }, { idade: { $lt: 26 } } ] } }
+... ])
+[
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>O resultado é o mesmo de <code>{ cidade: "São Paulo", idade: { $lt: 26 } }</code>, e você deve preferir a forma curta: menos chaves, menos erro. O <code>$and</code> explícito serve para um caso específico — quando o <strong>mesmo campo</strong> aparece em duas condições e a forma curta não permite: <code>{ $and: [ { idade: { $gt: 20 } }, { idade: { $lt: 30 } } ] }</code>. Numa chave só, a segunda condição sobrescreveria a primeira.</p>
+
+<p>Existe ainda um jeito de "E" que é <strong>dois estágios</strong> em sequência. O pipeline abaixo dá exatamente o mesmo resultado que o filtro único:</p>
+
+<pre class="file" data-file="dois-match.js">db.usuarios.aggregate([
+  { $match: { cidade: "São Paulo" } },
+  { $match: { idade: { $lt: 26 } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $match: { cidade: "São Paulo" } },
+...   { $match: { idade: { $lt: 26 } } }
+... ])
+[
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>Funciona, mas custa duas passadas em vez de uma. Use dois <code>$match</code> só quando houver um estágio no meio que mude os campos — por exemplo, um <code>$group</code> (seção 8) ou um <code>$project</code>.</p>
+
+<hr>
+
+<h2>7. O <strong>OU</strong>: <code>$or</code> e o atalho <code>$in</code></h2>
+
+<p>Para "isto <strong>ou</strong> aquilo", o valor precisa ser um <strong>array de filtros</strong>: cada item do array é uma condição inteira, com o campo e o valor juntos. Não é uma lista de valores soltos.</p>
+
+<pre class="file" data-file="ou.js">db.usuarios.aggregate([
+  { $match: { $or: [ { cidade: "Rio de Janeiro" }, { idade: { $lt: 26 } } ] } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $match: { $or: [ { cidade: "Rio de Janeiro" }, { idade: { $lt: 26 } } ] } }
+... ])
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>Bruno entra pela cidade, Carla pela idade. Quando o "OU" é sobre <strong>o mesmo campo</strong> com vários valores possíveis, existe um atalho mais curto e mais legível: <code>$in</code>.</p>
+
+<pre class="file" data-file="in.js">db.usuarios.aggregate([
+  { $match: { idade: { $in: [ 25, 34 ] } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $match: { cidade: { $in: [ "São Paulo", "Belo Horizonte" ] } } } ])
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>O filtro acima pede "São Paulo <strong>ou</strong> Belo Horizonte"; como ninguém mora em Belo Horizonte, voltam os dois paulistas. A diferença prática entre <code>$or</code> e <code>$in</code>: <code>$or</code> aceita condições <strong>diferentes</strong> (cidade ou idade); <code>$in</code> só aceita <strong>valores</strong> do mesmo campo. <code>$or</code> é mais geral; <code>$in</code> é mais curto.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Escreva</th><th>Observação</th></tr>
+<tr><td>A e B</td><td><code>{ a: 1, b: 2 }</code></td><td>a vírgula já é o "E"</td></tr>
+<tr><td>A ou B (campos diferentes)</td><td><code>{ $or: [ { a: 1 }, { b: 2 } ] }</code></td><td>array de filtros inteiros</td></tr>
+<tr><td>valor 1 ou 2 no mesmo campo</td><td><code>{ campo: { $in: [1, 2] } }</code></td><td>atalho do <code>$or</code></td></tr>
+<tr><td>nem 1 nem 2 no mesmo campo</td><td><code>{ campo: { $nin: [1, 2] } }</code></td><td>cuidado: inclui quem não tem o campo</td></tr>
+<tr><td>E explícito entre condições</td><td><code>{ $and: [ … ] }</code></td><td>só quando o mesmo campo aparece duas vezes</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:nome: 'Carla' cmd:\$or semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo traz só os clientes do Rio. Use <code>$or</code> para trazer <strong>quem mora no Rio OU tem menos de 26 anos</strong>: a Carla precisa aparecer na saída. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([ { $match: { cidade: "Rio de Janeiro" } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $match: { $or: [ { cidade: "Rio de Janeiro" }, { idade: { $lt: 26 } } ] } } ])</pre>
+</div>
+
+<hr>
+
+<h2>8. <code>$match</code> depois do <code>$group</code>: filtrar o resultado</h2>
+
+<p>Aqui está o que o <code>find()</code> nunca pôde fazer. Depois de um <code>$group</code>, o documento mudou de forma: os campos originais sumiram e, no lugar deles, existem só o <code>_id</code> (a chave do grupo) e os campos calculados. Um <code>$match</code> colocado ali filtra <strong>os grupos</strong>, não as fichas originais.</p>
+
+<pre class="file" data-file="filtrar-grupos.js">db.usuarios.aggregate([
+  { $group: { _id: "$cidade", total: { $sum: 1 } } },
+  { $match: { total: { $gt: 1 } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $group: { _id: "$cidade", total: { $sum: 1 } } },
+...   { $match: { total: { $gt: 1 } } }
+... ])
+[ { _id: 'São Paulo', total: 2 } ]</pre>
+
+<p>O primeiro estágio produziu dois grupos: São Paulo com 2 e Rio de Janeiro com 1. O segundo estágio olhou para esses dois documentos e deixou passar só aquele cujo <code>total</code> é maior que 1. Resultado: uma linha só. É a pergunta "quais cidades têm mais de um cliente?" — impossível de responder com um filtro na coleção original, porque <code>total</code> não existe lá. Ele só passa a existir depois da conta.</p>
+
+<p>O erro clássico nesse ponto é tentar filtrar pelo <strong>campo original</strong> depois do <code>$group</code>:</p>
+
+<pre class="file" data-file="erro-comum.js">db.usuarios.aggregate([
+  { $group: { _id: "$cidade", total: { $sum: 1 } } },
+  { $match: { cidade: "São Paulo" } }
+])</pre>
+
+<p>Isso devolve <strong>lista vazia</strong>, sem mensagem de erro: depois do <code>$group</code> não existe mais campo <code>cidade</code> — a cidade está no <code>_id</code>. O filtro certo seria <code>{ _id: "São Paulo" }</code>. Guarde a regra: <strong>o filtro de depois fala a língua do estágio de antes</strong>.</p>
+
+<div class="note">
+<strong>E antes do <code>$group</code>?</strong>
+<p>Também funciona, e é o caso mais comum: <code>[ { $match: { status: "pendente" } }, { $group: … } ]</code> agrupa <strong>só</strong> os pendentes. A diferença entre os dois jeitos não é estilo, é resultado: filtrar antes reduz o que o <code>$group</code> processa (e o custo); filtrar depois permite usar as contas no filtro. Muitos pipelines usam os dois.</p>
+</div>
+
+<hr>
+
+<h2>9. Campos aninhados e arrays</h2>
+
+<p>Os documentos da loja têm dois tipos de estrutura que dão nó na cabeça: <strong>arrays</strong> (<code>tags</code>, <code>itens</code>) e <strong>documentos dentro de documentos</strong> (cada item de <code>itens</code> tem <code>produto</code>, <code>qtd</code> e <code>preco</code>). O <code>$match</code> resolve os dois com a mesma ideia: o "caminho" do campo, escrito com pontos.</p>
+
+<p>Primeiro, o array de textos. Filtrar <code>{ tags: "dev" }</code> pergunta "a lista de tags contém 'dev'?" — não "é exatamente igual à lista".</p>
+
+<pre class="file" data-file="tags.js">db.usuarios.aggregate([ { $match: { tags: "dev" } } ])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $match: { tags: "dev" } } ])
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]</pre>
+
+<p>Agora o campo dentro do documento dentro do array. Para perguntar "qual pedido tem uma Caneca?", usa-se <code>"itens.produto"</code>, entre aspas por causa do ponto:</p>
+
+<pre class="file" data-file="aninhado.js">db.pedidos.aggregate([ { $match: { "itens.produto": "Caneca" } } ])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([ { $match: { "itens.produto": "Caneca" } } ])
+[
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+  }
+]</pre>
+
+<p>O ponto funciona como "dentro de". E o mais importante: o <code>$match</code> com caminho de array <strong>não desmembra</strong> nada — ele devolve o documento inteiro, com o array intacto. Quem desmembra é o <code>$unwind</code>, que tem aula própria mais adiante no nível 2.</p>
+
+<div class="warning">
+<strong>Duas condições no mesmo item exigem <code>$elemMatch</code></strong>
+<p><code>{ "itens.qtd": 2, "itens.preco": 29.9 }</code> pode casar com um pedido em que a quantidade 2 está num item e o preço 29,90 está em <strong>outro</strong>. Para exigir que as duas coisas estejam no <strong>mesmo</strong> item, use <code>{ itens: { $elemMatch: { qtd: 2, preco: 29.9 } } }</code> (aula <a href="op-elemMatch.html">$elemMatch</a>). A armadilha vale igual dentro do <code>$match</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. Onde colocar o <code>$match</code> — e o que isso custa</h2>
+
+<p>Um <code>$match</code> no começo do pipeline pode ser resolvido com um <strong>índice</strong>: o servidor vai direto aos documentos que interessam, sem ler os outros. Um <code>$match</code> depois de um <code>$group</code> ou de um <code>$project</code> <strong>nunca</strong> usa índice, porque o que ele examina é um resultado calculado na hora, que não está gravado em lugar nenhum. Essa é a diferença de custo mais importante desta aula.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Posição do <code>$match</code></th><th>O que ele examina</th><th>Pode usar índice?</th><th>Custo</th></tr>
+<tr><td>primeiro estágio</td><td>os documentos da coleção</td><td>sim, se houver índice no campo</td><td>baixo</td></tr>
+<tr><td>depois de outro <code>$match</code></td><td>o que sobrou do primeiro</td><td>sim, na primeira passada</td><td>baixo, mas duas passadas</td></tr>
+<tr><td>depois de <code>$group</code></td><td>os grupos calculados</td><td>não</td><td>médio: todos os grupos são calculados antes</td></tr>
+<tr><td>depois de <code>$project</code></td><td>os documentos remodelados</td><td>não, em geral</td><td>médio</td></tr>
+</table>
+</div>
+
+<p>Três consequências práticas:</p>
+
+<ul>
+  <li><strong>Filtre o mais cedo possível.</strong> Se a condição existe nos documentos originais, ela pertence ao primeiro <code>$match</code>. Deixar para depois é pagar por documentos que serão descartados.</li>
+  <li><strong>Nem todo filtro é barato.</strong> Igualdade e <code>$gt</code>/<code>$lt</code> aproveitam índice bem. Já <code>$ne</code>, <code>$nin</code>, <code>$not</code> e <code>$regex</code> sem âncora costumam obrigar o servidor a olhar documento por documento. Filtro certo é filtro que o índice entende (o grupo de índices, no nível 2, mostra como conferir).</li>
+  <li><strong>Um <code>$match</code> com filtro vazio é peso morto.</strong> <code>{ $match: {} }</code> deixa passar tudo e só custa uma passada. Se não há condição, não escreva o estágio.</li>
+</ul>
+
+<pre class="file" data-file="vip.js">db.usuarios.aggregate([ { $match: { vip: true } }, { $count: "vip" } ])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $match: { vip: true } }, { $count: "vip" } ])
+[ { vip: 1 } ]</pre>
+
+<p>Só a Ana tem o campo <code>vip</code> com <code>true</code>, então a contagem dá 1. Repare que o <code>$count</code> recebeu um documento só e devolveu um documento só — quando o filtro já deixou passar pouco, o custo do pipeline é o próprio <code>$match</code>.</p>
+
+<hr>
+
+<h2>Quando dá errado</h2>
+
+<p>As mensagens abaixo saíram do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4, em inglês. Traduzir e corrigir é o exercício.</p>
+
+<div class="cenario">
+<strong>Erro 1 — operador com letra trocada</strong>
+<p><code>$gt</code> é fácil de digitar errado. Veja o que acontece com <code>$gth</code>:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.aggregate([ { $match: { idade: { $gth: 26 } } } ])</pre>
+<pre class="out">MongoServerError: unknown operator: $gth</pre>
+<p>"Operador desconhecido: $gth". O MongoDB não tenta adivinhar: qualquer nome de operador que ele não conheça é recusado na hora. Note que o erro aponta o operador, e não o estágio — sinal de que a estrutura do <code>$match</code> está certa e o problema é só o nome dentro do filtro. A correção: <code>{ $gt: 26 }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>$or</code> com um objeto em vez de array</strong>
+<p>A pegadinha do <code>$or</code>: ele exige uma <strong>lista de filtros</strong>. Quem escreve um objeto único recebe:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.aggregate([ { $match: { $or: { cidade: "São Paulo" } } } ])</pre>
+<pre class="out">MongoServerError: $or argument must be an array</pre>
+<p>"O argumento do $or tem de ser um array". A forma certa põe cada condição num objeto próprio, dentro de colchetes:</p>
+<pre class="file" data-file="certo2.js">db.usuarios.aggregate([ { $match: { $or: [ { cidade: "São Paulo" } ] } } ])</pre>
+<p>Com uma condição só, o <code>$or</code> é exagero — mas o erro vale a lição: <code>$or</code> e <code>$and</code> recebem <strong>arrays</strong>; <code>$in</code> e <code>$nin</code> também.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — passar um texto no lugar do filtro</strong>
+<p>O filtro do <code>$match</code> é um objeto. Passar o valor direto é o atalho que não existe:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.aggregate([ { $match: "São Paulo" } ])</pre>
+<pre class="out">MongoServerError: the match filter must be an expression in an object</pre>
+<p>"O filtro do match tem de ser uma expressão dentro de um objeto". O servidor não tem como saber em <em>qual</em> campo procurar o texto. A correção é dizer o campo: <code>{ $match: { cidade: "São Paulo" } }</code>.</p>
+<p>Um primo próximo desse erro acontece quando você esquece o <code>$match</code> e põe o filtro solto como se fosse um estágio:</p>
+<pre class="out">MongoServerError: Unrecognized pipeline stage name: 'cidade'</pre>
+<p>"Nome de estágio não reconhecido: 'cidade'". O array do pipeline só aceita <strong>estágios</strong>; um objeto com <code>cidade</code> não é estágio. Falta o <code>{ $match: … }</code> em volta.</p>
+</div>
+
+<hr>
+
+<h2>Referência rápida do <code>$match</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma do filtro</th><th>Pergunta que faz</th><th>Resultado na loja</th></tr>
+<tr><td><code>{ cidade: "São Paulo" }</code></td><td>cidade é exatamente São Paulo?</td><td>Ana e Carla</td></tr>
+<tr><td><code>{ idade: { $gt: 30 } }</code></td><td>idade maior que 30?</td><td>Bruno</td></tr>
+<tr><td><code>{ idade: 28, cidade: "São Paulo" }</code></td><td>as duas coisas ao mesmo tempo?</td><td>Ana</td></tr>
+<tr><td><code>{ $or: [ … ] }</code></td><td>uma condição ou outra?</td><td>depende das condições</td></tr>
+<tr><td><code>{ cidade: { $in: [ … ] } }</code></td><td>cidade está na lista?</td><td>depende da lista</td></tr>
+<tr><td><code>{ vip: { $exists: true } }</code></td><td>tem o campo vip?</td><td>Ana</td></tr>
+<tr><td><code>{ tags: "dev" }</code></td><td>o array contém "dev"?</td><td>Ana e Bruno</td></tr>
+<tr><td><code>{ "itens.produto": "Caneca" }</code></td><td>algum item é Caneca?</td><td>pedido do Bruno</td></tr>
+<tr><td><code>{}</code></td><td>nada — deixa tudo passar</td><td>os três</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>O que fazer</th></tr>
+<tr><td>condição sobre campo original</td><td>primeiro <code>$match</code></td></tr>
+<tr><td>condição sobre campo calculado</td><td><code>$match</code> depois do estágio que calcula</td></tr>
+<tr><td>filtrar grupos pela contagem</td><td><code>$match</code> depois do <code>$group</code>, usando o nome do acumulador</td></tr>
+<tr><td>filtrar grupos pela chave</td><td>usar <code>_id</code>, não o nome do campo original</td></tr>
+<tr><td>duas condições no mesmo array, mesmo item</td><td><code>$elemMatch</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o <code>$match</code> faz com os documentos que <strong>não</strong> casam com o filtro?</p><label><input type="radio" name="q1"> devolve com um campo <code>erro: true</code></label><label><input type="radio" name="q1"> descarta, sem mensagem de erro</label><label><input type="radio" name="q1"> interrompe o pipeline com erro</label><label><input type="radio" name="q1"> manda para o fim da saída</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual filtro traz os usuários com idade <strong>maior ou igual</strong> a 28?</p><label><input type="radio" name="q2"> <code>{ idade: { $gt: 28 } }</code></label><label><input type="radio" name="q2"> <code>{ idade: 28 }</code></label><label><input type="radio" name="q2"> <code>{ idade: { $gte: 28 } }</code></label><label><input type="radio" name="q2"> <code>{ idade: { $lte: 28 } }</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Depois de <code>[ { $group: { _id: "$cidade", total: { $sum: 1 } } } ]</code>, qual <code>$match</code> deixa passar só os grupos com mais de 1 usuário?</p><label><input type="radio" name="q3"> <code>{ $match: { total: { $gt: 1 } } }</code></label><label><input type="radio" name="q3"> <code>{ $match: { cidade: "São Paulo" } }</code></label><label><input type="radio" name="q3"> <code>{ $match: { $count: 1 } }</code></label><label><input type="radio" name="q3"> <code>{ $match: { _id: { $sum: 1 } } }</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.aggregate([ { <input data-answer="$match">: { cidade: "São Paulo" } } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$match</code> é a <strong>porteira</strong> do pipeline: deixa passar os documentos que casam com o filtro e descarta o resto, sem erro.</li>
+  <li>O filtro é <strong>o mesmo do <code>find()</code></strong>: igualdade, <code>$gt</code>/<code>$gte</code>/<code>$lt</code>/<code>$lte</code>, <code>$in</code>, <code>$or</code>, <code>$exists</code>, <code>$regex</code>.</li>
+  <li>O MongoDB compara <strong>valor e tipo</strong>: <code>28</code> não casa com <code>"28"</code>, e a saída vazia não avisa nada.</li>
+  <li>Dois pares no mesmo objeto são um <strong>E</strong>; para <strong>OU</strong>, use <code>$or</code> com array de filtros, ou <code>$in</code> no mesmo campo.</li>
+  <li>Depois de um <code>$group</code>, o <code>$match</code> fala a língua dos grupos: filtre por <code>_id</code> ou pelo nome do acumulador, nunca pelo campo original.</li>
+  <li>Campos dentro de arrays e de documentos se alcançam com <strong>ponto</strong>: <code>"itens.produto"</code>; duas condições no mesmo item pedem <code>$elemMatch</code>.</li>
+  <li>O <code>$match</code> só pode usar <strong>índice</strong> quando trabalha sobre os documentos da coleção — ou seja, no começo do pipeline.</li>
+  <li>Filtre cedo, evite <code>$match: {}</code> e lembre que <code>$ne</code>, <code>$nin</code> e <code>$regex</code> sem âncora custam mais.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

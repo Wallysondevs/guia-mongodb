@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB aggregate() — o pipeline de agregação | Guia MongoDB</title>
+<meta name="description" content="Aggregate() do MongoDB para quem nunca usou banco: o que é um pipeline, a anatomia do comando, estágios $match, $count e $group, por que a ordem muda o resultado e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">aggregate()</span></h1>
+
+<p class="intro">É sexta-feira e a <strong>Ana</strong> precisa fechar o mês da lojinha de camisetas. Ela quer duas respostas: <em>"quantos pedidos ainda estão pendentes?"</em> e <em>"quanto dinheiro está parado neles?"</em>. O <code>find()</code> mostra as fichas de pedido uma por uma, mas não soma nada, e ela já sabe o que acontece quando tenta fazer isso na planilha: exporta, cola, arrasta a fórmula e, na linha cinquenta mil, a planilha trava. O <code>aggregate()</code> (de <em>aggregate</em>, "agregar", "juntar num total") resolve isso do jeito certo: em vez de trazer os documentos para o seu computador e calcular ali, você manda o <strong>servidor</strong> fazer as contas e devolver só o resultado pronto. E manda na forma de um <strong>pipeline</strong> — uma esteira de estágios, cada um fazendo uma coisa só.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um <strong>pipeline</strong> de agregação e por que ele é uma lista, e não um objeto.</li>
+  <li>A anatomia completa do <code>aggregate()</code>: <code>db</code>, coleção, parênteses e o <strong>array</strong> de estágios.</li>
+  <li>O que é um estágio e a regra de <strong>um campo por estágio</strong>.</li>
+  <li>Rodar um pipeline de um estágio só, com <code>$match</code>.</li>
+  <li>Rodar dois estágios e ver o documento <strong>mudar de forma</strong> no meio do caminho (<code>$count</code> e uma prévia do <code>$group</code>).</li>
+  <li>Por que trocar a ordem dos estágios muda o resultado — e o custo.</li>
+  <li>Que o <code>aggregate()</code> devolve um <strong>cursor</strong>, igual ao <code>find()</code>.</li>
+  <li>Quantos documentos entram e quantos saem de cada estágio (a contabilidade do pipeline).</li>
+  <li>As três formas de contar a mesma coisa, e qual escolher.</li>
+  <li>Os três erros reais desta aula: dois estágios no mesmo objeto, estágio sem <code>$</code> e contar com <code>count()</code>.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e as três coleções da lojinha: <code>usuarios</code>, <code>produtos</code> e <code>pedidos</code>. As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador; o resultado delas confere com o do servidor para tudo o que este guia ensina.</p>
+
+<hr>
+
+<h2>1. A ideia: a esteira da fábrica</h2>
+
+<p>Imagine a fábrica de camisetas que produz as peças da Ana. No galpão há uma <strong>esteira</strong> e, ao lado dela, quatro estações: uma corta o tecido, outra costura, outra estampa o logo e a última dobra e embala. A peça entra crua numa ponta e sai pronta na outra. Nenhuma estação sabe o que as outras fazem; cada uma só olha para a peça que recebeu, faz o seu pedaço e empurra adiante. Se a estação de estampa viesse antes da de costura, o resultado seria outro — e provavelmente um desastre.</p>
+
+<p>O <strong>pipeline</strong> (em inglês, "encanamento", "oleoduto") de agregação é essa esteira. Cada <strong>estágio</strong> (do inglês <em>stage</em>, "etapa") é uma estação. O que anda na esteira não é tecido: são <strong>documentos</strong> — as mesmas fichas JSON que você já conhece do <code>find()</code>. Cada estágio recebe uma lista de documentos, faz uma coisa só e entrega outra lista para o próximo. No fim da esteira, o que sobra é a resposta que a Ana queria.</p>
+
+<p>Repare no que isso tem de diferente do que você aprendeu até agora. O <code>find()</code> é um balcão: você pede, ele devolve fichas. O <code>aggregate()</code> é uma <strong>fábrica</strong>: você descreve o processo inteiro, e o servidor executa o processo. Isso muda o tipo de pergunta que dá para responder. "Quais pedidos estão pendentes?" é pergunta de balcão. "Quantos reais estão parados nos pedidos pendentes, por cidade do cliente?" é pergunta de fábrica.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na fábrica</th><th>No MongoDB</th></tr>
+<tr><td>A esteira que carrega as peças</td><td>O pipeline, o array de estágios</td></tr>
+<tr><td>Uma estação (corta, costura, estampa)</td><td>Um estágio (<code>$match</code>, <code>$group</code>, <code>$count</code>)</td></tr>
+<tr><td>A peça que passa de estação em estação</td><td>O documento, que muda de forma a cada estágio</td></tr>
+<tr><td>A ordem das estações no galpão</td><td>A ordem dos estágios no array</td></tr>
+<tr><td>A caixa de peças prontas no fim</td><td>O cursor com o resultado, que o <code>mongosh</code> imprime</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Por que "agregação"?</strong>
+<p>Agregar é juntar muitas coisas num resultado só. Somar dez notas num total é agregar; contar quantos clientes há em cada cidade é agregar; tirar a média de idade é agregar. Tudo o que transforma "muitos documentos" em "poucos números" é agregação. O nome do comando vem daí.</p>
+</div>
+
+<hr>
+
+<h2>2. O problema que o <code>find()</code> não resolve</h2>
+
+<p>Antes de escrever a solução, veja o problema com os olhos. São os dois pedidos da loja:</p>
+
+<pre class="file" data-file="pedidos.js">db.pedidos.find()</pre>
+
+<pre class="term">loja> db.pedidos.find()
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+  }
+]</pre>
+
+<p>A Ana olha essa saída e pensa: "o pendente é o do Bruno, com 2 canecas de 29,90". Para saber o total, ela multiplica 2 por 29,90 de cabeça. Com dois pedidos, tudo bem. Com quinhentos, ninguém faz isso à mão — e é exatamente aí que a planilha entrava, com o copiar-colar e a fórmula arrastada até travar.</p>
+
+<p>Existe um comando que responde <em>quantos</em>:</p>
+
+<pre class="file" data-file="contar.js">db.pedidos.countDocuments({ status: "pendente" })</pre>
+
+<pre class="term">loja> db.pedidos.countDocuments({ status: "pendente" })
+1</pre>
+
+<p>Ótimo: um pedido pendente. Mas a pergunta da Ana era <em>quanto</em>, não <em>quantos</em>. O <code>countDocuments()</code> (aula <a href="count.html">countDocuments()</a>) só sabe contar documentos; ele não sabe multiplicar <code>qtd</code> por <code>preco</code> dentro de um array, nem somar entre documentos. Quem sabe fazer contas é o <code>aggregate()</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>A pergunta da Ana</th><th>Quem responde</th></tr>
+<tr><td>Quais são os pedidos?</td><td><code>find()</code> (aula <a href="find.html">find()</a>)</td></tr>
+<tr><td>Quantos pedidos pendentes existem?</td><td><code>countDocuments({ status: "pendente" })</code></td></tr>
+<tr><td>Quantos reais estão parados nos pendentes?</td><td><code>aggregate()</code> com <code>$match</code> e <code>$group</code></td></tr>
+<tr><td>Qual o ticket médio por cidade?</td><td><code>aggregate()</code> com <code>$group</code> e <code>$avg</code></td></tr>
+<tr><td>Só o nome e o total de cada cliente</td><td><code>aggregate()</code> com <code>$group</code> e <code>$project</code></td></tr>
+</table>
+</div>
+
+<div class="warning">
+<strong>O <code>find()</code> nunca calcula</strong>
+<p>Essa é a fronteira da aula. O <code>find()</code> filtra, ordena e corta — mas devolve <strong>documentos como estavam gravados</strong>. Ele não cria campo novo, não soma, não agrupa. Se a sua pergunta tem a palavra "total", "média", "quantos por…" ou "o maior", o comando é <code>aggregate()</code>.</p>
+</div>
+
+<hr>
+
+<h2>3. A anatomia do <code>aggregate()</code></h2>
+
+<p>O pipeline mais curto que faz algo útil tem dois estágios: um filtra, o outro conta. Leia primeiro, entenda depois:</p>
+
+<pre class="file" data-file="pendentes.js">db.pedidos.aggregate([
+  { $match: { status: "pendente" } },
+  { $count: "pendentes" }
+])</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco de dados atual</strong>, o que está aberto na sessão (o prompt mostra <code>loja&gt;</code>). Não é variável sua: o <code>mongosh</code> entrega pronto.</dd>
+  <dt>.pedidos</dt><dd>a <strong>coleção</strong> (a gaveta) onde o pipeline vai trabalhar. É o ponto de partida da esteira: os documentos desta coleção entram no primeiro estágio.</dd>
+  <dt>.aggregate</dt><dd>o <strong>método</strong> que executa um pipeline. Existe em toda coleção, como o <code>find</code>.</dd>
+  <dt>( )</dt><dd>os parênteses <strong>chamam</strong> o método. Dentro deles vai o pipeline (e, se você quiser, um objeto de opções, que aparece na seção 10).</dd>
+  <dt>[ ]</dt><dd>os <strong>colchetes</strong> delimitam o pipeline: uma <strong>lista</strong> de estágios, na ordem em que devem rodar. Lista e não objeto porque objeto não tem ordem garantida — e aqui a ordem é tudo (seção 6).</dd>
+  <dt>{ $match: { status: "pendente" } }</dt><dd>o <strong>primeiro estágio</strong>: um objeto com <strong>uma única chave</strong>, <code>$match</code>, cujo valor é o mesmo filtro que você usaria no <code>find()</code>. Ele deixa passar só os pedidos pendentes.</dd>
+  <dt>,</dt><dd>a <strong>vírgula</strong> separa um estágio do outro. Sem ela, o <code>mongosh</code> nem entende a lista.</dd>
+  <dt>{ $count: "pendentes" }</dt><dd>o <strong>segundo estágio</strong>: conta quantos documentos chegaram e devolve <strong>um documento só</strong>, com o campo que você batizou — aqui, <code>pendentes</code>.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $match: { status: "pendente" } },
+...   { $count: "pendentes" }
+... ])
+[ { pendentes: 1 } ]</pre>
+
+<p>Duas coisas para guardar dessa saída. A primeira: ela tem <strong>uma linha só</strong>, porque o <code>$count</code> transformou dois documentos (o pedido da Ana e o do Bruno) em um único <code>{ pendentes: 1 }</code>. A segunda: o nome <code>pendentes</code> foi <em>você</em> quem escolheu. Se escrevesse <code>{ $count: "total" }</code>, a saída seria <code>[ { total: 1 } ]</code>. O estágio não tem opinião sobre nomes.</p>
+
+<p>Nos comandos de várias linhas, o <code>mongosh</code> troca o prompt <code>loja&gt;</code> por <code>...</code> até você fechar o colchete. É o shell dizendo "continuo esperando". Se você esquecer de fechar, ele fica esperando para sempre — e a saída é o cursor piscando, não uma mensagem de erro.</p>
+
+<div class="note">
+<strong>Um estágio = um objeto com um campo</strong>
+<p>O MongoDB exige que cada objeto do array tenha <strong>exatamente uma</strong> chave, e que essa chave comece com <code>$</code>. Essa regra parece chata, mas é o que permite ao servidor montar a esteira antes de rodar: ele lê os nomes dos estágios, confere se existem e na ordem em que estão. O erro de pôr duas chaves no mesmo objeto está na seção "Quando dá errado".</p>
+</div>
+
+<hr>
+
+<h2>4. O primeiro pipeline: um estágio só</h2>
+
+<p>Um pipeline com um estágio só é permitido, e é o melhor jeito de começar: você vê que a esteira funciona antes de acrescentar estações. Abaixo, o mesmo pedido do <code>find()</code> da aula passada, escrito como pipeline:</p>
+
+<pre class="file" data-file="um-estagio.js">db.usuarios.aggregate([ { $match: { cidade: "São Paulo" } } ])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $match: { cidade: "São Paulo" } } ])
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>Compare com <code>db.usuarios.find({ cidade: "São Paulo" })</code>: a saída é idêntica, documento por documento. E isso é proposital. O <code>$match</code> aceita <strong>o mesmo filtro</strong> que o <code>find()</code> aceita — igualdade, <code>$gt</code>, <code>$in</code>, <code>$or</code>, tudo. A diferença não está no filtro: está no que você pode pendurar <em>depois</em> dele. No <code>find()</code>, o filtro é o fim da linha. No <code>aggregate()</code>, o filtro é o começo.</p>
+
+<p>O <code>$match</code> tem uma aula inteira só para ele (<a href="agg-match.html">$match</a>), porque é o estágio que você mais vai usar: filtrar cedo é o segredo de um pipeline rápido (seção 6) e de um resultado correto. Por enquanto, basta saber que ele <strong>deixa passar</strong> os documentos que casam e <strong>descarta</strong> o resto — como uma porteira.</p>
+
+<div class="note">
+<strong>Um estágio de filtro não fica mais rápido por estar num pipeline</strong>
+<p>O servidor faz praticamente o mesmo trabalho para <code>find({...})</code> e para <code>aggregate([{ $match: {...} }])</code>. A vantagem do <code>aggregate()</code> não é velocidade: é poder continuar a esteira depois do filtro, com contas que o <code>find()</code> não faz.</p>
+</div>
+
+<div class="trymongosh" data-goal="cmd:aggregate\s*\(\s*\[ semerro">
+<p class="try-task"><strong>Missão:</strong> o comando abaixo busca os paulistas com <code>find()</code>, o que prova que o filtro funciona, mas não é um pipeline. Escreva o mesmo pedido como <code>aggregate()</code>, com um estágio <code>$match</code>, e clique em Rodar. A saída tem de continuar com a Ana e a Carla.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $match: { cidade: "São Paulo" } } ])</pre>
+</div>
+
+<hr>
+
+<h2>5. Dois estágios: o documento muda de forma</h2>
+
+<p>Agora a parte que surpreende quem vem do <code>find()</code>: entre um estágio e o seguinte, <strong>o documento pode virar outro documento</strong>. Não é uma cópia com um campo a mais; pode ser uma ficha completamente diferente, com outros campos. Veja com os produtos da loja: a Ana quer saber quantos itens de "casa" ela tem no catálogo.</p>
+
+<pre class="file" data-file="casa.js">db.produtos.aggregate([
+  { $match: { categoria: "casa" } },
+  { $count: "casa" }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $match: { categoria: "casa" } },
+...   { $count: "casa" }
+... ])
+[ { casa: 2 } ]</pre>
+
+<p>No começo da esteira havia três produtos, cada um com <code>nome</code>, <code>preco</code>, <code>estoque</code> e <code>categoria</code>. O <code>$match</code> deixou passar dois (Caneca e Adesivo). O <code>$count</code> recebeu esses dois e entregou <strong>um único documento</strong> <code>{ casa: 2 }</code>, que não tem nome, não tem preço, não tem nada: só a contagem. Se o segundo estágio quisesse ler <code>preco</code>, não conseguiria — o campo já não existe.</p>
+
+<p>O mesmo acontece com o <code>$group</code> (agrupar), o estágio mais importante da agregação. Ele recebe vários documentos e devolve <strong>um documento por grupo</strong>. A prévia, que a aula <a href="agg-group.html">$group</a> vai destrinchar:</p>
+
+<pre class="file" data-file="por-cidade.js">db.usuarios.aggregate([
+  { $group: { _id: "$cidade", total: { $sum: 1 } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $group: { _id: "$cidade", total: { $sum: 1 } } }
+... ])
+[ { _id: 'Rio de Janeiro', total: 1 }, { _id: 'São Paulo', total: 2 } ]</pre>
+
+<p>Três usuários entraram, dois documentos saíram — um por cidade. Repare que a ordem não é a da coleção: se você rodar de novo, os dois grupos podem vir trocados. O <code>$group</code> devolve os grupos na ordem que o servidor achar conveniente, e não há promessa nenhuma nisso (para ordenar de propósito existe o <code>$sort</code>, nas próximas aulas deste nível). Nunca escreva um programa que dependa da ordem de um <code>$group</code>.</p>
+
+<p>E repare no <code>_id</code> da saída: aqui ele <strong>não</strong> é o identificador do documento (aquele <code>1</code>, <code>2</code>, <code>3</code> da aula <a href="_id.html">O Campo _id</a>). No <code>$group</code>, <code>_id</code> é o <strong>nome do grupo</strong>: o valor que os documentos têm em comum. Já o <code>"$cidade"</code>, com cifrão e aspas, quer dizer "o valor do campo <code>cidade</code> deste documento". Essa sintaxe é a origem de metade dos erros de agregação, e tem seção própria na aula de <code>$group</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estágio</th><th>O que recebe</th><th>O que entrega</th><th>Aula</th></tr>
+<tr><td><code>$match</code></td><td>todos os documentos da coleção</td><td>só os que casam com o filtro (pode ser nenhum)</td><td><a href="agg-match.html">$match</a></td></tr>
+<tr><td><code>$count</code></td><td>quantos documentos chegaram</td><td><strong>um</strong> documento: <code>{ nomeEscolhido: número }</code></td><td>esta</td></tr>
+<tr><td><code>$group</code></td><td>todos os que chegaram</td><td><strong>um por grupo</strong>, com as contas pedidas</td><td><a href="agg-group.html">$group</a></td></tr>
+<tr><td><code>$project</code></td><td>todos os que chegaram</td><td>os mesmos, com menos campos ou campos novos</td><td><a href="agg-project.html">$project</a></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:\{\s*pendentes: 1\s*\} semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo só filtra: ele devolve a ficha do pedido pendente, com cliente e itens. Acrescente um segundo estágio para que a saída fique <strong>só com a contagem</strong> (<code>[ { pendentes: 1 } ]</code>) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.aggregate([ { $match: { status: "pendente" } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.aggregate([ { $match: { status: "pendente" } }, { $count: "pendentes" } ])</pre>
+</div>
+
+<hr>
+
+<h2>6. A ordem dos estágios muda o resultado</h2>
+
+<p>Um pipeline não é um conjunto de opções: é uma <strong>sequência</strong>. Trocar dois estágios de lugar não dá "o mesmo resultado em outra ordem" — normalmente dá outro resultado, ou nenhum. O exemplo mais claro usa os três usuários da loja. A pergunta é: quantos paulistas existem?</p>
+
+<pre class="file" data-file="ordem.js">// 1) contar ANTES de filtrar: errado
+db.usuarios.aggregate([
+  { $count: "total" },
+  { $match: { cidade: "São Paulo" } }
+])
+
+// 2) filtrar ANTES de contar: certo
+db.usuarios.aggregate([
+  { $match: { cidade: "São Paulo" } },
+  { $count: "total" }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $count: "total" },
+...   { $match: { cidade: "São Paulo" } }
+... ])
+« lista vazia: nada foi impresso
+loja> db.usuarios.aggregate([
+...   { $match: { cidade: "São Paulo" } },
+...   { $count: "total" }
+... ])
+[ { total: 2 } ]</pre>
+
+<p>Por que o primeiro deu vazio? Porque o <code>$count</code> já tinha transformado tudo em <code>{ total: 3 }</code> — um documento em que não existe campo <code>cidade</code>. O <code>$match</code> procurou <code>cidade: "São Paulo"</code> nesse documento, não achou, descartou. E <strong>não deu erro</strong>: campo ausente simplesmente não casa (aula <a href="find.html">find()</a>). O <code>mongosh</code> imprime só uma linha em branco, e a Ana fica olhando para a tela sem saber o que aconteceu.</p>
+
+<p>A ordem também decide o <strong>custo</strong>. Cada estágio percorre o que recebeu. No pipeline 2, o <code>$match</code> roda primeiro e o <code>$count</code> conta 2 documentos. No pipeline 1, o <code>$count</code> percorreu os 3 e o <code>$match</code> percorreu o resultado. Com 3 documentos isso é irrelevante; com 3 milhões, a diferença é entre um segundo e um minuto. A regra prática que vale para o resto do guia: <strong>filtre cedo</strong>.</p>
+
+<div class="warning">
+<strong>Ordem não é estilo</strong>
+<p>Quando você lê um pipeline dos outros, leia de cima para baixo, imaginando o documento mudando a cada linha. Se um estágio procura um campo que um estágio anterior apagou ou renomeou, ele vai falhar em silêncio — pior tipo de erro, porque a tela não avisa.</p>
+</div>
+
+<hr>
+
+<h2>7. O pipeline devolve um cursor</h2>
+
+<p>O <code>aggregate()</code> não devolve uma lista pronta: devolve um <strong>cursor</strong>, exatamente como o <code>find()</code> (aula <a href="pretty.html">pretty() e o Cursor</a>). O <code>mongosh</code> percorre o cursor e imprime os documentos para você, o que dá a impressão de que é uma lista. Mas é um cursor, e isso tem consequências.</p>
+
+<p>A primeira: os métodos de lista, como <code>.length</code>, não existem no cursor. Para materializar tudo num array de verdade, use <code>.toArray()</code>:</p>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $match: {} } ]).toArray()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja> db.usuarios.aggregate([ { $match: { cidade: "São Paulo" } } ]).toArray().length
+2</pre>
+
+<p>A segunda consequência: como o <code>find()</code>, o <code>mongosh</code> imprime no máximo <strong>20</strong> documentos por vez e depois pede <code>it</code>. Numa coleção de teste com 25 documentos, a saída foi esta:</p>
+
+<pre class="term">loja> db.tmp.aggregate([ { $match: {} } ])
+[ … os 20 primeiros de 25 … ]
+Type "it" for more
+loja> it
+[ … os 5 que faltavam … ]</pre>
+
+<p>A terceira: um pipeline <strong>vazio</strong> é aceito, e devolve a coleção inteira. <code>db.usuarios.aggregate()</code> e <code>db.usuarios.aggregate([])</code> dão os três usuários, sem transformação nenhuma. Serve para provar que a esteira está ligada antes de acrescentar estágio — e é o parente mais próximo do <code>find()</code> puro.</p>
+
+<div class="note">
+<strong>Por que o cursor importa</strong>
+<p>Com um cursor, o servidor pode mandar os resultados em lotes e parar quando você cansar. Um pipeline que produz mil documentos não precisa mandar mil de uma vez. Para <strong>contar</strong>, porém, não materialize nada: use <code>$count</code> ou <code>countDocuments()</code>, que fazem a conta no servidor. Trazer 50 mil documentos com <code>.toArray()</code> só para chamar <code>.length</code> é o desperdício clássico de quem vem da planilha.</p>
+</div>
+
+<hr>
+
+<h2>8. Quanto entra e quanto sai de cada estágio</h2>
+
+<p>Um bom hábito para não se perder: ao lado de cada estágio, anote <strong>quantos documentos entram e quantos saem</strong>. O pipeline inteiro é uma conta de N para M. Vamos fazer isso com um pipeline de verdade, que junta o filtro por idade e o agrupamento por cidade:</p>
+
+<pre class="file" data-file="contabilidade.js">db.usuarios.aggregate([
+  { $match: { idade: { $gt: 26 } } },
+  { $group: { _id: "$cidade", total: { $sum: 1 } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $match: { idade: { $gt: 26 } } },
+...   { $group: { _id: "$cidade", total: { $sum: 1 } } }
+... ])
+[ { _id: 'São Paulo', total: 1 }, { _id: 'Rio de Janeiro', total: 1 } ]</pre>
+
+<p>A contabilidade: a coleção tem <strong>3</strong> documentos; o <code>$match</code> deixou passar <strong>2</strong> (Ana, 28, e Bruno, 34 — a Carla tem 25); o <code>$group</code> transformou esses 2 em <strong>2</strong> documentos de grupo, um por cidade. O número de documentos pode cair (filtro, contagem), ficar igual (agrupamento com chaves diferentes) ou até subir — é o que faz o <code>$unwind</code> (desmembrar arrays), que tem aula própria mais adiante no nível 2.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estágio</th><th>Documentos que entram</th><th>Documentos que saem</th></tr>
+<tr><td><code>$match</code></td><td>N</td><td>0 a N (só os que casam)</td></tr>
+<tr><td><code>$count</code></td><td>N</td><td>1 (ou 0, se N for 0)</td></tr>
+<tr><td><code>$group</code></td><td>N</td><td>um por grupo distinto</td></tr>
+<tr><td><code>$project</code></td><td>N</td><td>N (mesma quantidade, outra forma)</td></tr>
+<tr><td><code>$limit: 5</code></td><td>N</td><td>no máximo 5</td></tr>
+<tr><td><code>$sort</code></td><td>N</td><td>N, em outra ordem</td></tr>
+</table>
+</div>
+
+<p>Essa tabela é o mapa mental do resto do grupo de agregação: cada estágio tem um efeito previsível sobre a <em>quantidade</em> e sobre a <em>forma</em>. Quando um pipeline devolve algo estranho, você percorre a lista anotando N e M até achar onde a conta deixou de bater.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'São Paulo', total: 2 cmd:\$group semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo devolve os três usuários com todos os campos. Troque o estágio por um <code>$group</code> que agrupe pela <code>cidade</code> e conte quantos usuários há em cada uma, para a saída ficar <code>[ { _id: 'São Paulo', total: 2 }, … ]</code>. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([ { $match: {} } ])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $sum: 1 } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>9. Formas diferentes de chegar ao mesmo total</h2>
+
+<p>A pergunta "quantos paulistas?" tem três respostas no MongoDB, e as três dão o mesmo número. Conhecer as três evita discussão ao ler código dos outros — e revela o que cada uma custa:</p>
+
+<pre class="file" data-file="tres-formas.js">// 1) o comando feito para contar
+db.usuarios.countDocuments({ cidade: "São Paulo" })
+
+// 2) trazer tudo e contar no cliente
+db.usuarios.find({ cidade: "São Paulo" }).toArray().length
+
+// 3) com um pipeline
+db.usuarios.aggregate([
+  { $match: { cidade: "São Paulo" } },
+  { $count: "total" }
+])</pre>
+
+<pre class="term">loja> db.usuarios.countDocuments({ cidade: "São Paulo" })
+2
+loja> db.usuarios.find({ cidade: "São Paulo" }).toArray().length
+2
+loja> db.usuarios.aggregate([
+...   { $match: { cidade: "São Paulo" } },
+...   { $count: "total" }
+... ])
+[ { total: 2 } ]</pre>
+
+<p>A forma 1 é a mais direta e a mais barata: o servidor conta sem trazer documento nenhum. A forma 2 é a mais cara das três — ela <strong>transfere os documentos</strong> pela rede para o seu computador só para que você os descarte em seguida contando com <code>.length</code>. Com 2 documentos, ninguém nota; com 200 mil, o <code>mongosh</code> trava. A forma 3 é a mais flexível: dá o mesmo número das outras, mas você pode continuar a esteira depois dela.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Quando usar</th><th>Custo</th></tr>
+<tr><td><code>countDocuments(filtro)</code></td><td>quando a resposta é <strong>só</strong> um número</td><td>baixo: nada é transferido</td></tr>
+<tr><td><code>find(filtro).toArray().length</code></td><td>quase nunca; serve em teste pequeno</td><td>alto: traz todos os documentos</td></tr>
+<tr><td><code>aggregate([…, { $count }])</code></td><td>quando a contagem é o <strong>começo</strong> de outra conta</td><td>médio: o pipeline tem montagem, mas a conta é no servidor</td></tr>
+</table>
+</div>
+
+<p>Vale saber o que acontece por baixo: o <code>countDocuments()</code> é implementado pelo driver como um pipeline parecido com o da forma 3 (filtro mais soma). Ou seja, a forma 1 não é "outra tecnologia" — é um atalho conveniente para um pipeline curto. As três usam o mesmo motor.</p>
+
+<hr>
+
+<h2>10. O custo: quando o <code>aggregate()</code> não vale a pena</h2>
+
+<p>O <code>aggregate()</code> é poderoso, e é justamente por isso que ele é <strong>mais caro</strong> do que o <code>find()</code>. Antes de encher o código de pipelines, saiba o que está pagando:</p>
+
+<ul>
+  <li><strong>Montagem do plano.</strong> O servidor precisa ler os estágios, conferir os nomes e descobrir como executá-los. Numa consulta de 3 documentos, esse trabalho é maior do que o resultado. Para "me traz a Carla", use <code>findOne()</code> e pronto.</li>
+  <li><strong>Cada estágio é uma passada.</strong> Cinco estágios são cinco percursos pelos documentos. Um pipeline de dez estágios para responder o que dois resolvem é conta errada.</li>
+  <li><strong>Memória.</strong> Cada estágio tem um teto de <strong>100 MB</strong> de memória (o parâmetro do servidor <code>internalQueryMaxBlockingSortMemoryUsageBytes</code> vale 104857600). Passando disso, o MongoDB joga parte do trabalho no disco — e desde a versão 6.0 isso acontece sozinho, porque <code>allowDiskUseByDefault</code> vem ligado. Disco é ordens de grandeza mais lento que memória.</li>
+  <li><strong>Índice só ajuda o começo.</strong> Um índice criado para <code>cidade</code> acelera o <code>$match</code> que está <em>no começo</em> do pipeline (assunto do nível 2, grupo Índices). Depois de um <code>$group</code>, os campos mudaram de nome e o índice antigo não serve mais.</li>
+  <li><strong>Nada é guardado.</strong> O pipeline roda de novo a cada chamada. Ele não deixa um "relatório pronto" na coleção.</li>
+</ul>
+
+<p>A regra prática da Ana, depois de apanhar algumas vezes: se a resposta cabe numa frase com "quais", use <code>find()</code>; se a resposta é um número, um total ou uma lista resumida, use <code>aggregate()</code> — e sempre com o <code>$match</code> mais restritivo possível no primeiro estágio. Se o pipeline estiver grande demais para você explicar em voz alta o que cada estágio faz, provavelmente há um jeito mais simples.</p>
+
+<div class="tip">
+<strong>Um pipeline se lê como uma receita</strong>
+<p>Leia em voz alta: "pega os pedidos, deixa só os pendentes, agrupa por cliente, soma o valor de cada item". Se a frase fizer sentido, o pipeline está certo. Se você se perder na leitura, o servidor também vai se perder.</p>
+</div>
+
+<hr>
+
+<h2>Quando dá errado</h2>
+
+<p>As três mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4 — em inglês, como o MongoDB fala. A tradução e a correção são por sua conta e minha.</p>
+
+<div class="cenario">
+<strong>Erro 1 — dois estágios dentro do mesmo objeto</strong>
+<p>O instinto de quem quer filtrar e contar é escrever tudo junto, separando por vírgula, como num objeto JavaScript qualquer:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.aggregate([ { $match: {}, $limit: 1 } ])</pre>
+<pre class="out">MongoServerError: A pipeline stage specification object must contain exactly one field.</pre>
+<p>"Um objeto de especificação de estágio do pipeline tem de conter exatamente um campo." O MongoDB não tem como saber se você queria filtrar e depois limitar, ou limitar e depois filtrar — e, como vimos na seção 6, a ordem muda o resultado. Então ele recusa. A correção é <strong>um objeto por estágio</strong>:</p>
+<pre class="file" data-file="certo1.js">db.usuarios.aggregate([ { $match: {} }, { $limit: 1 } ])</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — estágio sem o cifrão</strong>
+<p>Todo nome de estágio começa com <code>$</code>. Esquecer o cifrão é fácil, porque no filtro do <code>$match</code> o nome do campo não leva cifrão:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.aggregate([ { filtro: {} } ])</pre>
+<pre class="out">MongoServerError: Unrecognized pipeline stage name: 'filtro'</pre>
+<p>"Nome de estágio de pipeline não reconhecido: 'filtro'". Repare que a mensagem mostra o nome <em>sem</em> o cifrão — é assim que você descobre que o problema é a falta dele, e não um erro de digitação no resto da palavra. O certo seria <code>{ $match: {} }</code>. Um detalhe importante: o cifrão muda o significado. Dentro do <code>$match</code>, <code>cidade</code> é um campo do documento; fora dele, <code>$cidade</code> seria o <em>valor</em> do campo. Essa diferença tem seção própria na aula de <a href="agg-group.html">$group</a>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — chamar <code>count()</code> no resultado</strong>
+<p>O resultado parece uma lista, então dá vontade de contar com <code>.count()</code>, que existia nos tutoriais antigos:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.aggregate([ { $match: {} } ]).count()</pre>
+<pre class="out">TypeError: db.usuarios.ag ... } } ]).count is not a function</pre>
+<p>"<code>.count</code> não é uma função". O <code>aggregate()</code> devolveu um <strong>cursor</strong>, e cursor não tem <code>count()</code> — tem <code>toArray()</code>, que materializa tudo em um array. As correções possíveis:</p>
+<pre class="file" data-file="certo3.js">// contar no servidor (melhor)
+db.usuarios.aggregate([ { $match: {} }, { $count: "total" } ])
+
+// ou materializar e usar o tamanho do array
+db.usuarios.aggregate([ { $match: {} } ]).toArray().length</pre>
+<p>A primeira é a certa em produção; a segunda serve para conferir no laboratório. As reticências na mensagem (<code>db.usuarios.ag ... } } ])</code>) são o <code>mongosh</code> cortando o comando para caber na tela — o erro de verdade é só o final.</p>
+</div>
+
+<hr>
+
+<h2>Referência rápida do <code>aggregate()</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estágio</th><th>O que faz</th><th>Aula</th></tr>
+<tr><td><code>$match</code></td><td>filtra documentos; aceita o mesmo filtro do <code>find()</code></td><td><a href="agg-match.html">$match</a></td></tr>
+<tr><td><code>$group</code></td><td>agrupa por uma chave e calcula totais por grupo</td><td><a href="agg-group.html">$group</a></td></tr>
+<tr><td><code>$sum</code>, <code>$avg</code>, <code>$min</code>, <code>$max</code></td><td>os acumuladores usados dentro do <code>$group</code></td><td><a href="agg-sum-avg.html">$sum, $avg, $min, $max</a></td></tr>
+<tr><td><code>$project</code></td><td>escolhe, renomeia e calcula campos da saída</td><td><a href="agg-project.html">$project</a></td></tr>
+<tr><td><code>$count</code></td><td>conta os documentos que chegaram e devolve um só</td><td>esta</td></tr>
+<tr><td><code>$sort</code></td><td>ordena os documentos do pipeline</td><td>próximas aulas do nível 2</td></tr>
+<tr><td><code>$limit</code> / <code>$skip</code></td><td>corta a lista / pula os primeiros</td><td>próximas aulas do nível 2</td></tr>
+<tr><td><code>$unwind</code></td><td>desmembra um array em vários documentos</td><td>próximas aulas do nível 2</td></tr>
+<tr><td><code>$lookup</code></td><td>traz documentos de outra coleção (o "join")</td><td>próximas aulas do nível 2</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma de chamar</th><th>O que acontece</th></tr>
+<tr><td><code>db.col.aggregate([ … ])</code></td><td>roda o pipeline e devolve um cursor</td></tr>
+<tr><td><code>db.col.aggregate()</code></td><td>pipeline vazio: devolve a coleção inteira</td></tr>
+<tr><td><code>db.col.aggregate([ … ]).toArray()</code></td><td>materializa o resultado num array de verdade</td></tr>
+<tr><td><code>db.col.aggregate([ … ], { allowDiskUse: true })</code></td><td>permite usar disco quando passar de 100 MB por estágio</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que é um <strong>estágio</strong> de um pipeline de agregação?</p><label><input type="radio" name="q1"> uma linha do <code>mongosh</code></label><label><input type="radio" name="q1"> um índice da coleção</label><label><input type="radio" name="q1"> um objeto com uma única chave que começa com <code>$</code></label><label><input type="radio" name="q1"> uma coleção auxiliar</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que <code>db.usuarios.aggregate([ { $count: "total" } ])</code> devolve, com os três usuários da loja?</p><label><input type="radio" name="q2"> os três documentos, um por linha</label><label><input type="radio" name="q2"> <code>[ { total: 3 } ]</code></label><label><input type="radio" name="q2"> o número <code>3</code>, sozinho</label><label><input type="radio" name="q2"> uma lista vazia</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. E se você inverter e escrever <code>[ { $count: "total" }, { $match: { cidade: "São Paulo" } } ]</code>?</p><label><input type="radio" name="q3"> devolve lista vazia, porque o documento já não tem o campo <code>cidade</code></label><label><input type="radio" name="q3"> devolve <code>[ { total: 2 } ]</code>, igual ao pipeline na ordem certa</label><label><input type="radio" name="q3"> dá erro de estágio desconhecido</label><label><input type="radio" name="q3"> devolve os três usuários</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="aggregate">([ { $match: { cidade: "São Paulo" } }, { $count: "total" } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O <code>aggregate()</code> roda um <strong>pipeline</strong>: uma lista ordenada de estágios, cada um recebendo documentos e entregando documentos.</li>
+  <li>O pipeline é um <strong>array</strong> porque a ordem importa; cada estágio é um objeto com <strong>uma chave só</strong>, e essa chave começa com <code>$</code>.</li>
+  <li><code>$match</code> filtra e aceita o mesmo filtro do <code>find()</code>; <code>$count</code> transforma a lista inteira em um documento de contagem.</li>
+  <li>Entre um estágio e outro o documento <strong>muda de forma</strong>: o que o estágio anterior apagou, o próximo não vê.</li>
+  <li>Filtrar <strong>antes</strong> de contar ou agrupar dá o resultado certo e custa menos; inverter pode devolver lista vazia sem avisar.</li>
+  <li>O resultado é um <strong>cursor</strong>, como no <code>find()</code>: use <code>.toArray()</code> para materializar e <code>it</code> para ver mais de 20.</li>
+  <li>Para contar, prefira <code>$count</code> ou <code>countDocuments()</code>; trazer tudo com <code>toArray()</code> para medir o tamanho é desperdício de rede.</li>
+  <li>Agregação é mais cara que um <code>find()</code> simples: pense em quantos estágios você realmente precisa e mantenha o filtro no começo.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
