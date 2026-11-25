@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projeto 5: biblioteca com empréstimos no MongoDB | Guia MongoDB</title>
+<meta name="description" content="Biblioteca no MongoDB em três versões: livro com emprestadoPara, empréstimos em coleção própria com datas e atrasos, exemplares e relatórios, com saídas reais e erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto <span class="hl">Biblioteca</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abriu uma biblioteca comunitária no fundo da loja: três estantes, 400 livros, 60 sócios e um caderno de capa dura para anotar quem levou o quê. O caderno funciona até a página 30. Depois disso, ninguém acha o empréstimo do "Dom Casmurro", dois sócios juram que devolveram, e o livro que era para voltar em 15 de junho só aparece em agosto. Este projeto monta a biblioteca no MongoDB em <strong>três versões</strong>: o livro que sabe com quem está, o empréstimo como documento próprio com datas, e o exemplar separado do título. É o projeto com mais datas e mais relações deste guia — e onde a modelagem errada custa livro perdido.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A diferença entre <strong>título</strong>, <strong>exemplar</strong> e <strong>empréstimo</strong>.</li>
+  <li>A versão 1: o livro com os campos <code>disponivel</code> e <code>emprestadoPara</code>.</li>
+  <li>Por que o histórico de empréstimos não pode morar num campo só.</li>
+  <li>A versão 2: empréstimo como documento, ligando livro e sócio por id.</li>
+  <li>A comparar datas com <code>$lt</code> e <code>ISODate</code> — e o que acontece quando você compara com texto.</li>
+  <li>A achar os atrasados com duas condições: prazo vencido <strong>e</strong> não devolvido.</li>
+  <li>A impedir dois empréstimos abertos do mesmo livro com índice <strong>parcial</strong> único.</li>
+  <li>A versão 3: <code>exemplares</code> como coleção, com códigos únicos.</li>
+  <li>A contar exemplares e a achar os disponíveis com <code>$group</code> e <code>$lookup</code>.</li>
+  <li>O relatório: livros mais emprestados e tempo médio de empréstimo.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong>, na máquina fictícia da Ana (<code>ana@notebook</code>), banco <code>loja</code>, coleções <code>livros</code>, <code>socios</code>, <code>emprestimos</code> e <code>exemplares</code>. As datas usam o formato <code>ISODate("2024-06-20T00:00:00Z")</code>, sempre em UTC — o fuso de São Paulo entra na hora de mostrar na tela, não na hora de gravar.</p>
+
+<hr>
+
+<h2>1. A ideia antes do código: a ficha do livro e o caderno</h2>
+
+<p>Numa biblioteca de bairro, cada livro tem uma <strong>ficha</strong> presa na contracapa e uma <strong>bolsinha</strong> com o cartão do leitor. Quando alguém leva o livro, o cartão vai para a bolsinha e a ficha ganha uma anotação a lápis: "com o Bruno, 1/6, volta em 15/6". Quando devolve, apaga a anotação. É a versão 1, e ela tem um defeito fatal: <strong>só guarda o empréstimo atual</strong>. O anterior foi apagado.</p>
+
+<p>O caderno de capa dura é o contrário: uma linha por empréstimo, com data de saída, data prevista, data de devolução e quem levou. Nada é apagado; o histórico é a própria sequência de linhas. É a versão 2 — o empréstimo deixa de ser um campo do livro e vira <strong>um documento com vida própria</strong>, que aponta para o livro e para o sócio. Essa é a virada mais importante do projeto: empréstimo não é atributo de livro, é uma <strong>relação</strong> entre livro e pessoa, com datas.</p>
+
+<p>A versão 3 resolve o que dá errado quando a biblioteca cresce: a Ana tem <em>dois</em> exemplares de "Vinte Mil Léguas". Se o empréstimo aponta para o título, não há como saber qual dos dois está na estante — e os dois sócios que pegaram o "mesmo" livro não podem ser distinguidos. Separar <code>livros</code> (o título) de <code>exemplares</code> (a cópia física, com código na lombada) é o mesmo movimento do catálogo, quando a variação se separou do produto.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No caderno da Ana</th><th>No MongoDB</th></tr>
+<tr><td>a estante com os títulos</td><td>coleção <code>livros</code></td></tr>
+<tr><td>a cópia física com etiqueta na lombada</td><td>coleção <code>exemplares</code>, com <code>codigo</code></td></tr>
+<tr><td>a ficha do sócio</td><td>coleção <code>socios</code></td></tr>
+<tr><td>a linha do caderno: "fulano levou, dia tal"</td><td>documento em <code>emprestimos</code></td></tr>
+<tr><td>a data prevista de volta</td><td>campo <code>prazo</code>, do tipo <code>Date</code></td></tr>
+<tr><td>a data que voltou (ou nada)</td><td><code>devolvidoEm: null</code></td></tr>
+<tr><td>o carimbo "atrasado"</td><td>prazo no passado <strong>e</strong> <code>devolvidoEm: null</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que a biblioteca precisa guardar</h2>
+
+<p><code>livros</code> tem <code>titulo</code>, <code>autor</code>, <code>ano</code>, <code>isbn</code> e <code>tags</code>. <code>socios</code> tem <code>nome</code>, <code>email</code>, <code>telefone</code> e <code>ativo</code>. <code>emprestimos</code> tem <code>livroId</code> (ou <code>exemplarId</code>, na v3), <code>socioId</code>, <code>emprestadoEm</code>, <code>prazo</code>, <code>devolvidoEm</code> e <code>status</code>.</p>
+
+<p><strong>Por que guardar <code>prazo</code> se dá para calcular com "emprestadoEm + 14 dias"?</strong> Porque a regra muda: aluno tem 7 dias, professor 21, renovação estende. Se o prazo é calculado na leitura, todo relatório precisa saber a regra vigente; se é gravado, cada empréstimo carrega a regra do dia em que foi feito. O custo é o dado derivado que pode divergir se alguém mudar a regra — o que, aqui, é exatamente o desejado.</p>
+
+<p><strong>Por que <code>status</code> além de <code>devolvidoEm</code>?</strong> Porque <code>devolvidoEm: null</code> casa também com <strong>documento que não tem o campo</strong>. Isso é útil (empréstimo antigo sem o campo conta como aberto) e perigoso (documento incompleto parece aberto para sempre). O <code>status</code> explícito não deixa dúvida e serve de filtro barato. Na seção 11 você vê a saída real dos dois.</p>
+
+<p><strong>Por que o empréstimo aponta para o livro por id e não pelo título?</strong> Porque título repete ("Dom Casmurro" tem edição de bolso e capa dura) e não é estável (a Ana corrige o título e todos os empréstimos antigos mudariam junto). Id não muda. O custo é que, para mostrar o título na tela, é preciso uma segunda consulta ou um <code>$lookup</code> — o preço da normalização.</p>
+
+<hr>
+
+<h2>3. Versão 1: o livro que sabe com quem está</h2>
+
+<p>A v1 é a ficha com a bolsinha. O livro tem <code>disponivel</code> e <code>emprestadoPara</code>, e o empréstimo é a mudança desses dois campos ao mesmo tempo. Duas coisas para observar aqui: os dois campos precisam mudar <strong>juntos</strong>, e o histórico simplesmente não existe.</p>
+
+<pre class="file" data-file="v1.js">db.livros.insertOne({
+  titulo: "Vinte Mil Léguas Submarinas",
+  autor: "Júlio Verne",
+  disponivel: true,
+  emprestadoPara: null
+})</pre>
+
+<p>Emprestar é trocar os dois campos numa atualização só. Se você trocar apenas um, o livro fica "disponível" e "com o Bruno" ao mesmo tempo — o tipo de contradição que a Ana descobre só quando duas pessoas aparecem para levar o mesmo livro.</p>
+
+<pre class="file" data-file="emprestar.js">db.livros.updateOne(
+  { titulo: "Vinte Mil Léguas Submarinas" },
+  { $set: { disponivel: false, emprestadoPara: "Bruno" } }
+)</pre>
+
+<pre class="term">loja&gt; db.livros.updateOne({ titulo: "Vinte Mil Léguas Submarinas" }, { $set: { disponivel: false, emprestadoPara: "Bruno" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.livros.findOne({ titulo: "Vinte Mil Léguas Submarinas" }, { _id: 0 })
+{
+  titulo: 'Vinte Mil Léguas Submarinas',
+  autor: 'Júlio Verne',
+  disponivel: false,
+  emprestadoPara: 'Bruno'
+}
+loja&gt; db.livros.find({ disponivel: true }, { titulo: 1, _id: 0 })
+
+loja&gt; </pre>
+
+<p>A última consulta — a que a vitrine faria — voltou vazia, porque o único livro está emprestado. Funciona. Devolver é o inverso: <code>{ $set: { disponivel: true, emprestadoPara: null } }</code>. E aí vem o defeito: quando o Bruno devolve, o nome dele some do documento. A Ana perde a resposta para "quem já leu este livro?" e para "o Bruno já atrasou alguma devolução?".</p>
+
+<div class="trymongosh" data-goal="out:disponivel: false out:emprestadoPara: 'Bruno' semerro">
+<p class="try-task"><strong>Missão:</strong> o Bruno levou o livro. Registre o empréstimo de forma que o livro fique <strong>indisponível</strong> e com o nome dele — os dois campos na mesma atualização.</p>
+<pre class="script" data-file="mongosh">db.livros.deleteMany({});
+db.livros.insertOne({ titulo: "Vinte Mil Léguas Submarinas", disponivel: true, emprestadoPara: null });
+db.livros.updateOne({ titulo: "Vinte Mil Léguas Submarinas" }, { $set: { emprestadoPara: "Bruno" } });
+db.livros.findOne({ titulo: "Vinte Mil Léguas Submarinas" }, { _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.livros.deleteMany({});
+db.livros.insertOne({ titulo: "Vinte Mil Léguas Submarinas", disponivel: true, emprestadoPara: null });
+db.livros.updateOne({ titulo: "Vinte Mil Léguas Submarinas" }, { $set: { disponivel: false, emprestadoPara: "Bruno" } });
+db.livros.findOne({ titulo: "Vinte Mil Léguas Submarinas" }, { _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>4. Versão 1: procurar disponíveis e o defeito que aparece no balcão</h2>
+
+<p>Com vinte livros, a v1 dá conta. O problema chega no balcão, numa terça-feira: duas pessoas querem o mesmo título, a Ana empresta para a primeira, e o documento do livro passa a dizer "Bruno". Quando o Bruno devolve, ela troca o nome para o próximo da fila — e o registro de que o Bruno leu o livro desaparece, junto com a data em que ele pegou e a data em que devolveu.</p>
+
+<p>O sintoma é sempre o mesmo: a pergunta "quem leu este livro no ano passado?" não tem resposta. Não é limitação do MongoDB; é limitação do <strong>modelo</strong>. Um campo guarda um valor. Histórico precisa de vários, e vários documentos com vida própria não cabem num campo — cabem numa coleção.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta que a Ana faz</th><th>A v1 responde?</th><th>Por quê</th></tr>
+<tr><td>Este livro está disponível?</td><td>sim</td><td><code>disponivel</code> é o estado atual</td></tr>
+<tr><td>Com quem está?</td><td>sim</td><td><code>emprestadoPara</code></td></tr>
+<tr><td>Quem leu este livro em 2023?</td><td>não</td><td>o histórico foi sobrescrito</td></tr>
+<tr><td>Quem está atrasado?</td><td>não</td><td>não há prazo nem data</td></tr>
+<tr><td>Quantos empréstimos por mês?</td><td>não</td><td>não há registros para contar</td></tr>
+</table>
+</div>
+
+<p>O caminho da v2 é registrar o empréstimo, não o estado. O estado ("disponível ou não") passa a ser <strong>calculado</strong>: um livro está disponível se não existe empréstimo aberto para ele. Parece mais trabalho, e é — mas é o trabalho que permite responder às três últimas perguntas.</p>
+
+<hr>
+
+<h2>5. Versão 2: o empréstimo vira documento</h2>
+
+<p>Três coleções, cada uma com seu papel: <code>livros</code> guarda o que é permanente, <code>socios</code> guarda quem lê, <code>emprestimos</code> guarda o que aconteceu. O empréstimo é a <strong>relação</strong> entre livro e sócio, com data de saída, prazo e devolução.</p>
+
+<pre class="file" data-file="v2.js">db.livros.insertMany([
+  { _id: 1, titulo: "Vinte Mil Léguas Submarinas", autor: "Júlio Verne", ano: 1870 },
+  { _id: 2, titulo: "Dom Casmurro", autor: "Machado de Assis", ano: 1899 },
+  { _id: 3, titulo: "O Pequeno Príncipe", autor: "Antoine de Saint-Exupéry", ano: 1943 }
+])
+
+db.socios.insertMany([
+  { _id: 1, nome: "Ana",   email: "ana@notebook" },
+  { _id: 2, nome: "Bruno", email: "bruno@exemplo.com" },
+  { _id: 3, nome: "Carla", email: "carla@exemplo.com" }
+])
+
+db.emprestimos.insertMany([
+  { livroId: 1, socioId: 2, status: "emprestado",
+    emprestadoEm: ISODate("2024-06-01T00:00:00Z"),
+    prazo:        ISODate("2024-06-15T00:00:00Z"),
+    devolvidoEm: null },
+  { livroId: 2, socioId: 3, status: "devolvido",
+    emprestadoEm: ISODate("2024-06-05T00:00:00Z"),
+    prazo:        ISODate("2024-06-19T00:00:00Z"),
+    devolvidoEm:  ISODate("2024-06-10T00:00:00Z") },
+  { livroId: 3, socioId: 1, status: "emprestado",
+    emprestadoEm: ISODate("2024-06-12T00:00:00Z"),
+    prazo:        ISODate("2024-06-26T00:00:00Z"),
+    devolvidoEm: null }
+])</pre>
+
+<p>Usar <code>_id</code> numérico (1, 2, 3) aqui é escolha didática: facilita ler as saídas e comparar as coleções. Num sistema de verdade, o <code>_id</code> costuma ser <code>ObjectId</code> — e aí vale o aviso da página do blog: o tipo do campo e o tipo do valor no filtro precisam casar. Se o <code>livroId</code> é número, o filtro é número; se o texto veio da URL, converta antes.</p>
+
+<pre class="term">loja&gt; db.emprestimos.insertMany([
+...   { livroId: 1, socioId: 2, status: "emprestado", emprestadoEm: ISODate("2024-06-01T00:00:00Z"), prazo: ISODate("2024-06-15T00:00:00Z"), devolvidoEm: null },
+...   { livroId: 2, socioId: 3, status: "devolvido", emprestadoEm: ISODate("2024-06-05T00:00:00Z"), prazo: ISODate("2024-06-19T00:00:00Z"), devolvidoEm: ISODate("2024-06-10T00:00:00Z") },
+...   { livroId: 3, socioId: 1, status: "emprestado", emprestadoEm: ISODate("2024-06-12T00:00:00Z"), prazo: ISODate("2024-06-26T00:00:00Z"), devolvidoEm: null }
+... ])
+{
+  acknowledged: true,
+  insertedIds: {
+    '0': ObjectId('6b076f2b1f17bf9f4289b03d'),
+    '1': ObjectId('6b076f2b1f17bf9f4289b03e'),
+    '2': ObjectId('6b076f2b1f17bf9f4289b03f')
+  }
+}</pre>
+
+<hr>
+
+<h2>6. Versão 2: achar os atrasados com data</h2>
+
+<p>"Atrasado" é uma definição, não um campo: é o empréstimo cujo <code>prazo</code> já passou <strong>e</strong> que ainda não foi devolvido. Duas condições, um <code>E</code>. A novidade é a comparação de datas: <code>$lt</code> com um valor do tipo <code>Date</code>.</p>
+
+<pre class="file" data-file="atrasados.js">db.emprestimos.find(
+  { status: "emprestado", prazo: { $lt: ISODate("2024-06-20T00:00:00Z") } },
+  { livroId: 1, socioId: 1, prazo: 1, _id: 0 }
+)</pre>
+
+<dl class="anatomy">
+  <dt>db.emprestimos</dt><dd>a coleção das relações. Cada documento é uma linha do caderno, não o estado do livro.</dd>
+  <dt>{ status: "emprestado", … }</dt><dd>a primeira condição: ainda não voltou. Sem ela, entram os que já foram devolvidos, mesmo com prazo vencido.</dd>
+  <dt>prazo: { $lt: … }</dt><dd>a segunda condição: o prazo é <strong>menor</strong> que a data de referência, ou seja, já passou. <code>$lt</code> é "menor que".</dd>
+  <dt>ISODate("2024-06-20T00:00:00Z")</dt><dd>a data de referência, no tipo <code>Date</code>. O <code>Z</code> no fim quer dizer UTC; sem ele, o <code>mongosh</code> interpreta no fuso local.</dd>
+  <dt>{ livroId: 1, … , _id: 0 }</dt><dd>a projeção: só o que a tela precisa. Datas entre aspas aqui dentro <strong>não</strong> são datas: são texto.</dd>
+</dl>
+
+<pre class="term">loja&gt; db.emprestimos.find({ status: "emprestado", prazo: { $lt: ISODate("2024-06-20T00:00:00Z") } }, { livroId: 1, socioId: 1, prazo: 1, _id: 0 })
+[
+  {
+    livroId: 1,
+    socioId: 2,
+    prazo: ISODate('2024-06-15T00:00:00.000Z')
+  }
+]</pre>
+
+<p>Um resultado: o livro 1, com o Bruno, prazo de 15 de junho. O empréstimo do livro 2 também tinha prazo antes de 20 de junho (19/6), mas foi devolvido em 10/6 — e o <code>status: "devolvido"</code> o deixou fora. Se você esquecer essa condição, ele entra na lista de atrasados e a Ana cobra um livro que já está na estante.</p>
+
+<div class="trymongosh" data-goal="cmd:\$lt out:[ { livroId: 1 } ] semerro">
+<p class="try-task"><strong>Missão:</strong> em 20/06/2024, mostre só o empréstimo <strong>em atraso e não devolvido</strong>. A consulta abaixo usa <code>$gt</code> e traz justamente o que ainda <em>não</em> venceu; troque o sentido da comparação e acrescente a condição de não devolvido.</p>
+<pre class="script" data-file="mongosh">db.emprestimos.deleteMany({});
+db.emprestimos.insertMany([
+  { livroId: 1, socioId: 2, status: "emprestado", prazo: ISODate("2024-06-15T00:00:00Z"), devolvidoEm: null },
+  { livroId: 2, socioId: 3, status: "devolvido", prazo: ISODate("2024-06-19T00:00:00Z"), devolvidoEm: ISODate("2024-06-10T00:00:00Z") },
+  { livroId: 3, socioId: 1, status: "emprestado", prazo: ISODate("2024-06-26T00:00:00Z"), devolvidoEm: null }
+]);
+db.emprestimos.find({ prazo: { $gt: ISODate("2024-06-20T00:00:00Z") } }, { livroId: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.emprestimos.deleteMany({});
+db.emprestimos.insertMany([
+  { livroId: 1, socioId: 2, status: "emprestado", prazo: ISODate("2024-06-15T00:00:00Z"), devolvidoEm: null },
+  { livroId: 2, socioId: 3, status: "devolvido", prazo: ISODate("2024-06-19T00:00:00Z"), devolvidoEm: ISODate("2024-06-10T00:00:00Z") },
+  { livroId: 3, socioId: 1, status: "emprestado", prazo: ISODate("2024-06-26T00:00:00Z"), devolvidoEm: null }
+]);
+db.emprestimos.find({ devolvidoEm: null, prazo: { $lt: ISODate("2024-06-20T00:00:00Z") } }, { livroId: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>7. Versão 2: um empréstimo aberto por livro</h2>
+
+<p>Se a Ana emprestar o mesmo livro duas vezes, dois empréstimos ficam abertos e o livro aparece "na estante" para um sócio e "com o Bruno" para outro. Quem impede é o banco: um índice único <strong>parcial</strong>, que só considera os documentos com <code>status: "emprestado"</code>. Os devolvidos ficam fora da regra — e podem ser quantos forem, um por empréstimo passado.</p>
+
+<pre class="file" data-file="parcial.js">db.emprestimos.createIndex(
+  { livroId: 1 },
+  { unique: true, partialFilterExpression: { status: "emprestado" } }
+)</pre>
+
+<pre class="term">loja&gt; db.emprestimos.createIndex({ livroId: 1 }, { unique: true, partialFilterExpression: { status: "emprestado" } })
+livroId_1
+loja&gt; db.emprestimos.insertOne({ livroId: 1, socioId: 3, status: "emprestado", emprestadoEm: ISODate("2024-06-20T00:00:00Z"), prazo: ISODate("2024-07-04T00:00:00Z"), devolvidoEm: null })
+Uncaught MongoServerError: E11000 duplicate key error collection: loja.emprestimos index: livroId_1 dup key: { livroId: 1 }</pre>
+
+<p>O índice resolve o <strong>estado</strong> (um aberto por livro) sem atrapalhar o <strong>histórico</strong> (vários fechados). O custo é a disciplina de manter <code>status</code> em dia: no dia em que a devolução grava <code>devolvidoEm</code> mas esquece de trocar <code>status</code>, o livro continua bloqueado para sempre — e o erro que aparece é uma duplicata que ninguém entende. Devolver é uma atualização de dois campos, na mesma operação:</p>
+
+<pre class="file" data-file="devolver.js">db.emprestimos.updateOne(
+  { livroId: 1, status: "emprestado" },
+  { $set: { status: "devolvido", devolvidoEm: ISODate("2024-06-20T00:00:00Z") } }
+)</pre>
+
+<hr>
+
+<h2>8. Versão 3: exemplar, não título</h2>
+
+<p>A biblioteca tem dois exemplares de "Vinte Mil Léguas". Com o empréstimo apontando para o <strong>título</strong>, não há como saber qual cópia saiu — e o índice único da seção 7 passa a proibir o que deveria permitir: dois empréstimos do mesmo título, um por cópia. A v3 separa as duas coisas.</p>
+
+<pre class="file" data-file="v3.js">db.exemplares.insertMany([
+  { _id: 1, livroId: 1, codigo: "VL-01", estado: "bom" },
+  { _id: 2, livroId: 1, codigo: "VL-02", estado: "novo" },
+  { _id: 3, livroId: 2, codigo: "DC-01", estado: "bom" },
+  { _id: 4, livroId: 3, codigo: "PP-01", estado: "regular" }
+])</pre>
+
+<pre class="term">loja&gt; db.exemplares.insertMany([ { _id: 1, livroId: 1, codigo: "VL-01", estado: "bom" }, { _id: 2, livroId: 1, codigo: "VL-02", estado: "novo" }, { _id: 3, livroId: 2, codigo: "DC-01", estado: "bom" }, { _id: 4, livroId: 3, codigo: "PP-01", estado: "regular" } ])
+{ acknowledged: true, insertedIds: { '0': 1, '1': 2, '2': 3, '3': 4 } }
+loja&gt; db.exemplares.createIndex({ codigo: 1 }, { unique: true })
+codigo_1
+loja&gt; db.exemplares.find({ livroId: 1, estado: "novo" }, { codigo: 1, _id: 0 })
+[ { codigo: 'VL-02' } ]</pre>
+
+<p>O <code>codigo</code> é o que está escrito na lombada — <code>VL-02</code>, "Vinte Mil Léguas, cópia 2". Ele é único: dois exemplares com o mesmo código são o mesmo exemplar contado duas vezes. O <code>estado</code> ("novo", "bom", "regular") permite separar o que pode circular do que está danificado, sem apagar o registro.</p>
+
+<p>Com isso, o empréstimo muda de chave: em vez de <code>livroId</code>, ele guarda <code>exemplarId</code>. O índice parcial único passa a ser em <code>exemplarId</code> — e aí dois empréstimos do mesmo título são permitidos, desde que em cópias diferentes. O relatório por título volta a ser possível com um <code>$lookup</code> de duas etapas (empréstimo → exemplar → livro).</p>
+
+<div class="trymongosh" data-goal="cmd:\$group out:exemplares: 2 semerro">
+<p class="try-task"><strong>Missão:</strong> a consulta abaixo lista as cópias uma a uma. Faça ela devolver <strong>quantas cópias existem por livro</strong> (o livro 1 tem 2).</p>
+<pre class="script" data-file="mongosh">db.exemplares.deleteMany({});
+db.exemplares.insertMany([
+  { _id: 1, livroId: 1, codigo: "VL-01" },
+  { _id: 2, livroId: 1, codigo: "VL-02" },
+  { _id: 3, livroId: 2, codigo: "DC-01" },
+  { _id: 4, livroId: 3, codigo: "PP-01" }
+]);
+db.exemplares.find({}, { livroId: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.exemplares.deleteMany({});
+db.exemplares.insertMany([
+  { _id: 1, livroId: 1, codigo: "VL-01" },
+  { _id: 2, livroId: 1, codigo: "VL-02" },
+  { _id: 3, livroId: 2, codigo: "DC-01" },
+  { _id: 4, livroId: 3, codigo: "PP-01" }
+]);
+db.exemplares.aggregate([
+  { $group: { _id: "$livroId", exemplares: { $sum: 1 } } },
+  { $sort: { _id: 1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>9. Versão 3: contar exemplares e juntar com o título</h2>
+
+<p>O número puro (<code>{ _id: 1, exemplares: 2 }</code>) não serve para a tela: ninguém sabe que 1 é "Vinte Mil Léguas". O <code>$lookup</code> transforma o id no título, e o <code>$arrayElemAt</code> pega o primeiro item da lista que a junção devolve.</p>
+
+<pre class="file" data-file="contar.js">db.exemplares.aggregate([
+  { $group: { _id: "$livroId", exemplares: { $sum: 1 } } },
+  { $sort: { _id: 1 } },
+  { $lookup: { from: "livros", localField: "_id",
+               foreignField: "_id", as: "livro" } },
+  { $project: { _id: 0,
+                titulo: { $arrayElemAt: ["$livro.titulo", 0] },
+                exemplares: 1 } }
+])</pre>
+
+<pre class="term">loja&gt; db.exemplares.aggregate([ { $group: { _id: "$livroId", exemplares: { $sum: 1 } } }, { $sort: { _id: 1 } }, { $lookup: { from: "livros", localField: "_id", foreignField: "_id", as: "livro" } }, { $project: { _id: 0, titulo: { $arrayElemAt: ["$livro.titulo", 0] }, exemplares: 1 } } ])
+[
+  { exemplares: 2, titulo: 'Vinte Mil Léguas Submarinas' },
+  { exemplares: 1, titulo: 'Dom Casmurro' },
+  { exemplares: 1, titulo: 'O Pequeno Príncipe' }
+]</pre>
+
+<p>O <code>$lookup</code> devolve uma <strong>lista</strong> — mesmo quando só um documento casa —, e daí o <code>$arrayElemAt</code> com índice <code>0</code>. Se o <code>livroId</code> estiver errado (apontando para um livro apagado), a lista vem vazia e <code>$arrayElemAt</code> devolve nada; o documento aparece sem <code>titulo</code>. É o "órfão" da modelagem relacional: nada no banco impede uma referência quebrada, a menos que você crie uma chave estrangeira na aplicação (o MongoDB não tem essa checagem embutida).</p>
+
+<hr>
+
+<h2>10. Versão 3: os dois relatórios que a Ana leva para a reunião</h2>
+
+<p>Primeiro: quais livros saem mais. Agrupa por <code>livroId</code>, conta, ordena e busca o título. Segundo: quanto tempo, em média, o livro fica fora. A duração é a diferença entre duas datas em milissegundos — <code>$subtract</code> — dividida por 86.400.000, que é o número de milissegundos de um dia.</p>
+
+<pre class="file" data-file="mais.js">db.emprestimos.aggregate([
+  { $group: { _id: "$livroId", emprestimos: { $sum: 1 } } },
+  { $sort: { emprestimos: -1, _id: 1 } },
+  { $lookup: { from: "livros", localField: "_id",
+               foreignField: "_id", as: "livro" } },
+  { $project: { _id: 0, emprestimos: 1,
+                livro: { $arrayElemAt: ["$livro.titulo", 0] } } }
+])</pre>
+
+<pre class="term">loja&gt; db.emprestimos.aggregate([ { $group: { _id: "$livroId", emprestimos: { $sum: 1 } } }, { $sort: { emprestimos: -1, _id: 1 } }, { $lookup: { from: "livros", localField: "_id", foreignField: "_id", as: "livro" } }, { $project: { _id: 0, livro: { $arrayElemAt: ["$livro.titulo", 0] }, emprestimos: 1 } } ])
+[
+  { emprestimos: 2, livro: 'Dom Casmurro' },
+  { emprestimos: 1, livro: 'Vinte Mil Léguas Submarinas' },
+  { emprestimos: 1, livro: 'O Pequeno Príncipe' }
+]</pre>
+
+<p>O <code>Dom Casmurro</code> aparece com 2 porque o segundo empréstimo dele (o do sócio sem <code>devolvidoEm</code>, criado na seção 11) também entrou na conta. Repare que a ordenação empata em 1 e o desempate é o <code>_id</code> crescente — sem esse segundo critério, a ordem dos empatados ficaria indefinida.</p>
+
+<pre class="file" data-file="media.js">db.emprestimos.aggregate([
+  { $match: { status: "devolvido" } },
+  { $project: { dias: { $divide: [
+      { $subtract: ["$devolvidoEm", "$emprestadoEm"] },
+      86400000 ] } } },
+  { $group: { _id: null, mediaDias: { $avg: "$dias" } } }
+])</pre>
+
+<pre class="term">loja&gt; db.emprestimos.aggregate([ { $match: { status: "devolvido" } }, { $project: { dias: { $divide: [ { $subtract: ["$devolvidoEm", "$emprestadoEm"] }, 86400000 ] } } }, { $group: { _id: null, mediaDias: { $avg: "$dias" } } } ])
+[ { _id: null, mediaDias: 5 } ]</pre>
+
+<p>O <code>$match</code> na frente é obrigatório na prática: sem ele, <code>$subtract</code> recebe <code>null</code> nos empréstimos abertos e o resultado vira <code>null</code>. O <code>_id: null</code> no <code>$group</code> quer dizer "agrupe tudo num grupo só" — é assim que se calcula uma média geral. O custo do <code>aggregate()</code> aqui é baixo porque a coleção é pequena; numa biblioteca com 50 mil empréstimos, o índice em <code>status</code> (ou em <code>devolvidoEm</code>) começa a fazer diferença.</p>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — comparar data com texto</strong>
+<p>Este não dá mensagem e devolve nada. O valor entre aspas é texto; o campo é <code>Date</code>. O MongoDB compara tipos diferentes pela ordem interna de tipos, e texto nunca é "menor" que data.</p>
+<pre class="file" data-file="errado1.js">db.emprestimos.find({ prazo: { $lt: "2024-06-20" } }, { livroId: 1, _id: 0 })</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>A correção é usar <code>ISODate</code> (ou <code>new Date("2024-06-20")</code>):</p>
+<pre class="file" data-file="certo1.js">db.emprestimos.find({ prazo: { $lt: ISODate("2024-06-20T00:00:00Z") } }, { livroId: 1, _id: 0 })</pre>
+<p>Quando a consulta por data volta vazia sem erro, o primeiro suspeito é o tipo. Confira com <code>{ prazo: { $type: "string" } }</code>: se aparecer algum documento, é sinal de que uma importação gravou data como texto.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>null</code> também casa com campo ausente</strong>
+<p>Parece que <code>{ devolvidoEm: null }</code> significa "foi devolvido sem data". Não é: significa "o campo é null <strong>ou não existe</strong>".</p>
+<pre class="file" data-file="errado2.js">db.emprestimos.insertOne({ livroId: 2, socioId: 1, status: "emprestado", emprestadoEm: ISODate("2024-06-18T00:00:00Z"), prazo: ISODate("2024-07-02T00:00:00Z") })</pre>
+<pre class="term">loja&gt; db.emprestimos.find({ devolvidoEm: null }, { livroId: 1, _id: 0 })
+[ { livroId: 1 }, { livroId: 3 }, { livroId: 2 } ]</pre>
+<p>O terceiro resultado é o empréstimo que acabou de ser inserido <strong>sem</strong> o campo <code>devolvidoEm</code>. Para distinguir os dois casos, use <code>{ devolvidoEm: { $exists: true, $type: "null" } }</code> ou, melhor, filtre por <code>status</code>. É por isso que a v2 grava <code>devolvidoEm: null</code> explicitamente e mantém <code>status</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — dois empréstimos abertos do mesmo livro</strong>
+<p>Sem o índice parcial, os dois convivem e o livro aparece emprestado duas vezes. Com ele, o segundo é recusado:</p>
+<pre class="out">Uncaught MongoServerError: E11000 duplicate key error collection: loja.emprestimos index: livroId_1 dup key: { livroId: 1 }</pre>
+<p>A mensagem é a de sempre, e o campo repetido é o <code>livroId</code>. Antes de concluir que "o banco está errado", verifique se o empréstimo anterior foi realmente fechado com <code>status: "devolvido"</code>: empréstimo aberto por esquecimento é a causa mais comum.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — emprestar o título em vez da cópia</strong>
+<p>Na v2, com dois exemplares do mesmo livro, o índice único impede o que a biblioteca precisa fazer:</p>
+<pre class="file" data-file="errado4.js">db.emprestimos.insertOne({ livroId: 1, socioId: 3, status: "emprestado", emprestadoEm: ISODate("2024-06-20T00:00:00Z"), prazo: ISODate("2024-07-04T00:00:00Z") })</pre>
+<pre class="out">Uncaught MongoServerError: E11000 duplicate key error collection: loja.emprestimos index: livroId_1 dup key: { livroId: 1 }</pre>
+<p>O erro está certo: pela modelagem da v2, só existe "o livro", e ele já está emprestado. O conserto não é afrouxar o índice — é migrar para a v3, com <code>exemplarId</code>, e recriar o índice nesse campo. Modelagem errada cobra em forma de erro de duplicata.</p>
+</div>
+
+<hr>
+
+<h2>12. Qual versão usar</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Versão</th><th>O que ganha</th><th>O que custa</th><th>Use quando</th></tr>
+<tr><td><strong>v1</strong> — livro com <code>emprestadoPara</code></td><td>uma consulta diz quem está com o livro</td><td>sem histórico, sem prazo, sem atraso</td><td>biblioteca pessoal, empréstimo informal</td></tr>
+<tr><td><strong>v2</strong> — empréstimo como documento</td><td>histórico, datas, atrasos, relatórios</td><td>duas coleções para consultar; junção para o título</td><td>biblioteca com sócios e prazo</td></tr>
+<tr><td><strong>v3</strong> — título + exemplar</td><td>várias cópias do mesmo título; estado por cópia</td><td>três coleções; junção de duas etapas</td><td>mais de uma cópia por título</td></tr>
+</table>
+</div>
+
+<p>A regra de bolso: se existe <strong>mais de uma cópia física</strong> do mesmo título, você precisa de <code>exemplares</code>. Se o empréstimo tem prazo, você precisa de datas e de <code>status</code>. Se alguém algum dia vai perguntar "quem leu este livro?", você precisa do empréstimo como documento — a v1 nunca vai responder isso.</p>
+
+<hr>
+
+<h2>13. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Para que serve na biblioteca</th><th>Cuidado</th></tr>
+<tr><td><code>$set: { disponivel: false, emprestadoPara: "Bruno" }</code></td><td>emprestar na v1</td><td>trocar um campo só cria contradição</td></tr>
+<tr><td><code>insertOne({ livroId, socioId, prazo… })</code></td><td>registrar empréstimo na v2</td><td><code>livroId</code> precisa do tipo certo</td></tr>
+<tr><td><code>{ prazo: { $lt: ISODate(…) } }</code></td><td>achar prazo vencido</td><td>texto no lugar de <code>ISODate</code> devolve vazio</td></tr>
+<tr><td><code>{ devolvidoEm: null }</code></td><td>empréstimos abertos</td><td>casa também com campo ausente</td></tr>
+<tr><td><code>{ status: "emprestado" }</code></td><td>filtro explícito de aberto</td><td>precisa ser mantido na devolução</td></tr>
+<tr><td><code>createIndex({ livroId: 1 }, { unique: true, partialFilterExpression: { status: "emprestado" } })</code></td><td>um empréstimo aberto por livro</td><td>índice em <code>livroId</code> impede duas cópias — v3 troca para <code>exemplarId</code></td></tr>
+<tr><td><code>$group: { _id: "$livroId", … $sum: 1 }</code></td><td>contar empréstimos ou cópias</td><td>sem <code>$lookup</code>, o resultado só tem id</td></tr>
+<tr><td><code>$lookup</code> + <code>$arrayElemAt</code></td><td>trocar id por título</td><td>referência quebrada devolve lista vazia</td></tr>
+<tr><td><code>$subtract</code> + <code>$divide</code> + <code>$avg</code></td><td>tempo médio de empréstimo</td><td>datas nulas estragam a média; filtre antes</td></tr>
+<tr><td><code>$match</code> antes de <code>$group</code></td><td>reduzir antes de calcular</td><td>sem ele, o pipeline lê tudo</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Por que o histórico de empréstimos não pode ficar num campo <code>emprestadoPara</code> do livro?</p><label><input type="radio" name="q1"> porque o campo só aceita nomes com até 20 letras</label><label><input type="radio" name="q1"> porque um campo guarda um valor; o empréstimo anterior é sobrescrito</label><label><input type="radio" name="q1"> porque o MongoDB não permite atualizar o mesmo documento duas vezes</label><label><input type="radio" name="q1"> porque data e texto não podem ficar no mesmo documento</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual filtro acha os empréstimos <strong>em atraso</strong> em 20/06/2024?</p><label><input type="radio" name="q1"> <code>{ prazo: { $lt: "2024-06-20" } }</code></label><label><input type="radio" name="q1"> <code>{ prazo: { $gt: ISODate("2024-06-20T00:00:00Z") } }</code></label><label><input type="radio" name="q1"> <code>{ status: "emprestado", prazo: { $lt: ISODate("2024-06-20T00:00:00Z") } }</code></label><label><input type="radio" name="q1"> <code>{ devolvidoEm: null, prazo: { $gt: ISODate("2024-06-20T00:00:00Z") } }</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Por que a v3 separa <code>livros</code> de <code>exemplares</code>?</p><label><input type="radio" name="q1"> porque a biblioteca tem mais de uma cópia física do mesmo título</label><label><input type="radio" name="q1"> porque o MongoDB não aceita dois documentos com o mesmo título</label><label><input type="radio" name="q1"> porque cada exemplar precisa de um autor diferente</label><label><input type="radio" name="q1"> para economizar espaço em disco</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.emprestimos.find({ status: "emprestado", prazo: { <input data-answer="$lt">: ISODate("2024-06-20T00:00:00Z") } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><strong>Título</strong> é o que a biblioteca cataloga; <strong>exemplar</strong> é a cópia física; <strong>empréstimo</strong> é a relação entre cópia e sócio, com datas.</li>
+  <li>A v1 (campos <code>disponivel</code> e <code>emprestadoPara</code>) guarda o estado, não o histórico.</li>
+  <li>Na v2, cada empréstimo é um documento com <code>livroId</code>, <code>socioId</code>, <code>emprestadoEm</code>, <code>prazo</code>, <code>devolvidoEm</code> e <code>status</code>.</li>
+  <li>Data se compara com <code>ISODate</code>; texto no lugar devolve vazio, sem erro.</li>
+  <li>Atraso é <code>status: "emprestado"</code> <strong>e</strong> <code>prazo</code> menor que hoje.</li>
+  <li><code>{ devolvidoEm: null }</code> casa também com campo ausente; <code>status</code> explícito evita a confusão.</li>
+  <li>Índice único <strong>parcial</strong> garante um empréstimo aberto por livro sem bloquear o histórico.</li>
+  <li>Na v3, o empréstimo aponta para <code>exemplarId</code> e o <code>codigo</code> da lombada é único.</li>
+  <li><code>$group</code> conta, <code>$lookup</code> traz o título, <code>$arrayElemAt</code> pega o primeiro item da junção.</li>
+  <li>Tempo médio é <code>$subtract</code> de datas dividido por 86.400.000, com <code>$match</code> para excluir os abertos.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -249,7 +249,7 @@ loja&gt; db.comentarios.insertMany([
   <dt>db.comentarios</dt><dd>a coleção separada. Toda leitura da página começa por ela, e não pelo post.</dd>
   <dt>.find({ postId, aprovado: true })</dt><dd>o filtro com duas condições (um <strong>E</strong>): do post certo e aprovados. O <code>postId</code> precisa ser <code>ObjectId</code>, não texto.</dd>
   <dt>{ texto: 1, criadoEm: 1, _id: 0 }</dt><dd>a projeção: só o que a tela mostra. Incluí <code>criadoEm</code> porque é o campo da ordenação — e porque a data aparece no comentário.</dd>
-  <dt>.sort({ criadoEm: -1 })</dt><dd>ordenção decrescente: o mais novo primeiro. <code>-1</code> é decrescente, <code>1</code> é crescente.</dd>
+  <dt>.sort({ criadoEm: -1 })</dt><dd>ordenação decrescente: o mais novo primeiro. <code>-1</code> é decrescente, <code>1</code> é crescente.</dd>
   <dt>.skip(0)</dt><dd>quantos pular. Na primeira página, zero; na segunda, 2 (o tamanho da página). Negativo dá erro.</dd>
   <dt>.limit(2)</dt><dd>quantos trazer. <code>limit(0)</code> <strong>não</strong> significa "nenhum": significa "sem limite".</dd>
 </dl>
