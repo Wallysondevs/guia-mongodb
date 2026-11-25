@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Change streams no MongoDB — reagindo a mudanças | Guia MongoDB</title>
+<meta name="description" content="Change streams do MongoDB: watch() em coleção e banco, insert/update/delete com fullDocument, resume token, pipeline de filtro, tryNext e o uso no driver Node — com eventos reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">change streams</span></h1>
+
+<p class="intro">A <strong>Ana</strong> quer que a tela do painel atualize sozinha quando chega pedido novo — sem recarregar, sem ficar perguntando ao banco a cada segundo. "Perguntar de segundo em segundo" funciona e é o que quase todo mundo faz no começo; o custo é uma consulta por segundo por tela aberta, e um atraso de até um segundo. Um <strong>change stream</strong> (fluxo de mudanças) inverte a lógica: o banco <em>avisa</em> quem estiver ouvindo, no instante em que a mudança acontece. Nesta aula você abre um fluxo de verdade e vê os eventos exatos que ele entrega.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um change stream e por que ele exige um <strong>replica set</strong>.</li>
+  <li>Os tipos de evento: <code>insert</code>, <code>update</code>, <code>delete</code>, <code>replace</code> e <code>invalidate</code>.</li>
+  <li>Como abrir um fluxo numa coleção com <code>db.colecao.watch()</code>.</li>
+  <li>A anatomia de um evento: <code>operationType</code>, <code>ns</code>, <code>documentKey</code>, <code>fullDocument</code>.</li>
+  <li>O <strong>resume token</strong>: como não perder evento depois de uma queda.</li>
+  <li>O <code>updateDescription</code> e a opção <code>fullDocument: "updateLookup"</code>.</li>
+  <li>Filtrar no servidor com um <em>pipeline</em> de agregação.</li>
+  <li>Os três escopos: coleção, banco (<code>db.watch()</code>) e cluster.</li>
+  <li><code>tryNext()</code> × <code>next()</code> e o que fazer quando não há evento.</li>
+  <li>O mesmo fluxo no driver Node, com <code>on("change")</code> — e os erros reais.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0.4</strong>, num replica set de três membros na máquina fictícia da Ana (<code>ana@notebook</code>), banco <code>loja</code>. O driver usado no último exemplo é o do Node.js 6.22. Onde a saída é cortada, aparece <code>…</code>.</p>
+
+<div class="note">
+<strong>Isto só funciona com replica set</strong>
+<p>Change streams não existem num servidor solteiro — o banco precisa do <strong>oplog</strong>, o diário de operações que só existe em replica set (aula <a href="replica-set.html">Replica set</a>). Num servidor solteiro você recebe um erro claro, que aparece na seção 3. As caixas "Experimente" treinam o <em>tratamento</em> dos eventos, que é código normal de escrita e leitura.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: o grupo de avisos em vez da ligação a cada minuto</h2>
+
+<p>Duas formas de saber que chegou encomenda na portaria do prédio. A primeira: ligar para a portaria a cada minuto e perguntar "chegou alguma coisa?". Funciona, mas você passa o dia no telefone, e a encomenda pode ficar 59 segundos parada. A segunda: entrar no grupo de avisos. A portaria manda uma mensagem quando algo chega, e você só é incomodado quando há novidade.</p>
+
+<p>O <code>watch()</code> é o grupo de avisos. Você abre o fluxo e fica escutando; o banco entrega um documento para cada mudança. Se nada acontece, nada trafega. Se algo acontece, chega <strong>na hora</strong>, com o conteúdo da mudança.</p>
+
+<p>E existe a terceira via, que é a que muitos usam sem saber dos riscos: a aplicação escreve no banco e ela mesma avisa as outras partes. Isso funciona enquanto existe <em>uma</em> aplicação. Quando dois sistemas escrevem na mesma coleção (um site, um script de importação, um painel administrativo), o aviso manual cobre só metade dos casos. O change stream cobre <strong>todas</strong> as escritas, venham de onde vierem — inclusive do <code>mongosh</code>, como você vai ver.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na portaria</th><th>No MongoDB</th></tr>
+<tr><td>Ligar a cada minuto</td><td><code>find()</code> em laço, perguntando "tem novidade?"</td></tr>
+<tr><td>Entrar no grupo de avisos</td><td><code>db.colecao.watch()</code></td></tr>
+<tr><td>A mensagem "chegou encomenda"</td><td>O evento com <code>operationType: 'insert'</code></td></tr>
+<tr><td>O número do aviso, para não repetir</td><td>O <strong>resume token</strong></td></tr>
+<tr><td>Avisar só o que interessa (só encomendas)</td><td>O <em>pipeline</em> de filtro do <code>watch()</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que o fluxo entrega</h2>
+
+<p>Cada mudança vira um documento com um campo <code>operationType</code> dizendo o que aconteceu:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th><code>operationType</code></th><th>Quando acontece</th><th>Traz o documento?</th></tr>
+<tr><td><code>insert</code></td><td>documento novo</td><td>sim, em <code>fullDocument</code></td></tr>
+<tr><td><code>update</code></td><td>alteração de campos</td><td>não por padrão; só com <code>updateLookup</code></td></tr>
+<tr><td><code>replace</code></td><td>documento inteiro substituído</td><td>sim, em <code>fullDocument</code></td></tr>
+<tr><td><code>delete</code></td><td>documento removido</td><td>não: o documento não existe mais</td></tr>
+<tr><td><code>drop</code> / <code>rename</code> / <code>dropDatabase</code></td><td>a coleção ou o banco foi apagado/renomeado</td><td>não</td></tr>
+<tr><td><code>invalidate</code></td><td>o fluxo não pode mais continuar</td><td>não: é o aviso final</td></tr>
+</table>
+</div>
+
+<p>O <code>invalidate</code> é o aviso de encerramento: acontece quando a coleção é apagada ou renomeada, ou quando o histórico do oplog já não cobre o ponto onde o fluxo estava. Depois dele, o fluxo não entrega mais nada — a aplicação precisa abrir outro.</p>
+
+<div class="trymongosh" data-goal="outre:\{\s*_id: 't1',\s*operationType: 'insert',\s*nome: 'Ana'\s*\}\s*\]">
+<p class="try-task"><strong>Missão:</strong> abaixo está a coleção de eventos que um fluxo entregaria. Deixe só os eventos de <strong>inserção</strong>, filtrando por <code>operationType: "insert"</code>.</p>
+<pre class="script" data-file="mongosh">db.eventos.insertMany([
+  { _id: "t1", operationType: "insert", nome: "Ana"   },
+  { _id: "t2", operationType: "update", nome: "Ana"   },
+  { _id: "t3", operationType: "delete", nome: "Bruno" }
+])
+db.eventos.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.eventos.insertMany([
+  { _id: "t1", operationType: "insert", nome: "Ana"   },
+  { _id: "t2", operationType: "update", nome: "Ana"   },
+  { _id: "t3", operationType: "delete", nome: "Bruno" }
+])
+db.eventos.find({ operationType: "insert" })</pre>
+</div>
+
+<hr>
+
+<h2>3. O pré-requisito: replica set</h2>
+
+<p>O change stream não é uma estrutura separada: ele <strong>lê o oplog</strong>. Sem oplog, não há o que ler. É por isso que o mesmo comando que funciona num replica set falha num servidor solteiro:</p>
+
+<pre class="file" data-file="solteiro.js">db.usuarios.watch().tryNext()</pre>
+
+<pre class="term">loja> db.usuarios.watch().tryNext()
+MongoServerError: The $changeStream stage is only supported on replica sets</pre>
+
+<p>"The $changeStream stage is only supported on replica sets" quer dizer: o estágio <code>$changeStream</code> só é suportado em replica sets. A mensagem já entrega o diagnóstico: troque o servidor solteiro por um replica set (mesmo de um membro só, em desenvolvimento).</p>
+
+<hr>
+
+<h2>4. O primeiro fluxo: um <code>insert</code> visto por dentro</h2>
+
+<p>Para abrir o fluxo numa coleção, chame <code>watch()</code>. O objeto devolvido é um cursor especial, com <code>tryNext()</code> e <code>next()</code>. Como o <code>mongosh</code> executa código assíncrono, dá para abrir o fluxo, provocar a mudança e esperar o evento no mesmo script:</p>
+
+<pre class="file" data-file="primeiro.js">(async () =&gt; {
+  const cs = db.usuarios.watch();
+  db.usuarios.insertOne({ _id: 21, nome: "Iara", cidade: "Recife" });
+  const ev = await cs.tryNext();
+  printjson(ev);
+  await cs.close();
+})()</pre>
+
+<dl class="anatomy">
+  <dt>db.usuarios</dt><dd>a coleção vigiada. O fluxo entrega <em>somente</em> mudanças dela. Para vigiar o banco inteiro existe <code>db.watch()</code>.</dd>
+  <dt>.watch</dt><dd>o método que abre o fluxo. Ele não lê nada ainda: só registra "quero receber a partir de agora".</dd>
+  <dt>( )</dt><dd>o primeiro argumento é um <em>pipeline</em> de filtro (opcional); o segundo, um objeto de opções (<code>fullDocument</code>, <code>resumeAfter</code>, <code>maxAwaitTimeMS</code>).</dd>
+  <dt>.tryNext</dt><dd>"me dê o próximo evento se já houver algum; se não houver, me diga <code>null</code>". Não fica esperando para sempre.</dd>
+  <dt>await</dt><dd>espera a resposta do servidor sem travar o shell. Sem <code>await</code>, você recebe uma promessa, não o evento.</dd>
+  <dt>.close</dt><dd>fecha o fluxo. Sem fechar, o servidor mantém recursos alocados até a sessão expirar.</dd>
+</dl>
+
+<pre class="term">loja> (async () =&gt; {
+...   const cs = db.usuarios.watch();
+...   db.usuarios.insertOne({ _id: 21, nome: "Iara", cidade: "Recife" });
+...   const ev = await cs.tryNext();
+...   printjson(ev);
+...   await cs.close();
+... })()
+{
+  _id: {
+    _data: '826B076DB0000000012B042C0100296E5A10043BBFA917EAA54A3181ACB760E91F8A87463C6F7065726174696F6E54797065003C696E736572740046646F63756D656E744B657900461E5F6964002B2A000004'
+  },
+  operationType: 'insert',
+  clusterTime: Timestamp({ t: 1795648944, i: 1 }),
+  wallTime: ISODate('2026-11-25T23:22:24.133Z'),
+  fullDocument: {
+    _id: 21,
+    nome: 'Iara',
+    cidade: 'Recife'
+  },
+  ns: {
+    db: 'loja',
+    coll: 'usuarios'
+  },
+  documentKey: {
+    _id: 21
+  }
+}</pre>
+
+<p>O evento tem seis partes, e cada uma tem um uso:</p>
+
+<ul>
+  <li><code>_id._data</code> — o <strong>resume token</strong>: um texto opaco (codificado em hexadecimal) que identifica a posição exata do evento. Guarde-o; ele é o que permite retomar de onde parou.</li>
+  <li><code>operationType: 'insert'</code> — o que aconteceu.</li>
+  <li><code>clusterTime</code> — o carimbo de tempo lógico do cluster (o mesmo do oplog). É a ordem dos acontecimentos, não o relógio da parede.</li>
+  <li><code>wallTime</code> — o horário "de relógio" em que a operação foi aplicada.</li>
+  <li><code>fullDocument</code> — o documento inteiro, como ficou depois da operação (em <code>insert</code> e <code>replace</code>).</li>
+  <li><code>ns</code> e <code>documentKey</code> — onde foi (banco e coleção) e qual documento (o <code>_id</code>). É o que você precisa para buscar mais dados ou invalidar um cache.</li>
+</ul>
+
+<hr>
+
+<h2>5. O resume token: como não perder evento</h2>
+
+<p>O token é a peça que faz o change stream ser confiável de verdade. A regra é simples: <strong>guarde o token do último evento processado</strong> (num arquivo, numa coleção, num Redis). Se a aplicação cair e voltar, abra o fluxo com <code>resumeAfter</code> apontando para esse token e receba tudo o que aconteceu desde então.</p>
+
+<pre class="file" data-file="retomar.js">(async () =&gt; {
+  const ultimo = db.marcadores.findOne({ _id: "usuarios" });   // { _id: "usuarios", token: "826B..." }
+  const cs = db.usuarios.watch([], { resumeAfter: ultimo.token });
+  const ev = await cs.tryNext();
+  printjson({ operationType: ev.operationType, documentKey: ev.documentKey });
+  await cs.close();
+})()</pre>
+
+<p>O token não é para ser interpretado: é um texto opaco, gerado pelo servidor, que muda de formato entre versões. Nunca monte um token à mão. E é isso que acontece quando alguém tenta:</p>
+
+<pre class="term">loja> const cs = db.usuarios.watch([], { resumeAfter: { _data: "xx" } })
+loja> await cs.tryNext()
+MongoServerError: resume token string was not a valid hex string</pre>
+
+<p>"not a valid hex string" — o token não é um hexadecimal válido. O conserto não é "consertar o token": é guardar o token que veio de um evento real.</p>
+
+<p>O alcance do histórico é limitado pela <strong>janela do oplog</strong>. Se a aplicação ficar parada mais tempo do que o oplog guarda, o token aponta para uma posição que já não existe, e o fluxo falha com um erro de "histórico perdido". A conta é a mesma da aula de replica set: 1,3 GB de oplog numa coleção movimentada podem ser minutos.</p>
+
+<hr>
+
+<h2>6. Atualizações: <code>updateDescription</code> e <code>updateLookup</code></h2>
+
+<p>Um evento de <code>update</code> não traz o documento novo por padrão. Traz <em>o que mudou</em>, que costuma ser exatamente o que você precisa — e é muito menor:</p>
+
+<pre class="term">loja> printjson({ operationType: ev.operationType, ns: ev.ns, documentKey: ev.documentKey, updateDescription: ev.updateDescription, fullDocument: ev.fullDocument })
+{
+  operationType: 'update',
+  ns: {
+    db: 'loja',
+    coll: 'usuarios'
+  },
+  documentKey: {
+    _id: 1
+  },
+  updateDescription: {
+    updatedFields: {
+      cidade: 'Campinas'
+    },
+    removedFields: [
+      'vip'
+    ],
+    truncatedArrays: []
+  },
+  fullDocument: undefined
+}</pre>
+
+<ul>
+  <li><code>updatedFields</code> — os campos alterados, com o valor novo. Aqui, <code>cidade</code> virou <code>'Campinas'</code>.</li>
+  <li><code>removedFields</code> — os campos que foram apagados na operação (o <code>$unset</code>). Aqui, <code>vip</code>.</li>
+  <li><code>truncatedArrays</code> — quando uma alteração em array foi grande e o detalhe teve de ser resumido.</li>
+  <li><code>fullDocument: undefined</code> — não veio o documento. Não é erro: é o comportamento padrão.</li>
+</ul>
+
+<p>Se você precisa do documento completo no evento (para reindexar, por exemplo), peça na abertura do fluxo:</p>
+
+<pre class="file" data-file="lookup.js">const cs = db.usuarios.watch([], { fullDocument: "updateLookup" });
+db.usuarios.updateOne({ _id: 2 }, { $set: { cidade: "Niterói" } });
+const ev = await cs.tryNext();
+printjson({ operationType: ev.operationType, fullDocument: ev.fullDocument });</pre>
+
+<pre class="term">loja> printjson({ operationType: ev.operationType, fullDocument: ev.fullDocument })
+{
+  operationType: 'update',
+  fullDocument: {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Niterói',
+    tags: [
+      'dev',
+      'musica'
+    ]
+  }
+}</pre>
+
+<p>O <code>updateLookup</code> faz o servidor buscar o documento atual no momento do evento. O nome é literal: <em>lookup</em> é "busca". O custo é uma leitura a mais por evento — barato num fluxo de poucos eventos por segundo, caro num de milhares.</p>
+
+<hr>
+
+<h2>7. Remoções: quando o documento já não existe</h2>
+
+<pre class="term">loja> printjson({ operationType: ev.operationType, documentKey: ev.documentKey, fullDocument: ev.fullDocument })
+{
+  operationType: 'delete',
+  documentKey: {
+    _id: 21
+  },
+  fullDocument: undefined
+}</pre>
+
+<p>No <code>delete</code> só existe o <code>documentKey</code> — o <code>_id</code> do que foi removido. Não há <code>fullDocument</code> porque não há documento. Isso obriga uma decisão importante no seu código: se o consumidor precisa do conteúdo do documento removido, ele tem de ter guardado uma cópia <em>antes</em>. É a diferença entre um fluxo de eventos (que só diz o que mudou) e uma réplica de dados (que guarda o estado).</p>
+
+<hr>
+
+<h2>8. Filtrar no servidor: um pipeline no <code>watch()</code></h2>
+
+<p>O primeiro argumento do <code>watch()</code> é um pipeline de agregação, com as mesmas regras do <code>aggregate()</code>. Na prática, você usa <code>$match</code> para receber só o que interessa:</p>
+
+<pre class="file" data-file="filtro.js">(async () =&gt; {
+  const cs = db.pedidos.watch([
+    { $match: { "fullDocument.status": "pendente", operationType: "insert" } }
+  ]);
+  db.pedidos.insertOne({ _id: 900, cliente: "Ana", status: "entregue", total: 49.9 });
+  db.pedidos.insertOne({ _id: 901, cliente: "Bruno", status: "pendente", total: 29.9 });
+  const ev = await cs.tryNext();
+  printjson({ operationType: ev.operationType, doc: ev.fullDocument });
+  await cs.close();
+})()</pre>
+
+<pre class="term">loja> printjson({ operationType: ev.operationType, doc: ev.fullDocument })
+{
+  operationType: 'insert',
+  doc: {
+    _id: 901,
+    cliente: 'Bruno',
+    status: 'pendente',
+    total: 29.9
+  }
+}</pre>
+
+<p>Dois documentos foram inseridos, um evento chegou. Repare no caminho do filtro: <code>"fullDocument.status"</code>, e não <code>"status"</code>. O campo está dentro do documento <code>fullDocument</code> do evento, e o ponto indica "dentro de". Filtrar por <code>status</code> no nível de cima simplesmente não casa com nada — e o fluxo fica eternamente vazio, sem erro nenhum.</p>
+
+<p>Filtrar no servidor economiza rede e trabalho da aplicação. O limite: dentro do pipeline só valem estágios simples (<code>$match</code>, <code>$project</code>, <code>$addFields</code>, <code>$replaceRoot</code>); <code>$group</code> e <code>$lookup</code> não são permitidos.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'pedidos',\s*total: 1\b">
+<p class="try-task"><strong>Missão:</strong> chegou um evento de pedido novo. Atualize o resumo: incremente <code>total</code> em 1 no documento <code>_id: "pedidos"</code> com <code>$inc</code> e mostre o resultado com <code>findOne</code>.</p>
+<pre class="script" data-file="mongosh">db.resumo.insertOne({ _id: "pedidos", total: 0 })
+db.resumo.findOne({ _id: "pedidos" })</pre>
+<pre class="solucao" data-file="mongosh">db.resumo.insertOne({ _id: "pedidos", total: 0 })
+db.resumo.updateOne({ _id: "pedidos" }, { $inc: { total: 1 } })
+db.resumo.findOne({ _id: "pedidos" })</pre>
+</div>
+
+<hr>
+
+<h2>9. Os três escopos: coleção, banco e cluster</h2>
+
+<p>Onde você chama o <code>watch()</code> define o alcance:</p>
+
+<pre class="file" data-file="escopos.js">db.usuarios.watch()   // só a coleção usuarios
+db.watch()            // todas as coleções do banco loja
+db.getMongo().watch() // o cluster inteiro (todos os bancos)</pre>
+
+<p>No escopo de banco, o evento diz de qual coleção veio:</p>
+
+<pre class="term">loja> printjson({ operationType: ev.operationType, ns: ev.ns, documentKey: ev.documentKey })
+{
+  operationType: 'insert',
+  ns: {
+    db: 'loja',
+    coll: 'produtos'
+  },
+  documentKey: {
+    _id: 50
+  }
+}</pre>
+
+<p>Escopo maior custa mais: o servidor entrega <em>todos</em> os eventos e é a sua aplicação que filtra (ou o pipeline). Um fluxo no cluster inteiro, num banco movimentado, é uma torneira aberta. Prefira o menor escopo que resolve o problema.</p>
+
+<hr>
+
+<h2>10. <code>tryNext()</code> × <code>next()</code>: esperar ou não</h2>
+
+<p>Os dois métodos pegam o próximo evento, e a diferença é o que fazem quando não há evento:</p>
+
+<ul>
+  <li><code>next()</code> — <strong>espera</strong> até chegar um evento (ou o cursor fechar). É o modo de um <em>worker</em> que fica rodando.</li>
+  <li><code>tryNext()</code> — <strong>não espera</strong>: devolve <code>null</code> se não houver nada. É o modo de um laço controlado, que pode fazer outra coisa entre uma verificação e outra.</li>
+</ul>
+
+<pre class="file" data-file="vazio.js">(async () =&gt; {
+  const cs = db.usuarios.watch([], { maxAwaitTimeMS: 500 });
+  const ev = await cs.tryNext();
+  printjson({ evento: ev });
+  await cs.close();
+})()</pre>
+
+<pre class="term">loja> (async () =&gt; {
+...   const cs = db.usuarios.watch([], { maxAwaitTimeMS: 500 });
+...   const ev = await cs.tryNext();
+...   printjson({ evento: ev });
+...   await cs.close();
+... })()
+{
+  evento: null
+}</pre>
+
+<p><code>evento: null</code> não é erro: em 500 ms (o <code>maxAwaitTimeMS</code>) não houve mudança. O laço do consumidor deve tratar <code>null</code> como "nada agora" e continuar.</p>
+
+<hr>
+
+<h2>11. No driver: o mesmo fluxo em Node.js</h2>
+
+<p>No <code>mongosh</code> o fluxo é um cursor que você puxa. No driver, ele é um <em>event emitter</em>: você registra um ouvinte e o driver chama a sua função a cada evento. O código e a saída reais:</p>
+
+<pre class="file" data-file="watch.js">const { MongoClient } = require("mongodb");
+
+(async () =&gt; {
+  const cli = new MongoClient("mongodb://127.0.0.1:27501,127.0.0.1:27502,127.0.0.1:27503/loja?replicaSet=rs0");
+  await cli.connect();
+  const col = cli.db("loja").collection("usuarios");
+
+  const stream = col.watch([], { fullDocument: "updateLookup" });
+  const visto = new Promise((ok) =&gt; stream.on("change", (ev) =&gt; ok(ev)));
+
+  await col.updateOne({ _id: 3 }, { $set: { cidade: "Santos" } });
+
+  const ev = await visto;
+  console.log("operationType:", ev.operationType);
+  console.log("documentKey:", JSON.stringify(ev.documentKey));
+  console.log("updatedFields:", JSON.stringify(ev.updateDescription.updatedFields));
+  console.log("fullDocument:", JSON.stringify(ev.fullDocument));
+  console.log("token (início):", ev._id._data.slice(0, 20) + "...");
+
+  await stream.close();
+  await cli.close();
+})();</pre>
+
+<pre class="term">$ node watch.js
+operationType: update
+documentKey: {"_id":3}
+updatedFields: {"cidade":"Santos"}
+fullDocument: {"_id":3,"nome":"Carla","idade":25,"cidade":"Santos","tags":["design"]}
+token (início): 826B077247000000012B...</pre>
+
+<p>Três cuidados que separam um fluxo de brinquedo de um de produção:</p>
+
+<p><strong>1. Um fluxo por processo, não por requisição.</strong> Abrir <code>watch()</code> dentro do handler HTTP é o equivalente a abrir uma conexão por requisição: centenas de cursores no servidor, cada um consumindo memória. O padrão é um consumidor único que distribui os eventos (fila, WebSocket, cache).</p>
+
+<p><strong>2. Guardar o token e ser idempotente.</strong> Se o processo morrer no meio do processamento, você vai reprocessar o último evento. O consumidor precisa tolerar isso — gravar com <code>upsert</code> por token, por exemplo:</p>
+
+<pre class="file" data-file="idempotente.js">// marca o token como processado; repetir não cria duplicata
+db.processados.updateOne(
+  { _id: ev._id._data },
+  { $set: { quando: new Date(), operacao: ev.operationType } },
+  { upsert: true }
+)</pre>
+
+<p><strong>3. Tratar a reconexão.</strong> O driver reconecta sozinho em caso de falha de rede, retomando pelo último token que ele mesmo guardou. Mas se o fluxo receber <code>invalidate</code> (coleção apagada, histórico perdido), é a aplicação que precisa decidir: abrir de novo a partir de agora, ou fazer uma varredura completa e recomeçar.</p>
+
+<div class="trymongosh" data-goal="outre:upsertedCount: 1">
+<p class="try-task"><strong>Missão:</strong> o consumidor registra o token processado antes de fazer o trabalho. Grave o documento <code>_id: "token-1"</code> de forma repetível, com <code>updateOne</code> + <code>upsert: true</code>.</p>
+<pre class="script" data-file="mongosh">db.processados.findOne({ _id: "token-1" })</pre>
+<pre class="solucao" data-file="mongosh">db.processados.updateOne({ _id: "token-1" }, { $set: { em: 1 } }, { upsert: true })</pre>
+</div>
+
+<hr>
+
+<h2>12. O custo e as armadilhas</h2>
+
+<p><strong>O fluxo vive do oplog.</strong> Nada de oplog, nada de fluxo. E a janela do oplog limita quanto tempo um consumidor pode ficar parado.</p>
+
+<p><strong>A leitura é "majority".</strong> Internamente, o change stream lê com <em>read concern</em> de maioria: só entrega o que já foi confirmado pela maioria dos membros. Isso evita evento "que volta atrás", ao preço de alguns milissegundos de atraso e de exigir um conjunto saudável.</p>
+
+<p><strong>Cada fluxo é um cursor aberto.</strong> Um por coleção, por aplicação, é o normal. Dez fluxos na mesma coleção, na mesma instância, é sinal de desenho errado — distribua os eventos a partir de um consumidor.</p>
+
+<p><strong>Eventos em ordem, mas por shard.</strong> Num cluster fragmentado (aula <a href="sharding.html">Sharding</a>), a ordem total não é garantida entre shards diferentes; dentro de um mesmo documento, sim. Se a ordem importa, use a chave do documento para particionar o processamento.</p>
+
+<p><strong>Sem pré-imagem por padrão.</strong> Não existe <code>fullDocumentBeforeChange</code> ligado: para saber como o documento era antes, o conjunto precisa ser configurado com <code>changeStreamPreAndPostImages</code>. É assunto de produção avançada, e custa espaço no oplog.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção do <code>watch()</code></th><th>O que faz</th><th>Custo</th></tr>
+<tr><td>pipeline (<code>$match</code>)</td><td>filtra os eventos no servidor</td><td>nenhum; economiza</td></tr>
+<tr><td><code>fullDocument: "updateLookup"</code></td><td>inclui o documento atual no evento de update</td><td>uma leitura por evento</td></tr>
+<tr><td><code>resumeAfter</code></td><td>retoma a partir de um token</td><td>depende do oplog ter o ponto</td></tr>
+<tr><td><code>startAtOperationTime</code></td><td>começa num instante do oplog</td><td>idem</td></tr>
+<tr><td><code>maxAwaitTimeMS</code></td><td>quanto o <code>tryNext()</code> espera</td><td>latência do laço</td></tr>
+<tr><td><code>batchSize</code></td><td>quantos eventos por lote de rede</td><td>memória do cursor</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>13. Quando dá errado</h2>
+
+<p>Mensagens reais do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4, em inglês, como o MongoDB fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — abrir o fluxo num servidor solteiro</strong>
+<p>O erro mais comum de todos, porque é fácil começar a testar num MongoDB instalado sem replica set:</p>
+<pre class="file" data-file="errado.js">db.usuarios.watch().tryNext()</pre>
+<pre class="out">MongoServerError: The $changeStream stage is only supported on replica sets</pre>
+<p>"only supported on replica sets" — só há suporte em replica sets. Note que o erro só aparece no <code>tryNext()</code> (ou no <code>await</code>): o <code>watch()</code> sozinho não falha, porque ainda não conversou com o servidor.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — inventar um resume token</strong>
+<p>O token é opaco. Tentar montar um "na mão" falha na validação:</p>
+<pre class="file" data-file="errado2.js">const cs = db.usuarios.watch([], { resumeAfter: { _data: "xx" } }); await cs.tryNext()</pre>
+<pre class="out">MongoServerError: resume token string was not a valid hex string</pre>
+<p>"was not a valid hex string" — não é um hexadecimal válido. O único token confiável é o que veio de um evento: <code>ev._id._data</code> (ou <code>ev._id</code>, que o driver serializa igual).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — assistir a um secundário e escrever nele</strong>
+<p>O fluxo pode ser aberto num secundário, mas a escrita que você dispara no mesmo script não pode:</p>
+<pre class="file" data-file="errado3.js">const cs = db.watch(); db.produtos.insertOne({ _id: 50, nome: "Boné" })</pre>
+<pre class="out">MongoServerError: not primary</pre>
+<p>"not primary" — a conexão estava com um secundário. O <code>watch()</code> funcionou (leitura é permitida), mas o <code>insertOne</code> não. Em produção, use a string com <code>replicaSet=rs0</code> e os três endereços: o driver manda a escrita para o primário e o fluxo lê do conjunto.</p>
+</div>
+
+<hr>
+
+<h2>14. Referência rápida dos change streams</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Item</th><th>O que é / faz</th></tr>
+<tr><td><code>db.col.watch()</code></td><td>abre o fluxo numa coleção</td></tr>
+<tr><td><code>db.watch()</code></td><td>abre o fluxo no banco inteiro</td></tr>
+<tr><td><code>db.getMongo().watch()</code></td><td>abre o fluxo no cluster</td></tr>
+<tr><td><code>operationType</code></td><td><code>insert</code>, <code>update</code>, <code>replace</code>, <code>delete</code>, <code>invalidate</code></td></tr>
+<tr><td><code>documentKey</code></td><td>o <code>_id</code> do documento afetado</td></tr>
+<tr><td><code>fullDocument</code></td><td>o documento depois da operação (insert/replace, ou update com lookup)</td></tr>
+<tr><td><code>updateDescription.updatedFields</code></td><td>campos alterados e valores novos</td></tr>
+<tr><td><code>updateDescription.removedFields</code></td><td>campos apagados</td></tr>
+<tr><td><code>_id._data</code></td><td>o resume token do evento</td></tr>
+<tr><td><code>resumeAfter</code></td><td>opção para retomar de um token</td></tr>
+<tr><td><code>tryNext()</code></td><td>pega o evento ou devolve <code>null</code></td></tr>
+<tr><td><code>next()</code></td><td>espera até chegar um evento</td></tr>
+<tr><td><code>maxAwaitTimeMS</code></td><td>tempo máximo de espera do <code>tryNext()</code></td></tr>
+<tr><td><code>stream.on("change", fn)</code></td><td>no driver Node, registra o ouvinte de eventos</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que um change stream exige para funcionar?</p><label><input type="radio" name="q1"> um índice <code>text</code> na coleção</label><label><input type="radio" name="q1"> um replica set (por causa do oplog)</label><label><input type="radio" name="q1"> um servidor com pelo menos 8 GB de RAM</label><label><input type="radio" name="q1"> a coleção ser capped</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual campo do evento carrega o <strong>resume token</strong>?</p><label><input type="radio" name="q2"> <code>documentKey</code></label><label><input type="radio" name="q2"> <code>clusterTime</code></label><label><input type="radio" name="q2"> <code>_id._data</code></label><label><input type="radio" name="q2"> <code>ns</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Um evento de <code>update</code> chega sem <code>fullDocument</code>. Isso é…</p><label><input type="radio" name="q3"> o comportamento padrão; peça <code>fullDocument: "updateLookup"</code> se precisar do documento</label><label><input type="radio" name="q3"> um bug do driver</label><label><input type="radio" name="q3"> sinal de que o documento foi apagado</label><label><input type="radio" name="q3"> sinal de que o oplog está cheio</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const cs = db.usuarios.<input data-answer="watch">([], { fullDocument: "updateLookup" })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Change stream é o <strong>aviso</strong> do banco: chega evento quando há mudança, em vez de você perguntar de segundo em segundo.</li>
+  <li>Só funciona em <strong>replica set</strong>, porque lê o oplog — num servidor solteiro dá <code>The $changeStream stage is only supported on replica sets</code>.</li>
+  <li><code>db.colecao.watch()</code>, <code>db.watch()</code> e <code>db.getMongo().watch()</code> são os três escopos.</li>
+  <li>Um evento traz <code>operationType</code>, <code>ns</code>, <code>documentKey</code>, <code>clusterTime</code> e, quando faz sentido, <code>fullDocument</code>.</li>
+  <li>O <code>update</code> traz <code>updateDescription</code>; o documento inteiro só com <code>fullDocument: "updateLookup"</code>.</li>
+  <li>O <code>delete</code> traz apenas o <code>documentKey</code>: o documento já não existe.</li>
+  <li>O <strong>resume token</strong> (<code>_id._data</code>) é opaco e serve para retomar com <code>resumeAfter</code>; inventar um dá erro.</li>
+  <li>O pipeline no <code>watch()</code> filtra no servidor — use <code>"fullDocument.status"</code>, não <code>"status"</code>.</li>
+  <li><code>tryNext()</code> devolve <code>null</code> quando não há evento; <code>next()</code> espera.</li>
+  <li>No driver, um fluxo por processo, token guardado e processamento idempotente.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

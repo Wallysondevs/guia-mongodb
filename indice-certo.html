@@ -119,7 +119,7 @@ loja> printjson({ status: db.pedidos.distinct("status").length, cidade: db.pedid
   <dt>({ cidade: 1, status: 1 })</dt><dd>o <strong>padrão de chaves</strong>: os campos, na ordem em que entram no índice, e a direção de cada um (<code>1</code> crescente, <code>-1</code> decrescente).</dd>
   <dt>{ cidade</dt><dd>o primeiro campo — o "prefixo". É o que decide se o índice serve para uma consulta (seção 4).</dd>
   <dt>: 1</dt><dd>a direção da ordenação daquele campo dentro do índice. A ordem importa em índices e ordenações; a direção só importa para ordenar.</dd>
-  <dt>}}</dd><dd>fecha o objeto. Um objeto vazio dá erro (seção 12).</dd>
+  <dt>}</dd><dd>fecha o objeto. Um objeto vazio dá erro (seção 12).</dd>
 </dl>
 
 <p>Com o índice criado, a consulta pelos dois campos fica assim:</p>
