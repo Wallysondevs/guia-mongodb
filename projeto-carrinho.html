@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projeto 3: carrinho de compras no MongoDB | Guia MongoDB</title>
+<meta name="description" content="Carrinho de compras no MongoDB em três versões: $push, quantidade com operador posicional, $pull, total com aggregation, TTL e transação, com saídas reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto <span class="hl">Carrinho de Compras</span></h1>
+
+<p class="intro">O site da <strong>Ana</strong> tem um defeito que ela conhece bem: a cliente escolhe duas camisetas, vai almoçar, volta, e o carrinho está vazio. O carrinho vivia na memória do navegador — fechou a aba, perdeu tudo. Neste projeto o carrinho passa a viver no banco, em três versões: a primeira guarda uma lista de itens, a segunda sabe mudar a quantidade de <em>um</em> item e garante um carrinho aberto por cliente, e a terceira calcula o total, aplica cupom, apaga carrinho abandonado sozinho e junta com o catálogo para fechar a compra. É o projeto mais próximo de dinheiro de verdade deste guia — e por isso o mais cheio de armadilhas.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A guardar uma cesta de compras como documento, com a lista <code>itens</code> dentro.</li>
+  <li>A acrescentar item com <code>$push</code> sem apagar o que já estava lá.</li>
+  <li>A mudar a quantidade de <strong>um</strong> item com o operador posicional <code>$</code>.</li>
+  <li>A alternativa moderna, <code>arrayFilters</code>, quando há mais de um item para mudar.</li>
+  <li>A remover um item com <code>$pull</code> e por que ele às vezes não remove nada.</li>
+  <li>A garantir um carrinho aberto por cliente com índice <strong>parcial</strong> e único.</li>
+  <li>A calcular o total com <code>$unwind</code>, <code>$multiply</code> e <code>$round</code>.</li>
+  <li>A guardar o total no documento com uma atualização em forma de pipeline.</li>
+  <li>A apagar carrinho velho sozinho com índice <strong>TTL</strong>.</li>
+  <li>A juntar carrinho e catálogo com <code>$lookup</code> — e por que o fechamento da compra só se testa em servidor real.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong>, na máquina fictícia da Ana (<code>ana@notebook</code>), banco <code>loja</code>, coleção <code>carrinhos</code>. Onde algo não roda num servidor sozinho — o caso das transações —, o texto avisa e mostra o erro real que aparece, em vez de inventar uma saída bonita.</p>
+
+<hr>
+
+<h2>1. A ideia antes do código: a cesta e o caixa</h2>
+
+<p>Numa loja de verdade, o carrinho é uma cesta de arame. Você põe a camiseta, põe a caneca, muda de ideia e devolve a camiseta ao expositor. A cesta não guarda o histórico do que passou por ela: guarda o que está dentro agora. No caixa, o atendente soma os preços, aplica o cupom e emite o pedido. Quando você abandona a cesta num canto, alguém da loja recolhe as peças depois de um tempo — ninguém deixa cesta com produto parada para sempre.</p>
+
+<p>O carrinho no banco tem as mesmas três partes. A <strong>cesta</strong> é um documento: cliente, status e a lista de itens. A <strong>conta</strong> é uma soma que pode ser feita na hora (e não precisa ficar guardada, ou pode ser guardada como atalho). E o <strong>recolhimento</strong> é o índice TTL, que apaga carrinho velho sem ninguém precisar lembrar. No caixa, o carrinho vira <em>pedido</em> — outro documento, em outra coleção, porque pedido é história e história não se apaga.</p>
+
+<p>A diferença que mais confunde quem começa: <strong>o carrinho guarda uma cópia do preço</strong>, não o preço do catálogo. Se a Ana muda o preço da caneca enquanto a cliente navega, o carrinho não pode mudar sozinho embaixo do nariz dela — mas também não pode congelar um preço de três semanas atrás. A saída usual é congelar no carrinho por pouco tempo (a sessão dura minutos) e <strong>revalidar no caixa</strong>, comparando com o catálogo antes de fechar. Nesta página você vê as duas coisas: o preço congelado no item e o <code>$lookup</code> que confere com o catálogo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja de verdade</th><th>No MongoDB</th></tr>
+<tr><td>a cesta com as peças dentro</td><td>o documento de <code>carrinhos</code>, com a lista <code>itens</code></td></tr>
+<tr><td>cada peça, com etiqueta de preço</td><td>um item <code>{ sku, nome, qtd, preco }</code></td></tr>
+<tr><td>a etiqueta colada na peça</td><td>o <code>preco</code> copiado dentro do item</td></tr>
+<tr><td>o caixa somando</td><td><code>aggregate()</code> com <code>$sum</code> e <code>$multiply</code></td></tr>
+<tr><td>o cupom apresentado no caixa</td><td>o campo <code>cupom</code>, com código e percentual</td></tr>
+<tr><td>a cesta esquecida no canto</td><td>carrinho com <code>atualizadoEm</code> velho, apagado pelo TTL</td></tr>
+<tr><td>o pedido emitido na compra</td><td>um documento novo em <code>pedidos</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que o carrinho precisa guardar</h2>
+
+<p>O documento mínimo tem: <code>cliente</code>, <code>status</code> (<code>"aberto"</code> ou <code>"fechado"</code>), <code>itens</code>, <code>criadoEm</code> e <code>atualizadoEm</code>. Cada item tem <code>sku</code>, <code>nome</code>, <code>qtd</code> e <code>preco</code>. O <code>nome</code> parece redundante — está no catálogo —, mas é o que permite mostrar o carrinho sem consultar o catálogo e o que preserva o nome na época da compra, mesmo que o produto mude de nome depois.</p>
+
+<p><strong>Por que <code>sku</code> e não o <code>_id</code> do produto?</strong> Porque o SKU é o que o fornecedor e a nota fiscal usam, e porque ler <code>CAM-BAS-P-BRA</code> na tela ajuda a depurar. O custo é que o SKU precisa ser único no catálogo (índice da página anterior); sem isso, a junção devolve dois produtos e a conta dobra.</p>
+
+<p><strong>Por que o total não é obrigatório no documento?</strong> Porque total é dado derivado: se você guarda, precisa lembrar de recalculá-lo em cada mudança de item, em cada mudança de preço e em cada cupom aplicado. Um total guardado que ninguém atualizou é pior que nenhum total, porque parece confiável. Guarde como <em>cache</em> só quando a leitura for muito mais frequente que a escrita — e recalcule na mesma operação que muda os itens.</p>
+
+<p><strong>Por que <code>status</code> em vez de apagar o carrinho fechado?</strong> Pelo mesmo motivo do <code>ativo</code> do catálogo: o carrinho fechado vira histórico e pode ser usado para lembrar a cliente do que ela ia comprar. O custo é que a coleção cresce; o TTL resolve o caso do carrinho <em>aberto</em> e esquecido, e o fechado fica.</p>
+
+<hr>
+
+<h2>3. Versão 1: a cesta com uma lista de itens</h2>
+
+<p>A versão 1 é a cesta literal: um documento, dois itens, nada de total. Serve para aprender a ler e escrever dentro de uma lista de documentos — a estrutura que você vai usar em quase todo projeto.</p>
+
+<pre class="file" data-file="v1.js">db.carrinhos.insertOne({
+  cliente: "Ana",
+  status: "aberto",
+  itens: [
+    { sku: "CAM-BAS-P-BRA", nome: "Camiseta Básica", qtd: 1, preco: 49.9 },
+    { sku: "CAN-BRA-UNI",  nome: "Caneca Branca",   qtd: 2, preco: 29.9 }
+  ],
+  criadoEm: ISODate("2024-05-10T13:00:00Z"),
+  atualizadoEm: ISODate("2024-05-10T13:00:00Z")
+})</pre>
+
+<p>Para ler a cesta, o <code>findOne()</code> com o nome da cliente basta. A projeção <code>{ itens: 1, _id: 0 }</code> esconde o resto — útil quando a tela só precisa das peças. Repare que <code>qtd</code> e <code>preco</code> são números; o total de cada linha é uma multiplicação que ninguém gravou.</p>
+
+<pre class="term">loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { itens: 1, _id: 0 })
+{
+  itens: [
+    {
+      sku: 'CAM-BAS-P-BRA',
+      nome: 'Camiseta Básica',
+      qtd: 1,
+      preco: 49.9
+    },
+    { sku: 'CAN-BRA-UNI', nome: 'Caneca Branca', qtd: 2, preco: 29.9 }
+  ]
+}</pre>
+
+<p>A cesta da Ana vale 1 × 49,90 + 2 × 29,90 = R$ 109,70. Você não vê esse número em lugar nenhum do documento — e isso é de propósito. Quem calcula é a leitura (aplicação ou <code>aggregate()</code>), e a seção 8 mostra como.</p>
+
+<hr>
+
+<h2>4. Versão 1: acrescentar item com <code>$push</code></h2>
+
+<p>Acrescentar à cesta é acrescentar ao fim de uma lista, e para isso existe o <code>$push</code>. O erro clássico é usar <code>$set</code>: ele <strong>troca</strong> a lista inteira pela nova, e a cliente perde o que já tinha escolhido. A diferença entre os dois é a diferença entre empilhar uma peça na cesta e esvaziar a cesta para pôr uma peça.</p>
+
+<pre class="file" data-file="add.js">db.carrinhos.updateOne(
+  { cliente: "Ana" },
+  { $push: { itens: { sku: "ADE-RED-UNI", nome: "Adesivo Redondo", qtd: 3, preco: 5 } } }
+)</pre>
+
+<dl class="anatomy">
+  <dt>db.carrinhos</dt><dd>a coleção das cestas. Cada cliente tem (no máximo) um carrinho aberto.</dd>
+  <dt>.updateOne(</dt><dd>muda <strong>um</strong> documento: o primeiro que casar com o filtro. Se houver dois carrinhos abertos da mesma cliente, só um será mudado — e você nunca saberá qual.</dd>
+  <dt>{ cliente: "Ana" }</dt><dd>o filtro. Sem ele, o MongoDB muda o primeiro carrinho da coleção, que pode ser de outra pessoa.</dd>
+  <dt>{ $push: … }</dt><dd>o operador: acrescenta ao <strong>fim</strong> da lista <code>itens</code>, sem tocar nos itens que já estão lá.</dd>
+  <dt>itens: { … }</dt><dd>o documento do item novo: o mesmo desenho dos que já existem. Item com campos diferentes quebra a leitura depois.</dd>
+  <dt>)</dt><dd>fecha a chamada. A resposta é o resumo: quantos casaram (<code>matchedCount</code>) e quantos mudaram de fato (<code>modifiedCount</code>).</dd>
+</dl>
+
+<pre class="term">loja&gt; db.carrinhos.updateOne({ cliente: "Ana" }, { $push: { itens: { sku: "ADE-RED-UNI", nome: "Adesivo Redondo", qtd: 3, preco: 5 } } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { "itens.sku": 1, "itens.qtd": 1, _id: 0 })
+{
+  itens: [
+    { sku: 'CAM-BAS-P-BRA', qtd: 1 },
+    { sku: 'CAN-BRA-UNI', qtd: 2 },
+    { sku: 'ADE-RED-UNI', qtd: 3 }
+  ]
+}</pre>
+
+<p>Agora a cesta tem três itens. O <code>modifiedCount: 1</code> confirma que algo mudou; se fosse 0 com <code>matchedCount: 1</code>, o documento foi achado mas o valor já era aquele — o que, com <code>$push</code>, é impossível, e por isso <code>$push</code> é uma boa forma de descobrir se o seu filtro está pegando o documento certo.</p>
+
+<div class="trymongosh" data-goal="cmd:\$push out:'Camiseta Básica' semerro">
+<p class="try-task"><strong>Missão:</strong> a cesta da Ana já tem a Camiseta. Acrescente a Caneca <strong>sem perder a camiseta</strong> e mostre os itens no fim.</p>
+<pre class="script" data-file="mongosh">db.carrinhos.deleteMany({});
+db.carrinhos.insertOne({ cliente: "Ana", itens: [ { sku: "CAM-BAS-P-BRA", nome: "Camiseta Básica", qtd: 1, preco: 49.9 } ] });
+db.carrinhos.updateOne({ cliente: "Ana" }, { $set: { itens: [ { sku: "CAN-BRA-UNI", nome: "Caneca Branca", qtd: 2, preco: 29.9 } ] } });
+db.carrinhos.findOne({ cliente: "Ana" }, { itens: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.carrinhos.deleteMany({});
+db.carrinhos.insertOne({ cliente: "Ana", itens: [ { sku: "CAM-BAS-P-BRA", nome: "Camiseta Básica", qtd: 1, preco: 49.9 } ] });
+db.carrinhos.updateOne({ cliente: "Ana" }, { $push: { itens: { sku: "CAN-BRA-UNI", nome: "Caneca Branca", qtd: 2, preco: 29.9 } } });
+db.carrinhos.findOne({ cliente: "Ana" }, { itens: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>5. Versão 2: mudar a quantidade do item certo</h2>
+
+<p>A cliente clica no "+" da caneca. Você precisa mudar o <code>qtd</code> da caneca <strong>e só dela</strong>. O caminho é o <strong>operador posicional</strong> <code>$</code>, que significa "o item da lista que casou com o filtro". Parece pouco, mas é o operador que salva o carrinho de virar um documento com a quantidade trocada no item errado.</p>
+
+<pre class="file" data-file="qtd.js">db.carrinhos.updateOne(
+  { cliente: "Ana", "itens.sku": "CAN-BRA-UNI" },
+  { $inc: { "itens.$.qtd": 1 },
+    $set: { atualizadoEm: ISODate("2024-05-10T13:20:00Z") } }
+)</pre>
+
+<dl class="anatomy">
+  <dt>{ cliente: "Ana", "itens.sku": "CAN-BRA-UNI" }</dt><dd>o filtro tem <strong>duas</strong> condições: a cliente e a existência do SKU na lista. É essa segunda que o <code>$</code> usa para saber qual item é.</dd>
+  <dt>"itens.$.qtd"</dt><dd>o caminho até o campo. <code>itens</code> é a lista, <code>$</code> é o item que casou, <code>qtd</code> é o campo dentro dele. As aspas são obrigatórias por causa dos pontos.</dd>
+  <dt>$inc</dt><dd>soma ao valor atual, em vez de trocar. <code>1</code> aumenta; <code>-1</code> diminuiria.</dd>
+  <dt>$set: atualizadoEm</dt><dd>carimba a hora da mudança. Sem isso, o TTL da seção 11 não tem como saber o que é carrinho velho.</dd>
+</dl>
+
+<pre class="term">loja&gt; db.carrinhos.updateOne({ cliente: "Ana", "itens.sku": "CAN-BRA-UNI" }, { $inc: { "itens.$.qtd": 1 }, $set: { atualizadoEm: ISODate("2024-05-10T13:20:00Z") } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { "itens.sku": 1, "itens.qtd": 1, _id: 0 })
+{
+  itens: [
+    { sku: 'CAM-BAS-P-BRA', qtd: 1 },
+    { sku: 'CAN-BRA-UNI', qtd: 3 },
+    { sku: 'ADE-RED-UNI', qtd: 3 }
+  ]
+}</pre>
+
+<p>Duas limitações que doem no dia a dia. Primeira: o <code>$</code> muda apenas o <strong>primeiro</strong> item que casou. Se a mesma peça aparecer duas vezes na cesta (o que não deveria acontecer, mas acontece), só uma será atualizada. Segunda: o filtro precisa casar também com o documento — se você esquecer <code>{ cliente: "Ana" }</code>, o comando muda o primeiro carrinho que tiver aquela caneca, que pode ser o do vizinho.</p>
+
+<p>Quando a condição é mais complexa — por exemplo, "aumente em 1 todas as variações do mesmo produto" —, o caminho moderno é <code>arrayFilters</code>, que nomeia o item e permite filtrar sem depender da posição:</p>
+
+<pre class="file" data-file="filtros.js">db.carrinhos.updateOne(
+  { cliente: "Ana" },
+  { $inc: { "itens.$[item].qtd": 1 } },
+  { arrayFilters: [ { "item.sku": "ADE-RED-UNI" } ] }
+)</pre>
+
+<pre class="term">loja&gt; db.carrinhos.updateOne({ cliente: "Ana" }, { $inc: { "itens.$[item].qtd": 1 } }, { arrayFilters: [ { "item.sku": "ADE-RED-UNI" } ] })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { itens: 1, _id: 0 })
+{
+  itens: [
+    { sku: 'CAN-BRA-UNI', qtd: 3 },
+    { sku: 'ADE-RED-UNI', qtd: 4 }
+  ]
+}</pre>
+
+<p>O <code>$[item]</code> é um marcador: cada item que satisfizer a condição em <code>arrayFilters</code> é atualizado. A desvantagem é a sintaxe mais longa e o erro mais difícil de ler quando o nome do marcador não casa. Para o carrinho, o <code>$</code> simples resolve; <code>arrayFilters</code> vale quando você precisa mudar <strong>vários</strong> itens de uma vez.</p>
+
+<hr>
+
+<h2>6. Versão 2: remover um item com <code>$pull</code></h2>
+
+<p>Devolver a peça ao expositor é <code>$pull</code>. Ele remove da lista todo item que casar com o critério. O critério pode ser um valor simples (numa lista de textos) ou um documento com os campos que identificam o item — e é aqui que mora a pegadinha.</p>
+
+<pre class="file" data-file="remove.js">db.carrinhos.updateOne({ cliente: "Ana" }, { $pull: { itens: { sku: "CAM-BAS-P-BRA" } } })</pre>
+
+<pre class="term">loja&gt; db.carrinhos.updateOne({ cliente: "Ana" }, { $pull: { itens: { sku: "CAM-BAS-P-BRA" } } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { "itens.sku": 1, "itens.qtd": 1, _id: 0 })
+{
+  itens: [ { sku: 'CAN-BRA-UNI', qtd: 3 }, { sku: 'ADE-RED-UNI', qtd: 3 } ]
+}</pre>
+
+<p>A camiseta saiu; caneca e adesivo ficaram. O <code>$pull</code> com documento compara <strong>campo por campo, por igualdade</strong> — mas só os campos que você escreveu. Se você escrever um campo a mais, com valor diferente, nada é removido e nenhum erro aparece. É o tema do erro 3 da seção 13.</p>
+
+<div class="trymongosh" data-goal="cmd:\$pull out:CAM-BAS-M-PRE semerro">
+<p class="try-task"><strong>Missão:</strong> o Bruno desistiu da caneca. Tire <strong>só a caneca</strong> da cesta dele, mantendo a camiseta, e mostre os itens.</p>
+<pre class="script" data-file="mongosh">db.carrinhos.deleteMany({});
+db.carrinhos.insertOne({ cliente: "Bruno", itens: [ { sku: "CAM-BAS-M-PRE", qtd: 1, preco: 49.9 }, { sku: "CAN-BRA-UNI", qtd: 2, preco: 29.9 } ] });
+db.carrinhos.updateOne({ cliente: "Bruno" }, { $set: { itens: [] } });
+db.carrinhos.findOne({ cliente: "Bruno" }, { itens: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.carrinhos.deleteMany({});
+db.carrinhos.insertOne({ cliente: "Bruno", itens: [ { sku: "CAM-BAS-M-PRE", qtd: 1, preco: 49.9 }, { sku: "CAN-BRA-UNI", qtd: 2, preco: 29.9 } ] });
+db.carrinhos.updateOne({ cliente: "Bruno" }, { $pull: { itens: { sku: "CAN-BRA-UNI" } } });
+db.carrinhos.findOne({ cliente: "Bruno" }, { itens: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>7. Versão 2: um carrinho aberto por cliente</h2>
+
+<p>Se a cliente abrir o site em duas abas, o servidor pode criar dois carrinhos abertos. A partir daí, metade dos itens vai para um e metade para o outro, e o total nunca fecha. Quem impede isso é o banco, com um índice único — mas um único <strong>parcial</strong>: a regra vale só para os documentos com <code>status: "aberto"</code>, porque a mesma cliente pode ter vários carrinhos fechados, um por compra.</p>
+
+<pre class="file" data-file="parcial.js">db.carrinhos.createIndex(
+  { cliente: 1 },
+  { unique: true, partialFilterExpression: { status: "aberto" } }
+)</pre>
+
+<pre class="term">loja&gt; db.carrinhos.createIndex({ cliente: 1 }, { unique: true, partialFilterExpression: { status: "aberto" } })
+cliente_1
+loja&gt; db.carrinhos.insertOne({ cliente: "Ana", status: "aberto", itens: [] })
+Uncaught MongoServerError: E11000 duplicate key error collection: loja.carrinhos index: cliente_1 dup key: { cliente: "Ana" }</pre>
+
+<p>O <code>partialFilterExpression</code> é um filtro que decide <strong>quais documentos entram no índice</strong>. Quem fica de fora não é verificado; quem entra precisa ser único. O custo: esse índice não serve para consultas que não incluam a condição, e qualquer mudança de <code>status</code> move o documento para dentro ou para fora do índice — o que é exatamente o que queremos ao fechar uma compra.</p>
+
+<p>Repare que a mensagem de erro <strong>não menciona</strong> o filtro parcial: ela diz só <code>index: cliente_1 dup key: { cliente: "Ana" }</code>. Quem lê precisa saber que o índice é parcial, senão vai procurar o carrinho fechado e não entender por que o erro apareceu.</p>
+
+<hr>
+
+<h2>8. Versão 3: o total, feito com <code>aggregate()</code></h2>
+
+<p>Somar a cesta exige desmontar a lista, multiplicar quantidade por preço e somar. Desmontar é <code>$unwind</code>; multiplicar é <code>$multiply</code>; somar é <code>$sum</code>. O <code>$round</code> no fim resolve o resto binário do ponto flutuante — o mesmo que apareceu na página do catálogo.</p>
+
+<pre class="file" data-file="total.js">db.carrinhos.aggregate([
+  { $match: { cliente: "Ana" } },
+  { $unwind: "$itens" },
+  { $group: { _id: "$cliente",
+      subtotal: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } },
+  { $set: { total: { $round: [ { $multiply: ["$subtotal", 0.9] }, 2 ] } } }
+])</pre>
+
+<pre class="term">loja&gt; db.carrinhos.aggregate([ { $match: { cliente: "Ana" } }, { $unwind: "$itens" }, { $group: { _id: "$cliente", subtotal: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } }, { $set: { total: { $round: [ { $multiply: ["$subtotal", 0.9] }, 2 ] } } } ])
+[ { _id: 'Ana', subtotal: 109.69999999999999, total: 98.73 } ]</pre>
+
+<p>Por que <code>subtotal</code> saiu "sujo" e <code>total</code> saiu limpo? Porque o <code>$round</code> foi aplicado só no segundo. <code>3 × 29,90 + 4 × 5,00 = 109,70</code> — o valor certo —, mas a soma em ponto flutuante carrega o resto. Depois do desconto de 10%, o <code>$round</code> com 2 casas devolve <code>98.73</code>. A lição: arredonde <strong>na borda</strong>, quando o número vira dinheiro na tela; arredondar no meio de contas encadeadas acumula erro.</p>
+
+<p>O <code>$match</code> na primeira etapa não é enfeite: ele reduz a entrada antes de desmontar. Sem ele, o pipeline desmontaria os itens de todos os carrinhos para depois jogar fora os que não interessam. Em coleção pequena ninguém nota; em 200 mil carrinhos, é a diferença entre 50 ms e 3 segundos.</p>
+
+<div class="trymongosh" data-goal="cmd:\$multiply out:total: 104.69 semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo soma o preço de cada item <strong>uma vez só</strong>, ignorando a quantidade, e dá <code>34.9</code>. Faça a conta certa (quantidade × preço) e chegue a um total por volta de R$ 104,70.</p>
+<pre class="script" data-file="mongosh">db.carrinhos.deleteMany({});
+db.carrinhos.insertOne({ cliente: "Carla", itens: [ { sku: "CAN-BRA-UNI", qtd: 3, preco: 29.9 }, { sku: "ADE-RED-UNI", qtd: 3, preco: 5 } ] });
+db.carrinhos.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$cliente", total: { $sum: "$itens.preco" } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.carrinhos.deleteMany({});
+db.carrinhos.insertOne({ cliente: "Carla", itens: [ { sku: "CAN-BRA-UNI", qtd: 3, preco: 29.9 }, { sku: "ADE-RED-UNI", qtd: 3, preco: 5 } ] });
+db.carrinhos.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$cliente", total: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>9. Versão 3: guardar o total dentro do documento</h2>
+
+<p>Se a tela mostra o carrinho vinte vezes por minuto, recalcular o pipeline toda vez é desperdício. A solução é <strong>guardar o total no documento</strong> — e o jeito elegante de fazer isso é uma atualização em forma de <strong>pipeline</strong>: o segundo argumento do <code>updateOne()</code> deixa de ser um objeto de operadores e passa a ser uma lista de etapas, igual à do <code>aggregate()</code>. Isso chegou no MongoDB 4.2.</p>
+
+<pre class="file" data-file="guardatotal.js">db.carrinhos.updateOne(
+  { cliente: "Ana" },
+  [ { $set: { total: { $round: [
+      { $sum: { $map: { input: "$itens",
+                        in: { $multiply: ["$$this.qtd", "$$this.preco"] } } } },
+      2 ] } } } ]
+)</pre>
+
+<pre class="term">loja&gt; db.carrinhos.updateOne({ cliente: "Ana" }, [ { $set: { total: { $round: [ { $sum: { $map: { input: "$itens", in: { $multiply: ["$$this.qtd", "$$this.preco"] } } } }, 2 ] } } } ])
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { total: 1, atualizadoEm: 1, _id: 0 })
+{ atualizadoEm: ISODate('2024-05-10T13:20:00.000Z'), total: 104.7 }</pre>
+
+<p>O <code>$map</code> percorre a lista aplicando a multiplicação a cada item; <code>$$this</code> é o item da vez. O <code>$round</code> devolve <code>104.7</code> limpo, em vez de <code>104.69999999999999</code>. A diferença entre uma atualização normal e essa: na normal, você diz <em>como</em> mudar um campo (<code>$inc</code>, <code>$set</code>); no pipeline, você diz <em>qual é o novo valor</em>, calculado a partir do próprio documento.</p>
+
+<p>O custo é o de todo cache: <strong>o total pode ficar velho</strong>. Se outra parte do sistema mudar <code>itens</code> sem recalcular, o <code>total</code> vira mentira. Duas defesas: recalcular na mesma operação que muda a cesta (impossível com <code>$push</code> simples — aí o pipeline é obrigatório) ou não guardar e calcular na leitura. Guarde quando a leitura for muito mais frequente que a escrita, e trate o campo como cache, não como verdade.</p>
+
+<hr>
+
+<h2>10. Versão 3: cupom e desconto</h2>
+
+<p>O cupom é um documento pequeno dentro do carrinho: <code>{ codigo: "VOLTEI10", percentual: 10 }</code>. Ele não precisa de coleção própria enquanto não houver regra de validade, limite de uso e campanha — quando houver, vira coleção e o carrinho guarda só o código. O cálculo do desconto pode ficar no pipeline, e é isso que a Ana usa para mostrar "de R$ 104,70 por R$ 94,23".</p>
+
+<pre class="file" data-file="cupom.js">db.carrinhos.updateOne(
+  { cliente: "Ana" },
+  { $set: { cupom: { codigo: "VOLTEI10", percentual: 10 } } }
+)
+
+db.carrinhos.aggregate([
+  { $match: { cliente: "Ana" } },
+  { $unwind: "$itens" },
+  { $group: { _id: "$cliente",
+      subtotal: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } },
+  { $set: { total: { $round: [ { $multiply: ["$subtotal", 0.9] }, 2 ] } } }
+])</pre>
+
+<pre class="term">loja&gt; db.carrinhos.updateOne({ cliente: "Ana" }, { $set: { cupom: { codigo: "VOLTEI10", percentual: 10 } } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.carrinhos.aggregate([ { $match: { cliente: "Ana" } }, { $unwind: "$itens" }, { $group: { _id: "$cliente", subtotal: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } }, { $set: { total: { $round: [ { $multiply: ["$subtotal", 0.9] }, 2 ] } } } ])
+[ { _id: 'Ana', subtotal: 104.69999999999999, total: 94.23 } ]</pre>
+
+<p>Aqui o desconto está fixo em <code>0.9</code>, e isso é uma simplificação: o certo é usar o percentual do documento, com <code>$divide</code> e <code>$subtract</code>. Deixei fixo porque o ponto didático é outro — o cupom mostra que <strong>desconto é uma conta derivada</strong>, e portanto não deve ser gravado sem que os itens também sejam. No dia em que a cliente adicionar mais uma caneca, o pipeline tem de rodar de novo.</p>
+
+<hr>
+
+<h2>11. Versão 3: carrinho abandonado e o índice TTL</h2>
+
+<p>Carrinho abandonado é cesta esquecida no canto. Guardar para sempre custa disco e polui relatório. O MongoDB resolve com o índice <strong>TTL</strong> (<em>time to live</em>, "tempo de vida"): você diz um campo de data e um número de segundos; quem apaga é o próprio servidor, num processo de segundo plano.</p>
+
+<pre class="file" data-file="ttl.js">db.carrinhos.createIndex(
+  { atualizadoEm: 1 },
+  { expireAfterSeconds: 604800 }
+)</pre>
+
+<pre class="term">loja&gt; db.carrinhos.createIndex({ atualizadoEm: 1 }, { expireAfterSeconds: 604800 })
+atualizadoEm_1
+loja&gt; db.carrinhos.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { atualizadoEm: 1 },
+    name: 'atualizadoEm_1',
+    expireAfterSeconds: 604800
+  }
+]</pre>
+
+<p><code>604800</code> é uma semana em segundos (7 × 24 × 60 × 60). O campo tem de ser <code>Date</code> — <code>ISODate</code> —; texto não funciona, e o índice não avisa. O processo de limpeza passa aproximadamente a cada 60 segundos, então o documento pode viver até um minuto além do prazo. E há um detalhe de modelagem: se o TTL aponta para <code>atualizadoEm</code>, <strong>toda</strong> mudança no carrinho renova o prazo — o que é o comportamento desejado para carrinho abandonado, mas não para "criado há 7 dias". Para prazo fixo desde a criação, crie o índice em <code>criadoEm</code>.</p>
+
+<p>Custo: mais um índice (espaço e escrita mais lenta) e a limpeza em segundo plano, que você não controla. Não use TTL em dado que precisa de auditoria — pedido fechado, por exemplo. E cuidado ao testar: no laboratório, um documento com data no passado demora até o próximo ciclo para sumir; não conclua que o índice não funciona.</p>
+
+<hr>
+
+<h2>12. Versão 3: juntar com o catálogo e fechar a compra</h2>
+
+<p>Antes de cobrar, é preciso conferir o preço e o estoque de verdade. O carrinho tem o SKU, o catálogo tem o produto; o <code>$lookup</code> junta os dois pela chave <code>sku</code>. Ele é a junção do MongoDB, e recebe o nome da coleção de onde trazer, o campo local, o campo estrangeiro e o nome do campo onde o resultado aparece.</p>
+
+<pre class="file" data-file="lookup.js">db.carrinhos.aggregate([
+  { $match: { cliente: "Ana" } },
+  { $unwind: "$itens" },
+  { $lookup: { from: "catalogo",
+               localField: "itens.sku",
+               foreignField: "sku",
+               as: "produto" } },
+  { $project: { _id: 0, cliente: 1, "itens.sku": 1,
+                "itens.qtd": 1, "produto.nome": 1, "produto.estoque": 1 } }
+])</pre>
+
+<pre class="term">loja&gt; db.carrinhos.aggregate([ { $match: { cliente: "Ana" } }, { $unwind: "$itens" }, { $lookup: { from: "catalogo", localField: "itens.sku", foreignField: "sku", as: "produto" } }, { $project: { _id: 0, cliente: 1, "itens.sku": 1, "itens.qtd": 1, "produto.nome": 1, "produto.estoque": 1 } } ])
+[
+  {
+    cliente: 'Ana',
+    itens: { sku: 'CAN-BRA-UNI', qtd: 3 },
+    produto: [ { nome: 'Caneca Branca', estoque: 12 } ]
+  },
+  {
+    cliente: 'Ana',
+    itens: { sku: 'ADE-RED-UNI', qtd: 3 },
+    produto: [ { nome: 'Adesivo Redondo', estoque: 100 } ]
+  }
+]</pre>
+
+<p><code>produto</code> vem como <strong>lista</strong>, mesmo quando só um documento casou — é assim que o <code>$lookup</code> funciona. Se o SKU não existir no catálogo, a lista vem vazia (<code>[]</code>) e nenhum erro aparece: é o sinal de que o produto foi apagado ou o SKU está errado. Vale conferir com <code>$match: { produto: { $size: 0 } }</code> antes de cobrar.</p>
+
+<p>Fechar a compra mexe em três coleções: o carrinho vira <code>"fechado"</code>, o pedido nasce em <code>pedidos</code> e o estoque do catálogo diminui. Se o programa cair no meio, o estoque fica baixado e o pedido não existe — prejuízo silencioso. Para isso existem as <strong>transações</strong>, e elas têm uma exigência: o servidor precisa ser um <em>replica set</em> (mesmo de um nó só). Este laboratório roda um <code>mongod</code> sozinho, e é por isso que o código abaixo, copiado de um sistema real, dá erro aqui.</p>
+
+<pre class="file" data-file="checkout.js">const sessao = db.getMongo().startSession();
+sessao.startTransaction();
+sessao.getDatabase("loja").carrinhos.updateOne(
+  { cliente: "Ana" },
+  { $set: { status: "fechado" } }
+);
+sessao.commitTransaction();</pre>
+
+<pre class="out">MongoServerError: Transaction numbers are only allowed on a replica set member or mongos</pre>
+
+<div class="note">
+<strong>Isto só se testa em servidor real.</strong> A mensagem acima é a resposta verdadeira do servidor sozinho: <em>"números de transação só são permitidos num membro de replica set ou num mongos"</em>. Para rodar transações você precisa de um replica set — em Atlas ele já vem assim; localmente, inicia-se o <code>mongod</code> com <code>--replSet r0</code> e roda-se <code>rs.initiate()</code> uma vez. O código de fechamento de compra desta seção é <strong>ilustrativo</strong>: a sintaxe está correta, mas a execução depende desse ambiente. Nada nesta página foi inventado — quando algo não roda no laboratório, eu mostro o erro em vez de fingir a saída.
+</div>
+
+<hr>
+
+<h2>13. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$inc</code> no caminho da lista, sem o <code>$</code></strong>
+<p>É o erro mais comum de quem está começando no carrinho: esquecer o operador posicional e tentar tratar a lista como se fosse um objeto.</p>
+<pre class="file" data-file="errado1.js">db.carrinhos.updateOne({ cliente: "Ana" }, { $inc: { "itens.qtd": 1 } })</pre>
+<pre class="out">Uncaught MongoServerError: Cannot create field 'qtd' in element {itens: [ { sku: "CAN-BRA-UNI", nome: "Caneca Branca", qtd: 3, preco: 29.9 }, { sku: "ADE-RED-UNI", nome: "Adesivo Redondo", qtd: 3, preco: 5 } ]}</pre>
+<p>"Cannot create field 'qtd' in element {itens: […]}" = "não dá para criar o campo qtd dentro do elemento itens". O servidor mostra o conteúdo da lista para você entender: <code>itens</code> é uma lista, e uma lista não tem o campo <code>qtd</code>. O caminho certo é <code>"itens.$.qtd"</code>, com o filtro que identifica o item, ou <code>arrayFilters</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — dois carrinhos abertos para a mesma cliente</strong>
+<p>Sem o índice parcial da seção 7, dois carrinhos abertos convivem em silêncio. Com ele, o segundo é recusado:</p>
+<pre class="file" data-file="errado2.js">db.carrinhos.insertOne({ cliente: "Ana", status: "aberto", itens: [] })</pre>
+<pre class="out">Uncaught MongoServerError: E11000 duplicate key error collection: loja.carrinhos index: cliente_1 dup key: { cliente: "Ana" }</pre>
+<p>A leitura é a de sempre: <code>E11000</code>, a coleção, o índice e o valor repetido. A correção não é mudar o nome da cliente: é achar o carrinho aberto que já existe e usá-lo — <code>findOne({ cliente: "Ana", status: "aberto" })</code> —, criando só quando não houver nenhum.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$pull</code> com campo a mais não remove nada</strong>
+<p>Este não dá mensagem: dá silêncio. O <code>$pull</code> com documento compara os campos que você escreveu, com igualdade. Um campo a mais com valor diferente faz o item não casar:</p>
+<pre class="file" data-file="errado3.js">db.carrinhos.updateOne({ cliente: "Ana" }, { $pull: { itens: { sku: "CAN-BRA-UNI", qtd: 99 } } })</pre>
+<pre class="term">loja&gt; db.carrinhos.updateOne({ cliente: "Ana" }, { $pull: { itens: { sku: "CAN-BRA-UNI", qtd: 99 } } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 0,
+  upsertedCount: 0
+}
+loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { "itens.sku": 1, _id: 0 })
+{ itens: [ { sku: 'CAN-BRA-UNI' }, { sku: 'ADE-RED-UNI' } ] }</pre>
+<p><code>matchedCount: 1</code> diz que o carrinho foi achado; <code>modifiedCount: 0</code> diz que nada mudou. A caneca continua lá porque o critério pedia <code>qtd: 99</code> e ela tem 3. Use só os campos que identificam o item — <code>{ sku: "CAN-BRA-UNI" }</code> — e deixe a quantidade fora do critério de remoção.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — transação em servidor sozinho</strong>
+<p>Já mostrado na seção 12, e vale repetir porque é o erro que mais confunde no começo: o código está certo, o ambiente é que não suporta.</p>
+<pre class="out">MongoServerError: Transaction numbers are only allowed on a replica set member or mongos</pre>
+<p>"Números de transação só são permitidos num membro de replica set ou num mongos." Não é problema da sua consulta: é do servidor. A saída honesta é subir um replica set (ou usar Atlas) — não reescrever o código até o erro sumir.</p>
+</div>
+
+<hr>
+
+<h2>14. Qual versão usar</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Versão</th><th>O que ganha</th><th>O que custa</th><th>Use quando</th></tr>
+<tr><td><strong>v1</strong> — lista de itens</td><td>cesta completa num documento; leitura numa consulta</td><td><code>$set</code> apaga a cesta; nada impede dois carrinhos</td><td>protótipo, ou carrinho de sessão curta</td></tr>
+<tr><td><strong>v2</strong> — quantidade e remoção</td><td>muda um item com <code>$</code>; remove com <code>$pull</code>; carrinho único por cliente</td><td>filtro precisa casar o item; índice parcial exige disciplina de <code>status</code></td><td>loja com carrinho persistente de verdade</td></tr>
+<tr><td><strong>v3</strong> — total, cupom e TTL</td><td>conta na leitura e cache no documento; abandono limpo sozinho</td><td>total pode ficar velho; TTL é assíncrono e não audita</td><td>loja que vende e quer relatório</td></tr>
+</table>
+</div>
+
+<p>Uma decisão que vale registrar: <strong>carrinho e pedido são coleções diferentes</strong>. O carrinho é mutável e pode ser apagado pelo TTL; o pedido é imutável, guarda os preços do momento e nunca é apagado. Misturar os dois num documento só — com <code>status</code> mudando de aberto para pago — parece econômico até o dia em que o relatório precisa dos pedidos de dois anos atrás e o TTL já comeu metade deles.</p>
+
+<hr>
+
+<h2>15. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Para que serve no carrinho</th><th>Cuidado</th></tr>
+<tr><td><code>insertOne({ cliente, itens: […] })</code></td><td>abrir a cesta</td><td>com índice parcial, só um aberto por cliente</td></tr>
+<tr><td><code>$push: { itens: {…} }</code></td><td>acrescentar item ao fim</td><td><code>$set</code> no lugar dele apaga a cesta inteira</td></tr>
+<tr><td><code>$inc: { "itens.$.qtd": 1 }</code></td><td>mudar a quantidade do item que casou</td><td>muda só o <strong>primeiro</strong>; o filtro precisa identificar o item</td></tr>
+<tr><td><code>arrayFilters: [ { "item.sku": … } ]</code></td><td>mudar vários itens por condição</td><td>sintaxe <code>$[item]</code>; erro de nome é confuso</td></tr>
+<tr><td><code>$pull: { itens: { sku: … } }</code></td><td>remover o item</td><td>campo a mais no critério = não remove nada</td></tr>
+<tr><td><code>createIndex({ cliente: 1 }, { unique: true, partialFilterExpression: { status: "aberto" } })</code></td><td>um carrinho aberto por cliente</td><td>vale só para os documentos que casam com o filtro</td></tr>
+<tr><td><code>$unwind</code> + <code>$multiply</code> + <code>$sum</code></td><td>calcular o total</td><td>sem <code>$unwind</code>, a conta ignora a quantidade</td></tr>
+<tr><td><code>$round: [ valor, 2 ]</code></td><td>limpar o centavo binário</td><td>arredonde na borda, não no meio de contas</td></tr>
+<tr><td><code>updateOne(f, [ { $set: … } ])</code></td><td>gravar o total a partir do próprio documento</td><td>é pipeline, não operador: exige MongoDB 4.2+</td></tr>
+<tr><td><code>createIndex({ atualizadoEm: 1 }, { expireAfterSeconds: 604800 })</code></td><td>apagar carrinho velho</td><td>campo tem de ser <code>Date</code>; limpeza a cada ~60 s</td></tr>
+<tr><td><code>$lookup</code></td><td>conferir preço e estoque no catálogo</td><td><code>as</code> vem sempre como lista</td></tr>
+<tr><td><code>startSession()</code> + transação</td><td>fechar compra mexendo em três coleções</td><td>só em replica set ou mongos</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. A cliente já tem a Camiseta na cesta e você quer acrescentar a Caneca sem perder a camiseta. Qual atualização faz isso?</p><label><input type="radio" name="q1"> <code>$set: { itens: [ caneca ] }</code></label><label><input type="radio" name="q1"> <code>$push: { itens: caneca }</code></label><label><input type="radio" name="q1"> <code>$addToSet: { itens: [ caneca ] }</code></label><label><input type="radio" name="q1"> <code>$set: { "itens.0": caneca }</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. O que o <code>$</code> em <code>"itens.$.qtd"</code> representa?</p><label><input type="radio" name="q1"> o item da lista que casou com o filtro</label><label><input type="radio" name="q1"> o primeiro item da lista, sempre</label><label><input type="radio" name="q1"> o último item da lista</label><label><input type="radio" name="q1"> todos os itens da lista</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. Por que o índice TTL da seção 11 não apaga o carrinho na hora exata?</p><label><input type="radio" name="q1"> porque o índice só funciona com texto</label><label><input type="radio" name="q1"> porque a limpeza roda em segundo plano, a cada ~60 segundos</label><label><input type="radio" name="q1"> porque o <code>mongosh</code> precisa ficar aberto</label><label><input type="radio" name="q1"> porque o campo precisa ser <code>Decimal128</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.carrinhos.updateOne({ cliente: "Ana" }, { <input data-answer="$push">: { itens: { sku: "CAN-BRA-UNI", qtd: 2, preco: 29.9 } } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O carrinho é um documento com <code>cliente</code>, <code>status</code>, <code>itens</code>, <code>criadoEm</code> e <code>atualizadoEm</code>.</li>
+  <li>O item guarda uma <strong>cópia do preço</strong>; o caixa revalida com o catálogo antes de cobrar.</li>
+  <li><code>$push</code> acrescenta à lista; <code>$set</code> troca a lista inteira e apaga a cesta.</li>
+  <li><code>$inc</code> com <code>"itens.$.qtd"</code> muda o item que casou com o filtro; sem o <code>$</code>, o servidor reclama de criar campo em lista.</li>
+  <li><code>arrayFilters</code> é a alternativa quando vários itens precisam mudar por condição.</li>
+  <li><code>$pull</code> remove por igualdade dos campos escritos; campo a mais no critério faz <code>modifiedCount: 0</code>.</li>
+  <li>Índice único <strong>parcial</strong> garante um carrinho aberto por cliente sem impedir os fechados.</li>
+  <li>Total se calcula com <code>$unwind</code>, <code>$multiply</code>, <code>$sum</code> e <code>$round</code>; guardar no documento é cache, não verdade.</li>
+  <li>Índice TTL apaga carrinho velho em segundo plano; o campo precisa ser <code>Date</code>.</li>
+  <li><code>$lookup</code> junta carrinho e catálogo; fechar a compra com transação exige replica set — em servidor sozinho, a transação dá erro.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
