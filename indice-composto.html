@@ -253,7 +253,15 @@ loja> db.eventos.getIndexes()
   { v: 2, key: { codigo: 1, tipo: 1 }, name: 'codigo_1_tipo_1' }
 ]</pre>
 
-<p>Agora existem os dois. São parecidos, mas respondem a perguntas diferentes: o primeiro começa por tipo, o segundo começa por código. Manter os dois é caro (duas listas, duas atualizações por gravação) e normalmente é sinal de que faltou decidir qual consulta é a mais frequente.</p>
+<p>Agora existem os dois. São parecidos, mas respondem a perguntas diferentes: o primeiro começa por tipo, o segundo começa por código. Mantê-los é caro (duas listas, duas atualizações por gravação), então a Ana apaga o que não vai usar e volta ao estado anterior:</p>
+
+<pre class="term">loja> db.eventos.dropIndex("codigo_1_tipo_1")
+{ nIndexesWas: 3, ok: 1 }
+loja> db.eventos.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { tipo: 1, codigo: 1 }, name: 'tipo_1_codigo_1' }
+]</pre>
 
 <p>Como decidir? Olhe as consultas reais da aplicação e conte. Se 90% das buscas filtram por <code>tipo</code> e ordenam por <code>codigo</code>, o índice <code>tipo_1_codigo_1</code> é o certo. Se a maioria busca por <code>codigo</code> e só mostra o tipo, é o outro. Não existe "ordem certa" no vácuo — existe a ordem que atende as suas consultas.</p>
 
@@ -387,6 +395,17 @@ db.produtos.find({ categoria: "casa" }, { _id: 0, nome: 1, preco: 1 }).sort({ pr
   <li><strong>limite</strong>: o MongoDB tem limite de campos por índice composto (32) e de índices por coleção — mas na prática o limite é o bom senso: cada índice tem de se pagar.</li>
 </ul>
 
+<div class="trymongosh" data-goal="cmd:dropIndex\('cidade_1'\) semerro out:nIndexesWas: 3">
+<p class="try-task"><strong>Missão:</strong> o índice <code>cidade_1</code> ficou redundante, porque o composto <code>cidade_1_idade_1</code> já começa por cidade. <strong>Apague o simples</strong> e confira que sobraram dois índices.</p>
+<pre class="script" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })
+db.usuarios.createIndex({ cidade: 1, idade: 1 })
+db.usuarios.getIndexes()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })
+db.usuarios.createIndex({ cidade: 1, idade: 1 })
+db.usuarios.dropIndex('cidade_1')
+db.usuarios.getIndexes()</pre>
+</div>
+
 <div class="table-wrap">
 <table class="ref">
 <tr><th>Situação</th><th>Um composto</th><th>Dois simples</th></tr>
@@ -418,7 +437,16 @@ db.produtos.find({ categoria: "casa" }, { _id: 0, nome: 1, preco: 1 }).sort({ pr
     isCached: false,
     stage: 'COLLSCAN',
     filter: { codigo: { '$eq': 1500 } },
-    ...
+    nReturned: 1,
+    executionTimeMillisEstimate: 0,
+    works: 2001,
+    advanced: 1,
+    needTime: 1999,
+    needYield: 0,
+    saveState: 0,
+    restoreState: 0,
+    isEOF: 1,
+    direction: 'forward',
     docsExamined: 2000
   }
 }</pre>
@@ -427,7 +455,7 @@ db.produtos.find({ categoria: "casa" }, { _id: 0, nome: 1, preco: 1 }).sort({ pr
 
 <div class="cenario">
 <strong>Cenário 2 — ordenar por um campo que não está na posição certa</strong>
-<p>A coleção <code>produtos</code> tem um índice por categoria e preço. A consulta pede todos os produtos (sem filtrar categoria) em ordem de preço:</p>
+<p>Com o índice <code>categoria_1_preco_1</code> criado (o do Experimente da seção 6), a Ana pede todos os produtos — <strong>sem</strong> filtrar categoria — em ordem de preço:</p>
 <pre class="file" data-file="sort-errado.js">db.produtos.find({}).sort({ preco: 1 }).explain("executionStats").executionStats.executionStages.stage</pre>
 <pre class="out">SORT</pre>
 <p>A etapa é <code>SORT</code>, e não <code>FETCH</code> com <code>IXSCAN</code>: o banco vai ler tudo e ordenar na memória, porque o índice <code>categoria_1_preco_1</code> só serve de atalho para preço <em>depois</em> de uma categoria definida. Com 3 produtos ninguém sente; com 300 mil, a ordenação consome memória e pode ir para o disco. A correção é criar <code>{ preco: 1 }</code> (ou filtrar por categoria, que aí o composto resolve).</p>
