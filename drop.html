@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB drop() e dropDatabase() — apagar coleções | Guia MongoDB</title>
+<meta name="description" content="drop() e dropDatabase() no MongoDB do zero: apagar a coleção inteira, o retorno true que engana, o banco errado e a diferença para o deleteMany, com saídas reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">drop()</span> e <span class="hl">dropDatabase()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> criou uma coleção de testes chamada <code>rascunho</code> para experimentar um formato novo de ficha. Terminou o experimento e quer que ela desapareça — não "fique vazia", desapareça: sem coleção, sem índice, sem nada com aquele nome no <code>show collections</code>. Quem faz isso é o <code>drop()</code> (<em>drop</em> = derrubar, descartar). E quando o que precisa sumir é o <strong>banco inteiro</strong>, com todas as coleções dentro, o comando é o <code>dropDatabase()</code>. Os dois estão entre os poucos comandos deste guia que agem na <strong>estrutura</strong>, não nos documentos — e é por isso que eles pedem um cuidado diferente.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A diferença entre <strong>esvaziar</strong> uma coleção e <strong>derrubar</strong> a coleção.</li>
+  <li>A anatomia do <code>drop()</code> — inclusive por que ele não tem filtro nem argumento.</li>
+  <li>O que vai embora junto: documentos, índices e o próprio nome no <code>show collections</code>.</li>
+  <li>O retorno <code>true</code> que engana: derrubar uma coleção que não existe também "dá certo".</li>
+  <li>O <code>dropDatabase()</code> e o que ele leva: todas as coleções do banco atual.</li>
+  <li>O erro mais caro: rodar <code>dropDatabase()</code> no banco errado.</li>
+  <li>Como recriar a coleção depois (e o que não volta sozinho).</li>
+  <li>Como comparar <code>drop()</code>, <code>deleteMany({})</code> e <code>dropDatabase()</code>.</li>
+  <li>Os três tropeços reais: esquecer os parênteses, nome com tipo errado e argumento que ninguém lê.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>), pelo <code>mongosh</code>. Cada exemplo parte do banco padrão do guia. As caixas "Experimente" rodam o mesmo banco num simulador do navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: jogar a gaveta fora, não só esvaziá-la</h2>
+
+<p>Esvaziar a gaveta é tirar todas as fichas e deixar a gaveta no lugar, com a etiqueta "usuarios" colada na frente. Derrubar a gaveta é outra coisa: some a gaveta, somem as fichas, some a etiqueta e somem as divisórias internas (os índices). Quem abrir o armário depois não encontra nem o espaço reservado.</p>
+
+<p>O <code>deleteMany({})</code> esvazia; o <code>drop()</code> derruba. A diferença parece filosófica até o dia em que você percebe que os <strong>índices</strong> também foram embora. Um índice é uma estrutura auxiliar que deixa as buscas rápidas (aula <a href="indices.html">O que é um Índice</a>). Recriar um índice numa coleção grande custa tempo e memória; recriar os documentos custa backup.</p>
+
+<p>O <code>dropDatabase()</code> é o armário inteiro: todas as gavetas do banco atual desaparecem de uma vez. E aqui está o detalhe que causa acidentes: ele age no <strong>banco atual da sessão</strong> — aquele cujo nome aparece no prompt. Se você está em <code>test</code> e acha que está em <code>loja</code>, o comando derruba o banco errado e não reclama.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No armário</th><th>No MongoDB</th></tr>
+<tr><td>Tirar todas as fichas, deixando a gaveta</td><td><code>deleteMany({})</code></td></tr>
+<tr><td>Jogar a gaveta fora, com etiqueta e divisórias</td><td><code>drop()</code></td></tr>
+<tr><td>Jogar o armário inteiro fora</td><td><code>dropDatabase()</code></td></tr>
+<tr><td>Conferir o nome da gaveta antes</td><td><code>show collections</code> e o prompt</td></tr>
+<tr><td>"a gaveta não está mais lá"</td><td><code>show collections</code> sem aquele nome</td></tr>
+</table>
+</div>
+
+<div class="warning">
+<strong>Comandos sem "tem certeza?"</strong>
+<p>Nem <code>drop()</code> nem <code>dropDatabase()</code> pedem confirmação. Os dois são rápidos porque não percorrem documento por documento: eles descartam a estrutura. É essa velocidade que os torna perigosos — não há tempo nem para você perceber o erro.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do <code>drop()</code></h2>
+
+<pre class="file" data-file="derrubar.js">db.produtos.drop()</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual da sessão. O <code>drop()</code> derruba uma coleção <em>deste</em> banco; para outra, troque antes com <code>use</code>.</dd>
+  <dt>.produtos</dt><dd>o <strong>nome da coleção</strong> que será derrubada. É a única informação que o comando precisa — e a única chance de errar.</dd>
+  <dt>.drop</dt><dd>o método. Ele não recebe filtro, não recebe lista de campos, não recebe condição: derruba tudo o que estiver naquela coleção.</dd>
+  <dt>( )</dt><dd>os parênteses <strong>vazios</strong> chamam o método. Esquecê-los é o tropeço da seção 9: sem eles, você pede ao shell para <em>mostrar</em> a função, não para executá-la.</dd>
+  <dt>true</dt><dd>o valor devolvido. Parece uma confirmação — e é meia verdade: veja a seção 4 antes de confiar nele.</dd>
+</dl>
+
+<pre class="term">loja> show collections
+pedidos
+produtos
+usuarios
+loja> db.produtos.drop()
+true
+loja> show collections
+pedidos
+usuarios</pre>
+
+<p>Três coleções antes, duas depois. A coleção <code>produtos</code> não está vazia: ela <strong>não existe mais</strong>. Se você tentar consultá-la agora, o <code>find()</code> devolve um cursor vazio, e o <code>countDocuments()</code> devolve zero — como se fosse uma coleção vazia. A diferença só aparece no <code>show collections</code> e no fato de os índices terem ido junto.</p>
+
+<p>Para derrubar uma coleção que não segue as regras de nome (com espaço, hífen ou ponto), o caminho é <code>db.getCollection("nome-estranho").drop()</code>. Para nomes simples, o ponto funciona direto.</p>
+
+<div class="trymongosh" data-goal="out:pedidos usuarios cmd:produtos\.drop\(\) semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana descontinuou o catálogo de produtos e vai recomeçar do zero. Derrube a coleção <code>produtos</code> e clique em Rodar — o <code>show collections</code> deve listar só <code>pedidos</code> e <code>usuarios</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.deleteMany({})
+show collections</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.drop()
+show collections</pre>
+</div>
+
+<hr>
+
+<h2>3. O que vai junto com a coleção</h2>
+
+<p>Quando a coleção cai, três coisas somem de uma vez: os documentos, os índices e o próprio nome na listagem. É por isso que o <code>drop()</code> é mais rápido que o <code>deleteMany({})</code> numa coleção grande — ele não percorre documento por documento; ele descarta a estrutura que os guardava.</p>
+
+<p>Vale pensar no que o <code>drop()</code> economiza. Numa coleção com cem mil documentos, o <code>deleteMany({})</code> precisa localizar cada documento, removê-lo e atualizar cada índice — trabalho proporcional ao tamanho. O <code>drop()</code> apenas descarta a estrutura: o custo é praticamente o mesmo para cem ou para cem milhões de documentos. É por isso que as ferramentas de teste preferem <code>drop()</code> para limpar entre execuções.</p>
+
+<p>O que <strong>não</strong> vai junto: as outras coleções do banco, o banco em si e as permissões de acesso. Se a coleção tinha um índice único que impedia dois clientes com o mesmo e-mail, esse índice deixa de existir junto com ela. Ao recriar a coleção, você precisa recriar o índice também — e até lá nada impede duplicatas.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Item</th><th><code>deleteMany({})</code></th><th><code>drop()</code></th></tr>
+<tr><td>Documentos</td><td>somem</td><td>somem</td></tr>
+<tr><td>Índices</td><td>continuam</td><td>somem</td></tr>
+<tr><td>A coleção</td><td>continua (vazia)</td><td>some</td></tr>
+<tr><td>Velocidade em coleção grande</td><td>percorre tudo</td><td>quase instantâneo</td></tr>
+<tr><td>Dá para desfazer?</td><td>não</td><td>não</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. O retorno <code>true</code> que engana</h2>
+
+<p>O <code>drop()</code> devolve <code>true</code>. A tentação é ler isso como "a coleção existia e foi derrubada". Não é bem assim: no MongoDB 8, derrubar uma coleção que <strong>não existe</strong> também devolve <code>true</code>, porque o resultado final é o desejado — a coleção não está lá.</p>
+
+<pre class="file" data-file="rascunho.js">db.rascunho.insertOne({ nota: "teste" })
+db.rascunho.drop()
+db.rascunho.drop()</pre>
+
+<pre class="term">loja> db.rascunho.insertOne({ nota: "teste" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b0768a3da6fe9ae2789b03d')
+}
+loja> db.rascunho.drop()
+true
+loja> db.rascunho.drop()
+true</pre>
+
+<p>O primeiro <code>drop()</code> derrubou a coleção que existia. O segundo não tinha o que derrubar — e ainda assim respondeu <code>true</code>. Para quem vem de linguagens em que "apagar o que não existe" é erro, isso surpreende; para o MongoDB, é uma operação <strong>idempotente</strong>: rodar duas vezes deixa o mesmo estado final, e o retorno confirma o estado, não o trabalho.</p>
+
+<p>A consequência prática é clara: <strong><code>true</code> não prova que havia dados</strong>. Se você precisa saber se a coleção existia, pergunte antes com <code>show collections</code> ou <code>db.getCollectionNames()</code>. Se precisa saber quantos documentos foram perdidos, conte antes — depois não há como.</p>
+
+<div class="trymongosh" data-goal="out:3 cmd:produtos\.drop\(\) semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo derruba o <strong>banco inteiro</strong>. Derrube só a coleção <code>produtos</code>, de modo que a contagem de usuários no fim seja <strong>3</strong>, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.dropDatabase()
+db.usuarios.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.drop()
+db.usuarios.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>5. <code>dropDatabase()</code>: o armário inteiro</h2>
+
+<p>O <code>dropDatabase()</code> é chamado no <code>db</code>, sem nome de coleção, e derruba todas as coleções do banco atual. A resposta é um objeto com dois campos: <code>ok: 1</code> (deu certo) e <code>dropped</code>, o nome do banco que foi embora.</p>
+
+<pre class="file" data-file="derrubar-banco.js">db.dropDatabase()</pre>
+
+<pre class="term">loja> db.dropDatabase()
+{ ok: 1, dropped: 'loja' }
+loja> show collections
+loja> db.usuarios.countDocuments()
+0</pre>
+
+<p>Depois do comando, <code>show collections</code> não imprime nada — não há coleção nenhuma. O <code>countDocuments()</code> devolve zero, porque a coleção não existe (e consultar uma coleção inexistente não é erro; veja a seção 7). Repare que o prompt continua <code>loja&gt;</code>: o shell não muda de banco sozinho. O banco <code>loja</code> ainda é o "atual"; ele apenas está vazio, e volta a existir de verdade no primeiro documento inserido.</p>
+
+<p>Se você rodar <code>db.dropDatabase()</code> num banco que não tem coleção nenhuma, a resposta é igualmente <code>{ ok: 1, dropped: 'loja' }</code>. O MongoDB não distingue "havia dados e eles saíram" de "não havia nada" — a resposta descreve o estado final, não o trabalho realizado. Quem precisa dessa informação é você, com uma contagem feita antes.</p>
+
+<p>Uma sutileza: o <code>dropped</code> na resposta é o nome do banco, não uma confirmação de que havia dados. Assim como o <code>drop()</code>, o <code>dropDatabase()</code> numa base vazia responde <code>ok: 1</code>.</p>
+
+<hr>
+
+<h2>6. O erro mais caro: o banco errado</h2>
+
+<p>O <code>dropDatabase()</code> age no banco <strong>atual da sessão</strong>. Se você entrou no <code>mongosh</code> sem indicar banco, o atual é <code>test</code>; se rodou <code>use</code> para experimentar outra base, o atual mudou. E o comando não pergunta nada.</p>
+
+<pre class="term">loja> use test
+switched to db test
+test> db.dropDatabase()
+{ ok: 1, dropped: 'test' }
+test> use loja
+switched to db loja
+loja> db.usuarios.countDocuments()
+3</pre>
+
+<p>Aqui o estrago foi nenhum: o banco <code>test</code> era descartável e o <code>loja</code> continuou com os três usuários. Mas o mesmo comando, rodado um segundo antes com o banco errado na sessão, teria derrubado a loja inteira. O hábito que evita isso é olhar o <strong>prompt</strong> antes de qualquer comando destrutivo: ele mostra o banco atual em todas as linhas.</p>
+
+<p>Se você trabalha com mais de um banco, uma proteção simples é nunca rodar <code>dropDatabase()</code> sem antes executar <code>db.getName()</code> e ler a resposta. Custa um segundo; devolve a certeza de que você está onde pensa que está.</p>
+
+<hr>
+
+<h2>7. Recriar depois do <code>drop()</code></h2>
+
+<p>Uma coleção derrubada volta a existir no primeiro <code>insertOne()</code>. Não é preciso "criar coleção" antes: o MongoDB cria na hora em que recebe o primeiro documento. Até lá, ela simplesmente não existe — e as consultas devolvem lista vazia ou zero, sem erro.</p>
+
+<pre class="file" data-file="voltar.js">db.usuarios.drop()
+db.usuarios.countDocuments()
+db.usuarios.insertOne({ nome: "Ana" })</pre>
+
+<pre class="term">loja> db.usuarios.drop()
+true
+loja> db.usuarios.countDocuments()
+0
+loja> db.usuarios.insertOne({ nome: "Ana" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b0768817cfbe6b7fa89b03d')
+}
+loja> show collections
+pedidos
+produtos
+usuarios</pre>
+
+<p>A coleção voltou, com um documento novo e um <code>_id</code> novo. O que <strong>não</strong> voltou: os documentos antigos e os índices. Se a coleção tinha um índice único por e-mail, ele não está mais lá — e o banco aceitará dois documentos com o mesmo e-mail até você recriar o índice (aula <a href="indice-unico.html">Índice Único</a>, no nível 2).</p>
+
+<p>Há um jeito de criar a coleção <strong>sem</strong> inserir documento: <code>db.createCollection("nome")</code>. Ele é útil quando você precisa definir opções (como validação de esquema) antes do primeiro documento. Para o uso comum, porém, não é necessário: a criação implícita no primeiro <code>insertOne()</code> já resolve, e muitas equipes nunca chamam <code>createCollection</code> no dia a dia.</p>
+
+<p>Esse é o roteiro típico de um ambiente de teste: derrubar a coleção, inserir os dados de exemplo, rodar o teste. O perigo é rodar esse roteiro no banco de produção por causa de uma variável de ambiente mal configurada — e aí não existe teste que salve.</p>
+
+<hr>
+
+<h2>8. drop() × deleteMany({}) × dropDatabase()</h2>
+
+<p>Os três apagam coisas, em três escalas diferentes. Confundir a escala é o que transforma uma limpeza em desastre.</p>
+
+<pre class="file" data-file="tres-escalas.js">// 1) esvaziar a coleção, mantendo-a (e os índices)
+db.produtos.deleteMany({})
+
+// 2) derrubar a coleção (documentos e índices)
+db.produtos.drop()
+
+// 3) derrubar o banco inteiro (todas as coleções)
+db.dropDatabase()</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Alcance</th><th>Índices</th><th>Use quando</th></tr>
+<tr><td><code>deleteMany({})</code></td><td>os documentos de uma coleção</td><td>ficam</td><td>quer a coleção vazia, pronta para uso</td></tr>
+<tr><td><code>drop()</code></td><td>uma coleção inteira</td><td>somem</td><td>a coleção não serve mais</td></tr>
+<tr><td><code>dropDatabase()</code></td><td>todas as coleções do banco</td><td>somem</td><td>ambiente descartável, fim de teste</td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>"Resetar o banco" não existe</strong>
+<p>Uma confusão comum: achar que <code>drop()</code> devolve a coleção ao estado "de fábrica". Ele não devolve nada — a coleção simplesmente deixa de existir, e o que voltar a existir será criado do zero, por você. Se o seu teste depende dos dados de exemplo, eles precisam ser inseridos de novo depois de cada <code>drop()</code>.</p>
+</div>
+
+<p>Repare que os três não têm filtro: não existe "drop dos documentos que casam". Quem faz seleção é o <code>deleteMany(filtro)</code> (aula <a href="deleteMany.html">deleteMany()</a>). Quando você se pega querendo um filtro no <code>drop()</code>, o comando que você quer é outro.</p>
+
+<div class="trymongosh" data-goal="outre:\}\s*\[\]\s*$ cmd:dropDatabase semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana vai devolver a máquina de testes. O código abaixo derruba só a coleção <code>usuarios</code>. Faça o <code>getCollectionNames()</code> terminar como uma lista <strong>vazia</strong> (<code>[]</code>) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.drop()
+db.getCollectionNames()</pre>
+<pre class="solucao" data-file="mongosh">db.dropDatabase()
+db.getCollectionNames()</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três tropeços reais, colhidos no <code>mongosh</code> 2.5.6 contra o MongoDB 8.0. O primeiro não dá erro — e é o mais comum. Repare que dois dos três terminam <em>sem</em> mensagem vermelha: comandos que agem na estrutura costumam ser tolerantes com o que você escreve, porque não há dado para validar. A tolerância é o perigo.</p>
+
+<div class="cenario">
+<strong>Tropeço 1 — esquecer os parênteses</strong>
+<p>Sem os parênteses, você não executa o método: pede ao shell para mostrar o que ele é.</p>
+<pre class="file" data-file="errado.js">db.produtos.drop</pre>
+<pre class="out">loja&gt; db.produtos.drop
+[Function: drop] AsyncFunction {
+  apiVersions: [ 1, Infinity ],
+  returnsPromise: true,
+  serverVersions: [ '0.0.0', '999.999.999' ],
+  topologies: [ 'ReplSet', 'Sharded', 'LoadBalanced', 'Standalone' ],
+  returnType: { type: 'unknown', attributes: {} },
+  deprecated: false,
+  platforms: [ 'Compass', 'Browser', 'CLI' ],
+  isDirectShellCommand: false,
+  acceptsRawInput: false,
+  shellCommandCompleter: undefined,
+  newShellCommandCompleter: undefined,
+  help: [Function (anonymous)] Help
+}</pre>
+<p>A saída é a descrição interna da função — e <strong>nada foi apagado</strong>. Nesse caso, o esquecimento salvou você. A lição: se a resposta é um bloco enorme falando de <code>AsyncFunction</code>, você esqueceu de chamar. O certo é <code>db.produtos.drop()</code>, com os parênteses vazios no fim.</p>
+</div>
+
+<div class="cenario">
+<strong>Tropeço 2 — nome da coleção com o tipo errado</strong>
+<p>Ao usar o comando cru (<code>runCommand</code>), o nome da coleção precisa ser texto. Um número gera erro do servidor:</p>
+<pre class="file" data-file="errado2.js">db.runCommand({ drop: 123 })</pre>
+<pre class="out">loja&gt; db.runCommand({ drop: 123 })
+Uncaught MongoServerError[TypeMismatch]: collection name has invalid type int</pre>
+<p>"collection name has invalid type int": o nome da coleção tem tipo inválido (inteiro). O servidor não converte número para texto sozinho. A correção é <code>db.runCommand({ drop: "produtos" })</code> — e, no dia a dia, nem isso: use <code>db.produtos.drop()</code>, que monta o comando para você.</p>
+</div>
+
+<div class="cenario">
+<strong>Tropeço 3 — argumento que o comando ignora</strong>
+<p>O <code>dropDatabase()</code> não recebe argumentos. Se você passar algum, ele é simplesmente ignorado — e o banco cai do mesmo jeito:</p>
+<pre class="file" data-file="errado3.js">db.dropDatabase(1, 2)</pre>
+<pre class="out">loja&gt; db.dropDatabase(1, 2)
+{ ok: 1, dropped: 'loja' }</pre>
+<p>A resposta é idêntica à da chamada correta. Isso engana quem espera uma validação: não há erro, não há aviso. O mesmo vale para <code>db.produtos.drop("forcar")</code>, que devolve <code>true</code> e derruba a coleção. A regra é não inventar argumento em comando destrutivo: se a documentação não lista parâmetro, o que você escreveu não será lido.</p>
+</div>
+
+<hr>
+
+<h2>10. Antes e depois: o checklist do comando destrutivo</h2>
+
+<p>Estes dois comandos são os únicos do CRUD que agem na estrutura. Por isso merecem um ritual próprio — curto, mas sempre igual.</p>
+
+<p><strong>Antes:</strong> olhe o prompt e confirme o banco (<code>db.getName()</code>); liste o que existe (<code>show collections</code>); conte o que vai embora (<code>countDocuments()</code>); e, se houver dado que não volta, faça uma cópia com <code>mongodump</code>. <strong>Depois:</strong> liste de novo (<code>show collections</code>) e confirme que só o que você queria sumiu.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Passo</th><th>Comando</th><th>Por quê</th></tr>
+<tr><td>1. confirmar o banco</td><td><code>db.getName()</code></td><td><code>dropDatabase()</code> age no banco atual</td></tr>
+<tr><td>2. listar</td><td><code>show collections</code></td><td>saber o que existe antes</td></tr>
+<tr><td>3. contar</td><td><code>db.col.countDocuments()</code></td><td>saber quanto vai embora</td></tr>
+<tr><td>4. copiar</td><td><code>mongodump</code> (nível 2)</td><td>única forma de voltar atrás</td></tr>
+<tr><td>5. derrubar</td><td><code>db.col.drop()</code> ou <code>db.dropDatabase()</code></td><td>o comando em si</td></tr>
+<tr><td>6. conferir</td><td><code>show collections</code></td><td>ver o resultado</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Em produção, quase nunca</strong>
+<p>Derrubar coleção em produção é operação de janela marcada, com backup verificado e alguém de plantão. No dia a dia, o que se faz é arquivar: copiar os documentos antigos para uma coleção <code>*_historico</code> e depois limpar. O comando é o mesmo; a diferença é que existe para onde voltar.</p>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que acontece</th></tr>
+<tr><td><code>db.col.drop()</code></td><td>derruba a coleção (documentos e índices)</td></tr>
+<tr><td><code>db.col.drop()</code> em coleção inexistente</td><td>devolve <code>true</code> do mesmo jeito</td></tr>
+<tr><td><code>db.dropDatabase()</code></td><td>derruba todas as coleções do banco atual</td></tr>
+<tr><td><code>{ ok: 1, dropped: 'loja' }</code></td><td>a resposta do <code>dropDatabase()</code></td></tr>
+<tr><td><code>show collections</code></td><td>a lista de coleções que sobraram</td></tr>
+<tr><td><code>db.getCollectionNames()</code></td><td>a mesma lista, em formato de array</td></tr>
+<tr><td><code>db.col.deleteMany({})</code></td><td>esvazia a coleção, mantendo índices</td></tr>
+<tr><td><code>db.getName()</code></td><td>o nome do banco atual (confira antes!)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual é a diferença entre <code>deleteMany({})</code> e <code>drop()</code>?</p><label><input type="radio" name="q1"> nenhuma, os dois deixam a coleção vazia</label><label><input type="radio" name="q1"> o <code>drop()</code> apaga só o primeiro documento</label><label><input type="radio" name="q1"> o <code>deleteMany({})</code> apaga a coleção e o <code>drop()</code> apaga o banco</label><label><input type="radio" name="q1"> o <code>deleteMany({})</code> esvazia e mantém a coleção e os índices; o <code>drop()</code> derruba a coleção e os índices</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. O <code>db.rascunho.drop()</code> devolveu <code>true</code> numa coleção que não existia. O que isso significa?</p><label><input type="radio" name="q2"> que a operação é idempotente: o estado final desejado foi atingido, mesmo sem nada para apagar</label><label><input type="radio" name="q2"> que a coleção existia e foi apagada</label><label><input type="radio" name="q2"> que houve um erro silencioso</label><label><input type="radio" name="q2"> que o banco inteiro foi apagado</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. Em qual banco o <code>db.dropDatabase()</code> age?</p><label><input type="radio" name="q3"> no banco <code>admin</code>, sempre</label><label><input type="radio" name="q3"> em todos os bancos do servidor</label><label><input type="radio" name="q3"> no banco atual da sessão, aquele que aparece no prompt</label><label><input type="radio" name="q3"> no último banco que você criou</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.<input data-answer="drop">()</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>db.colecao.drop()</code> derruba a coleção: documentos, índices e o nome saem juntos.</li>
+  <li>Ele não recebe filtro nem argumento — a única escolha é <em>qual</em> coleção.</li>
+  <li><code>drop()</code> devolve <code>true</code> mesmo quando a coleção não existia; o retorno confirma o estado, não o trabalho.</li>
+  <li><code>db.dropDatabase()</code> derruba todas as coleções do banco atual e responde <code>{ ok: 1, dropped: 'nome' }</code>.</li>
+  <li>O banco atual é o do prompt: confirme com <code>db.getName()</code> antes de qualquer comando destrutivo.</li>
+  <li>Depois do <code>drop()</code>, a coleção volta a existir no primeiro <code>insertOne()</code> — sem os índices antigos.</li>
+  <li><code>deleteMany({})</code> esvazia e mantém a estrutura; <code>drop()</code> remove a estrutura; <code>dropDatabase()</code> remove o banco.</li>
+  <li>Nenhum dos dois tem desfazer: só backup (ou uma cópia de histórico) traz os dados de volta.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

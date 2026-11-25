@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB deleteMany() — apagar vários documentos | Guia MongoDB</title>
+<meta name="description" content="O deleteMany() do MongoDB do zero: apagar todos os documentos que casam com o filtro, esvaziar a coleção com {}, conferir antes com countDocuments e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">deleteMany()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> descontinuou a linha "casa" da lojinha: caneca e adesivo saem do catálogo. São dois documentos hoje e poderiam ser duzentos amanhã. Apagar um por um com <code>deleteOne()</code> funcionaria, mas exigiria saber quantos são e repetir o comando até o recibo vir zerado — e, no meio do caminho, alguém insere um produto novo e o laço nunca termina. Para "apague todos os que casarem com este filtro" existe o <code>deleteMany()</code> (<em>many</em> = muitos). É o comando mais poderoso do CRUD e o único desta lista que consegue esvaziar uma coleção inteira em uma linha.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>deleteMany()</code> faz e por que ele não tem "confirmação".</li>
+  <li>A anatomia do comando, com o filtro como único argumento.</li>
+  <li>Como apagar um grupo de documentos que compartilham uma característica.</li>
+  <li>O filtro vazio <code>{}</code>: esvaziar a coleção de uma vez.</li>
+  <li>Como ler <code>deletedCount</code> quando o número é grande.</li>
+  <li>O filtro que não acha nada por causa do <strong>tipo</strong> — e não avisa.</li>
+  <li>O roteiro de segurança: contar, espiar, apagar, conferir.</li>
+  <li><code>deleteOne()</code> × <code>deleteMany()</code>: como escolher sem se arrepender.</li>
+  <li>Os três erros reais: comando sem argumento, filtro em texto e operador no lugar errado.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>), pelo <code>mongosh</code>. Cada exemplo parte do banco padrão do guia. As caixas "Experimente" rodam o mesmo banco num simulador do navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: a pá, não a pinça</h2>
+
+<p>Apagar um documento é como tirar uma ficha da gaveta com a pinça: você escolhe, confere e puxa. Apagar muitos é como usar a pá: você varre uma faixa inteira e o que estiver ali vai junto. A pá é rápida e é justamente por isso que precisa de critério.</p>
+
+<p>O critério é o filtro. <code>{ categoria: "casa" }</code> é uma faixa estreita e previsível. <code>{}</code> é a gaveta inteira. <code>{ preco: { $lt: 10 } }</code> é uma faixa que depende dos dados — e que muda de tamanho conforme o tempo passa. Quanto mais o filtro depende do conteúdo, mais importante é contar antes.</p>
+
+<p>O <code>deleteMany()</code> não pede confirmação, não mostra o que vai apagar e não tem desfazer. Ele confia em você. Toda a proteção vem de duas coisas que você faz <em>antes</em>: rodar o mesmo filtro num <code>find()</code> e num <code>countDocuments()</code>. Se a lista e o número correspondem ao que você espera, o comando é seguro; se não, você acabou de evitar um acidente.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na gaveta</th><th>No MongoDB</th></tr>
+<tr><td>A pinça, uma ficha por vez</td><td><code>deleteOne()</code></td></tr>
+<tr><td>A pá, uma faixa de fichas</td><td><code>deleteMany(filtro)</code></td></tr>
+<tr><td>A gaveta inteira no chão</td><td><code>deleteMany({})</code></td></tr>
+<tr><td>Contar as fichas antes de varrer</td><td><code>countDocuments(filtro)</code></td></tr>
+<tr><td>"saíram duas fichas"</td><td><code>{ acknowledged: true, deletedCount: 2 }</code></td></tr>
+</table>
+</div>
+
+<div class="warning">
+<strong>A página mais perigosa deste guia</strong>
+<p>Um <code>deleteMany({})</code> numa coleção de produção apaga tudo, em milissegundos, sem cópia automática. Este é o comando que aparece nas histórias de "perdemos o banco". Não há <kbd>Ctrl</kbd>+<kbd>Z</kbd>: a volta é backup.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do <code>deleteMany()</code></h2>
+
+<pre class="file" data-file="apagar-casa.js">db.produtos.deleteMany({ categoria: "casa" })</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual, <code>loja</code>. O comando só enxerga coleções desse banco.</dd>
+  <dt>.produtos</dt><dd>a <strong>coleção</strong> de onde os documentos saem. Nome errado resulta em <code>deletedCount: 0</code>, sem erro — confira com <code>show collections</code>.</dd>
+  <dt>.deleteMany</dt><dd>o método de remoção em lote. Sem limite: todos os que casarem saem.</dd>
+  <dt>( … )</dt><dd>os parênteses recebem o <strong>filtro</strong>, que é obrigatório. O <code>mongosh</code> recusa a chamada sem ele (seção 10).</dd>
+  <dt>{ categoria: "casa" }</dt><dd>o <strong>filtro</strong>. Cada par é uma condição; dois pares significam <strong>E</strong>. O objeto vazio <code>{}</code> casa com todos.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.deleteMany({ categoria: "casa" })
+{ acknowledged: true, deletedCount: 2 }
+loja> db.produtos.find()
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  }
+]</pre>
+
+<p>Dois documentos saíram, um ficou. A resposta é uma linha, com <code>deletedCount: 2</code> — o único número que o comando devolve. Não há lista do que foi apagado; se você precisava dela, o caminho é ler antes com <code>find()</code> e guardar o resultado.</p>
+
+<p>Repare que o <code>find()</code> seguinte mostra só a camiseta. A coleção não ficou vazia: ela continua existindo, com um documento. O <code>deleteMany()</code> nunca remove a coleção nem os índices dela; para isso existe o <code>drop()</code> (aula <a href="drop.html">drop() e dropDatabase()</a>).</p>
+
+<div class="trymongosh" data-goal="out:0 cmd:deleteMany semerro">
+<p class="try-task"><strong>Missão:</strong> a linha "casa" saiu do catálogo. O código abaixo apaga só a caneca; faça a contagem de produtos de <code>casa</code> terminar em <strong>0</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.deleteOne({ categoria: "casa" })
+db.produtos.countDocuments({ categoria: "casa" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.deleteMany({ categoria: "casa" })
+db.produtos.countDocuments({ categoria: "casa" })</pre>
+</div>
+
+<div class="trymongosh" data-goal="out:deletedCount: 3 cmd:deleteMany\(\s*\{\s*\} semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana vai recomeçar o catálogo do zero. O código abaixo apaga só a linha "casa"; esvazie a coleção inteira com <code>deleteMany({})</code> — o recibo deve dizer <code>deletedCount: 3</code> — e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.deleteMany({ categoria: "casa" })
+db.produtos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.deleteMany({})
+db.produtos.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>3. O filtro vazio <code>{}</code>: esvaziar a coleção</h2>
+
+<p>Um objeto vazio não tem condição, então casa com todos os documentos. O <code>deleteMany({})</code> apaga a coleção inteira, documento por documento, e devolve quantos eram.</p>
+
+<pre class="file" data-file="esvaziar.js">db.produtos.deleteMany({})</pre>
+
+<pre class="term">loja> db.produtos.deleteMany({})
+{ acknowledged: true, deletedCount: 3 }
+loja> db.produtos.countDocuments()
+0
+loja> db.produtos.find()</pre>
+
+<p>Os três produtos saíram. O <code>find()</code> final não imprime nada — um cursor vazio, sem nem colchetes, é o que o <code>mongosh</code> mostra quando não há documentos. A coleção continua lá, vazia, e o próximo <code>insertOne()</code> a usa normalmente.</p>
+
+<p>Há um detalhe de desempenho que vale saber desde já: apagar todos os documentos um por um é bem mais lento do que descartar a coleção. Se a intenção é "começar do zero" e você não precisa dos índices, o <code>drop()</code> resolve em milissegundos. O <code>deleteMany({})</code> é a escolha quando a coleção (e os índices) precisam continuar existindo.</p>
+
+<p>Quando isso é legítimo? Em ambiente de teste, para limpar entre execuções; em coleção temporária, ao fim de um processo; num script de migração, depois de copiar os dados para a coleção nova. Quando não é? Em produção, com dados de cliente, sem backup. A diferença entre os dois casos não está no comando — está no contexto, e o comando não tem como saber.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que some</th><th>O que continua</th></tr>
+<tr><td><code>deleteMany({ categoria: "casa" })</code></td><td>os documentos que casam</td><td>a coleção e os outros documentos</td></tr>
+<tr><td><code>deleteMany({})</code></td><td>todos os documentos</td><td>a coleção (vazia) e os índices</td></tr>
+<tr><td><code>drop()</code></td><td>a coleção inteira</td><td>o banco e as outras coleções</td></tr>
+<tr><td><code>dropDatabase()</code></td><td>todas as coleções do banco</td><td>os outros bancos do servidor</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. <code>deletedCount</code> quando o número é grande</h2>
+
+<p>Com um documento, o recibo traz 1. Com um grupo, traz o tamanho do grupo. O número é útil para duas coisas: confirmar que o comando atingiu o que você esperava e alimentar um relatório de limpeza ("removemos 1.204 pedidos antigos").</p>
+
+<pre class="file" data-file="conferir.js">db.produtos.countDocuments({ categoria: "casa" })
+db.produtos.deleteMany({ categoria: "casa" })
+db.produtos.countDocuments({ categoria: "casa" })</pre>
+
+<pre class="term">loja> db.produtos.countDocuments({ categoria: "casa" })
+2
+loja> db.produtos.deleteMany({ categoria: "casa" })
+{ acknowledged: true, deletedCount: 2 }
+loja> db.produtos.countDocuments({ categoria: "casa" })
+0</pre>
+
+<p>Os três números contam a história completa: havia 2, saíram 2, sobraram 0. Se o <code>deletedCount</code> fosse diferente do primeiro número, alguma coisa teria mudado entre a contagem e a remoção — outro processo inserindo ou apagando. Em ambiente com várias pessoas mexendo, essa diferença é comum e não é erro; é sinal de que a coleção está viva.</p>
+
+<p>Numa coleção muito grande, a contagem também custa: <code>countDocuments()</code> percorre os documentos que casam com o filtro. Para uma estimativa rápida do total, existe <code>estimatedDocumentCount()</code> (aula <a href="count.html">countDocuments()</a>), que usa metadados em vez de contar.</p>
+
+<div class="trymongosh" data-goal="outre:'pendente' cmd:deleteMany.{1,40}status semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana quer arquivar os pedidos <strong>entregues</strong>, mantendo os pendentes. Corrija o filtro do código abaixo e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.deleteMany({ cliente: "Bruno" })
+db.pedidos.find()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.deleteMany({ status: "entregue" })
+db.pedidos.find()</pre>
+</div>
+
+<hr>
+
+<h2>5. O filtro que não acha nada por causa do tipo</h2>
+
+<p>Este é o erro silencioso que mais aparece em quem vem de planilha. O preço está gravado como <strong>número</strong> (<code>49.9</code>), e o filtro compara com <strong>texto</strong> (<code>"10"</code>). Nenhum documento casa, e o comando responde zero — como se estivesse tudo certo.</p>
+
+<pre class="file" data-file="tipo-errado.js">db.produtos.deleteMany({ preco: { $gt: "10" } })</pre>
+
+<pre class="term">loja> db.produtos.deleteMany({ preco: { $gt: "10" } })
+{ acknowledged: true, deletedCount: 0 }
+loja> db.produtos.countDocuments()
+3</pre>
+
+<p>Nada foi apagado, e o recibo é idêntico ao de um filtro que simplesmente não encontrou ninguém. Para o MongoDB, comparar número com texto não é "converter e comparar": é comparar tipos diferentes, e o resultado é "não casa". A correção é tirar as aspas do número:</p>
+
+<pre class="file" data-file="tipo-certo.js">db.produtos.deleteMany({ preco: { $gt: 10 } })</pre>
+
+<p>Um caso vizinho e ainda mais confuso: campo que existe em uns documentos como número e em outros como texto, por causa de importações antigas. O filtro <code>{ preco: { $gt: 10 } }</code> casa com os numéricos e ignora os de texto — o comando apaga uma parte do grupo e devolve um número menor do que você esperava. Nesse caso, a conferência com <code>find()</code> e <code>countDocuments()</code> mostra a diferença antes de qualquer coisa ser apagada.</p>
+
+<p>O mesmo vale para datas (que precisam de <code>ISODate</code>, não de texto), para booleanos (<code>true</code>, nunca <code>"true"</code>) e para o <code>_id</code> quando é <code>ObjectId</code> (que precisa de <code>ObjectId("…")</code>, não de texto). Na dúvida, rode o filtro num <code>find()</code>: se ele não acha nada, o <code>deleteMany()</code> também não vai achar — e é melhor descobrir antes.</p>
+
+<div class="note">
+<strong>Zero apagados é uma resposta, não um erro</strong>
+<p><code>deletedCount: 0</code> quer dizer "nenhum documento casou". Pode ser que já não houvesse nada (o comando é idempotente nesse sentido: rodar duas vezes é seguro) ou que o filtro esteja errado. A diferença só aparece investigando com <code>find()</code>.</p>
+</div>
+
+<hr>
+
+<h2>6. O roteiro de segurança do lote</h2>
+
+<p>Antes de rodar um <code>deleteMany()</code> em dados que importam, siga os quatro passos. Eles custam menos de um minuto e evitam a conversa mais desagradável da carreira.</p>
+
+<p><strong>Primeiro, conte.</strong> Rode <code>countDocuments()</code> com exatamente o mesmo filtro. O número deve fazer sentido para você: "são os 2 produtos da linha casa", "são os 340 pedidos de 2023". Se o número surpreender, pare aqui. <strong>Segundo, espie.</strong> Rode <code>find()</code> com o mesmo filtro e leia dois ou três documentos. É assim que você percebe que o campo se chama <code>status</code> e não <code>situacao</code>, que o texto tem acento ou que a data está em formato de texto.</p>
+
+<p><strong>Terceiro, guarde uma cópia.</strong> Se a coleção tem dado que não volta, exporte antes com <code>mongoexport</code> (nível 2) ou copie os documentos para uma coleção de histórico com <code>insertMany</code>. <strong>Quarto, apague e confira.</strong> Compare o <code>deletedCount</code> com o número do primeiro passo e rode a contagem de novo: ela deve dar zero.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Passo</th><th>Comando</th><th>O que você procura</th></tr>
+<tr><td>1. contar</td><td><code>db.col.countDocuments(filtro)</code></td><td>o número esperado</td></tr>
+<tr><td>2. espiar</td><td><code>db.col.find(filtro).limit(3)</code></td><td>os campos e tipos certos</td></tr>
+<tr><td>3. guardar</td><td><code>mongoexport</code> ou coleção de histórico</td><td>uma cópia que dá para restaurar</td></tr>
+<tr><td>4. apagar e conferir</td><td><code>deleteMany(filtro)</code> + <code>countDocuments(filtro)</code></td><td><code>deletedCount</code> igual ao passo 1 e contagem 0</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Em produção, prefira desativar</strong>
+<p>Muitas equipes nunca apagam: marcam <code>ativo: false</code> e filtram nas consultas. O banco cresce, mas o histórico fica. Apagar de verdade fica para obrigação legal (LGPD) e para dados temporários.</p>
+</div>
+
+<hr>
+
+<h2>7. <code>deleteOne()</code> × <code>deleteMany()</code></h2>
+
+<p>Os dois aceitam o mesmo filtro e devolvem o mesmo formato de recibo. A diferença é o tamanho do estrago quando o filtro está errado.</p>
+
+<pre class="file" data-file="comparar.js">// um documento: o primeiro que casar
+db.produtos.deleteOne({ categoria: "casa" })
+
+// todos os que casarem
+db.produtos.deleteMany({ categoria: "casa" })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>deleteOne()</code></th><th><code>deleteMany()</code></th></tr>
+<tr><td>Quantos documentos</td><td>no máximo 1</td><td>todos os que casarem</td></tr>
+<tr><td><code>deletedCount</code> possível</td><td>0 ou 1</td><td>0, 1, 2, 3…</td></tr>
+<tr><td>Filtro casa com vários</td><td>apaga o primeiro (imprevisível)</td><td>apaga todos (previsível)</td></tr>
+<tr><td>Risco</td><td>apagar a ficha errada</td><td>apagar a coleção errada</td></tr>
+<tr><td>Use quando</td><td>o filtro aponta um documento único</td><td>o grupo é o alvo, de propósito</td></tr>
+</table>
+</div>
+
+<p>Uma regra que funciona: se você não sabe dizer quantos documentos o filtro pega, não use <code>deleteMany()</code> — conte primeiro. E se o filtro é <code>{}</code>, a pergunta obrigatória é "eu quero mesmo esvaziar a coleção?".</p>
+
+<hr>
+
+<h2>9. Apagar em partes, quando a coleção é grande</h2>
+
+<p>Numa coleção pequena, o lote é instantâneo. Numa coleção com milhões de documentos, o <code>deleteMany()</code> pode segurar o banco por minutos: ele percorre cada documento, remove do disco e atualiza os índices. Durante esse tempo, outras operações na mesma coleção esperam — e, se a máquina cair no meio, parte já foi apagada e parte não.</p>
+
+<p>Por isso, em coleções grandes, a prática é apagar em <strong>pedaços</strong>. Em vez de um filtro só, você usa um critério que divide o trabalho: por faixa de data, por faixa de <code>_id</code>, por lote de mil. Roda, confere o <code>deletedCount</code>, roda o próximo. O resultado final é o mesmo; o banco respira entre os pedaços, e uma interrupção não deixa um estado desconhecido.</p>
+
+<pre class="file" data-file="em-partes.js">// um pedaço por vez: os 100 primeiros de cada rodada
+db.pedidos.deleteMany({ status: "cancelado", _id: { $lt: 1000 } })
+db.pedidos.deleteMany({ status: "cancelado", _id: { $gte: 1000, $lt: 2000 } })</pre>
+
+<p>Note que os dois filtros têm a mesma condição de negócio (<code>status: "cancelado"</code>) e se diferenciam pela faixa de <code>_id</code>. Se você repetir exatamente o mesmo filtro depois de já ter apagado, o segundo recibo vem com <code>deletedCount: 0</code> — o que é esperado e ajuda a saber que a faixa acabou.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Estratégia</th></tr>
+<tr><td>até algumas centenas de documentos</td><td>um <code>deleteMany()</code> só</td></tr>
+<tr><td>milhares</td><td>faixas por <code>_id</code> ou por data, com conferência entre elas</td></tr>
+<tr><td>coleção inteira, sem precisar dos índices</td><td><code>drop()</code>, que é quase instantâneo</td></tr>
+<tr><td>precisa manter o histórico</td><td><code>updateMany</code> marcando <code>ativo: false</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>Três erros reais, copiados do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.</p>
+
+<div class="cenario">
+<strong>Erro 1 — chamar o comando sem filtro</strong>
+<p>O shell recusa antes de qualquer coisa acontecer:</p>
+<pre class="file" data-file="errado.js">db.produtos.deleteMany()</pre>
+<pre class="out">loja&gt; db.produtos.deleteMany()
+Uncaught MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Collection.deleteMany)</pre>
+<p>"Missing required argument at position 0": falta o argumento da posição 0, o filtro. É uma proteção do <code>mongosh</code>: para apagar tudo, você precisa escrever <code>{}</code> conscientemente. Sem essa exigência, um descuido de digitação esvaziaria a coleção.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — filtro em texto, sem as chaves</strong>
+<p>Passar o valor solto faz o servidor reclamar do tipo:</p>
+<pre class="file" data-file="errado2.js">db.produtos.deleteMany("casa")</pre>
+<pre class="out">loja&gt; db.produtos.deleteMany("casa")
+Uncaught MongoServerError[TypeMismatch]: BSON field 'delete.deletes.q' is the wrong type 'string', expected type 'object'</pre>
+<p>"BSON field 'delete.deletes.q' is the wrong type 'string', expected type 'object'": o campo <code>q</code> (a consulta) veio como texto e deveria ser um objeto. O servidor não tem como adivinhar em qual campo procurar "casa". A correção é <code>{ categoria: "casa" }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — operador no lugar do campo</strong>
+<p>Um <code>$</code> digitado na posição errada transforma o nome do campo num operador de topo:</p>
+<pre class="file" data-file="errado3.js">db.produtos.deleteMany({ $foo: "casa" })</pre>
+<pre class="out">loja&gt; db.produtos.deleteMany({ $foo: "casa" })
+Uncaught MongoServerError: unknown top level operator: $foo. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.</pre>
+<p>"unknown top level operator: $foo": operador de topo desconhecido. O MongoDB aceita alguns operadores nesse nível (<code>$and</code>, <code>$or</code>, <code>$nor</code>…), e <code>$foo</code> não é um deles. A parte final da mensagem sugere o que fazer se você realmente tem um campo com cifrão no nome — o que é raro e quase sempre sinal de erro de digitação. Nada é apagado.</p>
+</div>
+
+<hr>
+
+<h2>11. Formas diferentes de esvaziar uma coleção</h2>
+
+<p>Para deixar uma coleção sem documentos há dois caminhos, e eles não são equivalentes: um apaga os documentos, o outro apaga a coleção.</p>
+
+<pre class="file" data-file="esvaziar-formas.js">// 1) apagar os documentos: a coleção e os índices continuam
+db.produtos.deleteMany({})
+
+// 2) apagar a coleção inteira: some tudo, inclusive os índices
+db.produtos.drop()
+db.produtos.insertOne({ nome: "Camiseta", preco: 49.9, estoque: 10, categoria: "roupa" })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Documentos</th><th>Índices</th><th>Velocidade</th></tr>
+<tr><td><code>deleteMany({})</code></td><td>somem</td><td>continuam</td><td>percorre documento por documento</td></tr>
+<tr><td><code>drop()</code></td><td>somem</td><td>somem</td><td>praticamente instantâneo</td></tr>
+</table>
+</div>
+
+<p>Em coleção grande, <code>drop()</code> é bem mais rápido porque não percorre nada: ele descarta a estrutura inteira. Em compensação, leva os índices junto — e recriá-los pode custar caro (aulas de índice, no nível 2). Para limpar entre testes, <code>deleteMany({})</code> costuma ser o suficiente.</p>
+
+<hr>
+
+<h2>12. Referência rápida do <code>deleteMany()</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que acontece</th></tr>
+<tr><td><code>db.col.deleteMany(filtro)</code></td><td>apaga todos os documentos que casarem</td></tr>
+<tr><td><code>db.col.deleteMany({})</code></td><td>apaga todos os documentos da coleção</td></tr>
+<tr><td><code>db.col.deleteMany({ status: "entregue" })</code></td><td>apaga o grupo com aquele valor</td></tr>
+<tr><td><code>db.col.deleteMany({ a: 1, b: 2 })</code></td><td>apaga os que têm <strong>a E b</strong></td></tr>
+<tr><td><code>db.col.deleteMany({ preco: { $gt: 10 } })</code></td><td>apaga os que casam com a comparação</td></tr>
+<tr><td><code>db.col.countDocuments(filtro)</code></td><td>quantos serão atingidos (faça antes)</td></tr>
+<tr><td><code>db.col.deleteMany({})</code> × <code>db.col.drop()</code></td><td>documentos × coleção (com índices)</td></tr>
+<tr><td><code>deletedCount: 0</code></td><td>nada casou; nada foi apagado</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>deleteMany({})</code> faz?</p><label><input type="radio" name="q1"> apaga a coleção e os índices</label><label><input type="radio" name="q1"> apaga o banco inteiro</label><label><input type="radio" name="q1"> apaga todos os documentos, mantendo a coleção e os índices</label><label><input type="radio" name="q1"> dá erro, porque falta filtro</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. O preço é número, e você roda <code>{ preco: { $gt: "10" } }</code> com aspas. O que acontece?</p><label><input type="radio" name="q2"> nenhum documento casa e <code>deletedCount</code> vem 0</label><label><input type="radio" name="q2"> o MongoDB converte o texto e apaga os que têm preço maior que 10</label><label><input type="radio" name="q2"> dá erro de tipo</label><label><input type="radio" name="q2"> apaga toda a coleção</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">3. Qual é o passo mais importante antes de rodar um <code>deleteMany()</code> em dados de verdade?</p><label><input type="radio" name="q3"> fechar o <code>mongosh</code> e abrir de novo</label><label><input type="radio" name="q3"> usar <code>deleteOne()</code> em vez dele</label><label><input type="radio" name="q3"> rodar o comando duas vezes para garantir</label><label><input type="radio" name="q3"> contar com <code>countDocuments()</code> e espiar com <code>find()</code> usando o mesmo filtro</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.<input data-answer="deleteMany">({ categoria: "casa" })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>deleteMany(filtro)</code> apaga <strong>todos</strong> os documentos que casarem com o filtro.</li>
+  <li>O filtro <code>{}</code> esvazia a coleção de uma vez, mantendo a coleção e os índices.</li>
+  <li>A resposta traz apenas <code>deletedCount</code>; zero significa que nada casou, não que houve erro.</li>
+  <li>Número comparado com texto não casa: <code>{ preco: { $gt: "10" } }</code> apaga nada e não avisa.</li>
+  <li>Antes do lote: <code>countDocuments()</code>, <code>find()</code> e uma cópia (export ou coleção de histórico).</li>
+  <li>Depois do lote: compare <code>deletedCount</code> com a contagem e confirme que o filtro agora retorna zero.</li>
+  <li><code>deleteMany({})</code> apaga documentos; <code>drop()</code> apaga a coleção e os índices.</li>
+  <li>Não existe desfazer: a recuperação depende de backup feito antes.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
