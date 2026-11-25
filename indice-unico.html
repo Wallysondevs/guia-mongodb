@@ -150,7 +150,15 @@ db.usuarios.insertOne({ _id: 4, nome: "Ana" })</pre>
 <pre class="term">loja> db.usuarios.insertOne({ _id: 5, nome: "ana", idade: 22, cidade: "Santos" })
 { acknowledged: true, insertedId: 5 }
 loja> db.usuarios.insertOne({ _id: 6, nome: "Ana ", idade: 22, cidade: "Santos" })
-{ acknowledged: true, insertedId: 6 }</pre>
+{ acknowledged: true, insertedId: 6 }
+loja> db.usuarios.find({}, { _id: 0, nome: 1 })
+[
+  { nome: 'Ana' },
+  { nome: 'Bruno' },
+  { nome: 'Carla' },
+  { nome: 'ana' },
+  { nome: 'Ana ' }
+]</pre>
 
 <p>As duas entraram, e o banco agora tem "Ana", "ana" e "Ana " como se fossem três pessoas diferentes. Do ponto de vista do índice, são. E é justamente por isso que um cadastro de gente de verdade precisa <strong>normalizar</strong> antes de gravar: passar para minúsculas, remover espaços das pontas, tirar acento. O índice único não faz isso por você — ele só compara o que recebeu.</p>
 
@@ -237,7 +245,7 @@ loja> db.usuarios.getIndexes()
   }
 ]</pre>
 
-<p>Agora documentos sem e-mail não entram no índice, então não há <code>null</code> repetido. Mas quando dois documentos <em>têm</em> o mesmo e-mail, a regra continua valendo:</p>
+<p>Agora documentos sem e-mail não entram no índice, então não há <code>null</code> repetido. Mas quando dois documentos <em>têm</em> o mesmo e-mail, a regra continua valendo. O experimento abaixo parte de uma coleção recém-semeada (aula <a href="primeira-colecao.html">A Primeira Coleção</a>), com o índice <code>email_1</code> criado e mais nenhum:</p>
 
 <pre class="term">loja> db.usuarios.insertOne({ _id: 4, nome: "Davi" })
 { acknowledged: true, insertedId: 4 }

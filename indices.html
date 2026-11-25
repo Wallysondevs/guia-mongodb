@@ -103,7 +103,7 @@ loja> db.usuarios.getIndexes()
   <dt>db</dt><dd>o <strong>banco de dados atual</strong>, o que está aberto na sessão do <code>mongosh</code>. Aqui, <code>loja</code>. O nome dele aparece no começo do prompt.</dd>
   <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) cujos índices você quer ver. O ponto quer dizer "dentro de". Se a coleção não existir, o comando <em>dá erro</em>: <code>MongoServerError[NamespaceNotFound]: ns does not exist: loja.naoexiste</code> — "esse nome não existe neste banco".</dd>
   <dt>.getIndexes</dt><dd>o <strong>método</strong> que lista os índices. Ele é de leitura: não cria, não apaga, não altera nada.</dd>
-  <dt>()</dt><dd>os <strong>parênteses</strong> que executam o método. Sem eles, você está apenas <em>mostrando a função</em>, não rodando — e a saída vira uma parede de detalhes internos (seção 12).</dd>
+  <dt>()</dt><dd>os <strong>parênteses</strong> que executam o método. Sem eles, você está apenas <em>mostrando a função</em>, não rodando — e a saída vira uma parede de detalhes internos como <code>[Function: getIndexes] AsyncFunction { … }</code>.</dd>
 </dl>
 
 <p>Agora a Ana cria um índice na coleção de eventos dela. Essa coleção não vem no banco padrão do guia: ela é a demonstração desta aula, com 2.000 documentos, cada um com um <code>codigo</code> (1 a 2000) e um <code>tipo</code> (<code>"compra"</code> ou <code>"visita"</code>). Crie a sua para acompanhar:</p>
@@ -291,7 +291,7 @@ loja> db.eventos.getIndexes()
 <p>Duas linhas merecem atenção especial:</p>
 
 <ul>
-  <li><code>indexBounds: { codigo: [ '[1500, 1500]' ] }</code> — o <strong>trecho do índice</strong> que ele visitou: de 1500 até 1500, ou seja, um ponto só. Se o filtro fosse <code>{ codigo: { $gt: 1000 } }</code>, você veria algo como <code>(1000, MaxKey)</code>: um trecho contínuo, e não 2.000 posições soltas.</li>
+  <li><code>indexBounds: { codigo: [ '[1500, 1500]' ] }</code> — o <strong>trecho do índice</strong> que ele visitou: de 1500 até 1500, ou seja, um ponto só. Se o filtro fosse <code>{ codigo: { $gt: 1000 } }</code>, você veria <code>(1000, inf.0]</code> — do 1000 até o infinito, um trecho contínuo, e não 2.000 posições soltas. Com <code>{ $gt: 1000, $lt: 1010 }</code>, veria <code>(1000, 1010)</code>: os parênteses avisam que as pontas não entram.</li>
   <li><code>seeks: 1</code> — quantos "pulos" ele deu dentro do índice para começar a ler. Um pulo, uma leitura. É esse o atalho.</li>
 </ul>
 
@@ -399,8 +399,8 @@ loja> db.eventos.find({}).sort({ codigo: 1 }).explain("executionStats").queryPla
 <tr><td>Composto (<code>{ a: 1, b: -1 }</code>)</td><td>consultas que filtram e ordenam por mais de um campo</td><td><a href="indice-composto.html">Índice Composto</a></td></tr>
 <tr><td>De texto (<code>{ campo: "text" }</code>)</td><td>procurar palavras dentro de frases</td><td><a href="indice-texto.html">Índice de Texto</a></td></tr>
 <tr><td>TTL (<code>{ expireAfterSeconds }</code>)</td><td>apagar documentos sozinhos depois de um tempo</td><td><a href="ttl.html">Índice TTL</a></td></tr>
-<tr><td>Geoespacial (<code>2dsphere</code>)</td><td>"o mais perto de mim"</td><td>nível 3, grupo Geo</td></tr>
-<tr><td>Hashed</td><td>distribuir documentos em cluster (sharding)</td><td>nível 3, grupo Escala</td></tr>
+<tr><td>Geoespacial (<code>2dsphere</code>)</td><td>"o mais perto de mim"</td><td>fora do escopo deste guia; citado para você reconhecer o nome</td></tr>
+<tr><td>Hashed</td><td>distribuir documentos num cluster (sharding)</td><td>nível 3, grupo Escala (aula Sharding)</td></tr>
 </table>
 </div>
 

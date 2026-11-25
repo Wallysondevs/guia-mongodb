@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Índice TTL — documentos que expiram sozinhos | Guia MongoDB</title>
+<meta name="description" content="Índice TTL no MongoDB: expireAfterSeconds, o monitor de 60 segundos, o campo precisa ser Date, expireAfterSeconds 0 para validade, collMod para mudar o prazo e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Índice TTL</span></h1>
+
+<p class="intro">A <strong>Ana</strong> guarda as sessões de login dos clientes numa coleção. Cada sessão é um documento com a data de criação, e cada sessão que ninguém usa fica lá para sempre — ocupando espaço, aparecendo em relatório, crescendo sem parar. Alguém precisa apagar o que já venceu. Em vez de escrever um script que roda todo dia e esquece de rodar no feriado, a Ana usa um <strong>índice TTL</strong>: ela diz "apague este documento 3.600 segundos depois do <code>criadoEm</code>" e o próprio banco faz o serviço, para sempre. TTL é a sigla de <em>time to live</em>, "tempo de vida".</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um índice TTL, com a analogia da etiqueta de validade e do zelador.</li>
+  <li>A anatomia de <code>createIndex({ criadoEm: 1 }, { expireAfterSeconds: 3600 })</code>.</li>
+  <li>Como conferir na lista que a opção pegou.</li>
+  <li>Quando a expiração <strong>de verdade</strong> acontece: o monitor de 60 segundos.</li>
+  <li>A armadilha número um: o campo tem de ser <strong>data</strong>, não texto.</li>
+  <li>Que documento sem o campo <strong>nunca</strong> expira.</li>
+  <li><code>expireAfterSeconds: 0</code> para cupons e tokens com data de validade.</li>
+  <li>Como mudar o prazo com <code>collMod</code> sem recriar o índice.</li>
+  <li>Os limites: um campo só, não vale no <code>_id</code>, não é alarme.</li>
+  <li>Os três erros reais, com a mensagem do MongoDB explicada.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong> de verdade, no banco <code>loja</code> da máquina fictícia da Ana (<code>ana@notebook</code>). Duas demonstrações desta aula exigem <strong>esperar</strong> o monitor passar — os tempos reais estão indicados.</p>
+
+<hr>
+
+<h2>1. A ideia: a etiqueta de validade e o zelador</h2>
+
+<p>Na geladeira da loja, cada pote de iogurte tem uma etiqueta com data de validade. Ninguém precisa anotar num caderno "o iogurte da Ana vence dia 12": a etiqueta está no pote e o <strong>zelador</strong> passa de tempos em tempos, olha as etiquetas e joga fora o que venceu. O trabalho não é de quem enche a geladeira; é de uma rotina que já existe.</p>
+
+<p>O índice TTL é essa etiqueta somada ao zelador. Você não escreve o <code>deleteMany</code>, não agenda cron, não cria função na aplicação. Você marca o campo de data e diz quantos segundos depois dele o documento deve sumir. O MongoDB mantém uma tarefa de fundo — o <strong>TTL monitor</strong> — que acorda a cada 60 segundos, procura os documentos vencidos e apaga. Simples assim, e é por isso que ele é tão usado para sessões, carrinhos abandonados, códigos de verificação e logs temporários.</p>
+
+<p>Repare no que o TTL <strong>não</strong> é: não é um agendador de tarefas, não roda no segundo exato e não serve para "rodar isso amanhã às 8h". Ele só responde a uma pergunta: "este documento tem uma data no passado distante o bastante?". Se a resposta é sim, ele apaga. Se você precisa executar código em horário marcado, isso é trabalho da aplicação ou de um serviço de agendamento.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na geladeira</th><th>No MongoDB</th></tr>
+<tr><td>A etiqueta com data de validade</td><td>O campo de data: <code>criadoEm</code></td></tr>
+<tr><td>"vence 1 hora depois de fabricado"</td><td><code>expireAfterSeconds: 3600</code></td></tr>
+<tr><td>O zelador que passa olhando</td><td>O TTL monitor do servidor</td></tr>
+<tr><td>O pote que ele joga no lixo</td><td>O documento vencido, apagado</td></tr>
+<tr><td>O pote sem etiqueta</td><td>Documento sem o campo: nunca expira</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do índice TTL</h2>
+
+<p>A chamada é a mesma dos outros índices. A diferença está na opção <code>expireAfterSeconds</code> ("expira depois de N segundos") e no fato de o campo indexado ter de ser uma data.</p>
+
+<pre class="file" data-file="mongosh">db.sessoes.createIndex({ criadoEm: 1 }, { expireAfterSeconds: 3600 })</pre>
+
+<dl class="anatomy">
+  <dt>db.sessoes</dt><dd>a <strong>coleção</strong> cujos documentos vão expirar. Sessões, carrinhos, tokens: coleções em que o dado velho não serve mais.</dd>
+  <dt>.createIndex</dt><dd>o método de sempre. O TTL <strong>é</strong> um índice: sem o índice, a opção não existe e o monitor não tem o que varrer.</dd>
+  <dt>({ criadoEm: 1 })</dt><dd>o <strong>campo de data</strong> e a direção. A direção é obrigatória na sintaxe, mas não muda nada no TTL — o monitor lê a data, não a ordem. Precisa ser um campo do tipo <code>Date</code> (seção 4).</dd>
+  <dt>{ expireAfterSeconds: 3600 }</dt><dd>o <strong>prazo em segundos</strong>. O documento morre quando <code>criadoEm + 3600s</code> fica no passado. Um número, sem aspas.</dd>
+  <dt>3600</dt><dd>uma hora. O valor é sempre em <strong>segundos</strong>: um dia são <code>86400</code>, uma semana <code>604800</code>. Não existe "1d" nem "1h".</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.sessoes.createIndex({ criadoEm: 1 }, { expireAfterSeconds: 3600 })
+criadoEm_1
+loja> db.sessoes.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { criadoEm: 1 },
+    name: 'criadoEm_1',
+    expireAfterSeconds: 3600
+  }
+]</pre>
+
+<p>O nome é o de sempre — <code>criadoEm_1</code> —, e a prova de que o TTL pegou é a linha <code>expireAfterSeconds: 3600</code> na lista. Se essa linha não aparecer, o índice foi criado como um índice comum: aceita buscas, não apaga nada. Vale repetir o conselho das aulas anteriores: <strong>confira com <code>getIndexes()</code></strong>.</p>
+
+<hr>
+
+<h2>3. Vendo o TTL funcionar de verdade</h2>
+
+<p>Índice TTL é o tipo de assunto em que só a prática convence. O experimento abaixo cabe em uma coleção pequena, <code>sessoes_demo</code>, com três documentos: dois com data no passado e um com a data escrita como <strong>texto</strong>. O prazo é curto de propósito: 5 segundos.</p>
+
+<pre class="file" data-file="demo-ttl.js">db.sessoes_demo.drop()
+
+const agora = new Date()
+
+db.sessoes_demo.insertMany([
+  { _id: 1, usuario: "Ana",   criadoEm: new Date(agora.getTime() - 60000) },
+  { _id: 2, usuario: "Bruno", criadoEm: new Date(agora.getTime() - 30000) },
+  { _id: 3, usuario: "Carla", criadoEm: "2024-05-01T10:00:00Z" }
+])
+
+db.sessoes_demo.createIndex({ criadoEm: 1 }, { expireAfterSeconds: 5 })</pre>
+
+<p><code>agora.getTime() - 60000</code> é "sessenta mil milissegundos antes de agora", ou seja, um minuto atrás. Os dois primeiros documentos já nascem vencidos para o prazo de 5 segundos. O terceiro tem a mesma informação escrita como texto — e é ele que vai mostrar a armadilha.</p>
+
+<pre class="term">loja> db.sessoes_demo.countDocuments()
+3</pre>
+
+<p>Agora espere. Não 5 segundos: espere <strong>mais de um minuto</strong>, porque o monitor só passa a cada 60 segundos. Depois de 75 segundos nesta máquina:</p>
+
+<pre class="term">loja> db.sessoes_demo.countDocuments()
+1
+loja> db.sessoes_demo.find({}, { _id: 0, usuario: 1 })
+[ { usuario: 'Carla' } ]</pre>
+
+<p>Dois documentos sumiram sozinhos, sem nenhum comando de remoção: os que tinham <strong>data</strong> e estavam vencidos. Sobrou a Carla, cuja data é texto. Esse é o retrato exato do que o TTL faz — e do que ele não faz.</p>
+
+<p>Para ver o trabalho do monitor do lado do servidor, existe um contador global de documentos apagados por TTL:</p>
+
+<pre class="term">loja> db.serverStatus().metrics.ttl.deletedDocuments
+1762</pre>
+
+<p>É um número acumulado desde que o servidor subiu e vale para <strong>todas</strong> as coleções com TTL, não só a sua. Serve para confirmar que o monitor está vivo e trabalhando, não para auditar uma coleção específica.</p>
+
+<div class="note">
+<strong>Por que até 60 segundos de atraso</strong>
+<p>O monitor não é um alarme por documento. Ele acorda periodicamente, varre os índices TTL e apaga em lotes o que já venceu. Na prática, um documento expira em algum momento entre o instante do vencimento e ~60 segundos depois. Se a sua regra de negócio exige precisão de segundo, o TTL não é a ferramenta: valide a data na leitura também.</p>
+</div>
+
+<hr>
+
+<h2>4. O campo tem de ser data — e ausência não expira</h2>
+
+<p>Aqui estão as duas armadilhas que fazem o TTL "não funcionar" sem dar erro nenhum. A primeira você viu na seção 3: <strong>texto não é data</strong>. O índice foi criado sem reclamar, o monitor passa e ignora o documento da Carla, porque o valor dela é a string <code>"2024-05-01T10:00:00Z"</code>, não um <code>Date</code>. Para o MongoDB, comparar texto com data não faz sentido, então ele simplesmente não considera o documento.</p>
+
+<p>A segunda: <strong>documento sem o campo nunca expira</strong>. Não é tratado como "data zero" nem como nulo; é ignorado. A prova, na coleção de cupons (que usa <code>expireAfterSeconds: 0</code>, explicado na próxima seção):</p>
+
+<pre class="term">loja> db.cupons.insertOne({ _id: 9, codigo: "SEMDATA" })
+{ acknowledged: true, insertedId: 9 }
+loja> db.cupons.countDocuments()
+3</pre>
+
+<p>Setenta segundos depois, o cupom sem data continuava lá:</p>
+
+<pre class="term">loja> db.cupons.find({}, { _id: 0, codigo: 1 })
+[ { codigo: 'PROMO20' }, { codigo: 'PROMO30' }, { codigo: 'SEMDATA' } ]</pre>
+
+<p>Isso é bom e é perigoso. Bom: você pode ter documentos na mesma coleção que não devem expirar. Perigoso: se a aplicação esquecer de gravar a data em algum caminho de código, aquele documento vira <strong>eterno</strong> — e ninguém recebe alerta. Se a coleção inteira deveria expirar, uma consulta de auditoria ajuda: <code>db.sessoes.countDocuments({ criadoEm: { $exists: false } })</code>. Se o número não for zero, há documento sem etiqueta.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Valor de <code>criadoEm</code></th><th>Expira?</th><th>Por quê</th></tr>
+<tr><td><code>ISODate("2024-05-01T10:00:00Z")</code></td><td>sim, no prazo</td><td>é uma data de verdade</td></tr>
+<tr><td><code>"2024-05-01T10:00:00Z"</code> (texto)</td><td><strong>não</strong></td><td>texto não é data</td></tr>
+<tr><td>campo ausente</td><td><strong>não</strong></td><td>o documento nem entra na conta</td></tr>
+<tr><td><code>null</code></td><td><strong>não</strong></td><td>nulo não é data no passado</td></tr>
+<tr><td><code>Date</code> no futuro</td><td>só quando vencer</td><td>a conta é data + prazo</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. <code>expireAfterSeconds: 0</code>: a data de validade</h2>
+
+<p>Há um uso em que o prazo não é "depois de N segundos", e sim "quando chegar a hora marcada". Pense num cupom: ele vale até 31 de dezembro. Você não quer "30 dias depois da criação"; quer "quando <code>validoAte</code> passar". A receita é <code>expireAfterSeconds: 0</code>: o documento expira quando o campo de data fica no passado.</p>
+
+<pre class="file" data-file="cupons.js">db.cupons.drop()
+
+const agora = new Date()
+
+db.cupons.insertMany([
+  { _id: 1, codigo: "PROMO10", validoAte: new Date(agora.getTime() - 3600000) },
+  { _id: 2, codigo: "PROMO20", validoAte: new Date(agora.getTime() + 86400000) },
+  { _id: 3, codigo: "PROMO30", validoAte: "2024-05-01T10:00:00Z" }
+])
+
+db.cupons.createIndex({ validoAte: 1 }, { expireAfterSeconds: 0 })</pre>
+
+<p><code>PROMO10</code> venceu uma hora atrás (negativo), <code>PROMO20</code> vence amanhã (positivo) e <code>PROMO30</code> tem data em texto. Depois de 70 segundos:</p>
+
+<pre class="term">loja> db.cupons.countDocuments()
+2
+loja> db.cupons.find({}, { _id: 0, codigo: 1 })
+[ { codigo: 'PROMO20' }, { codigo: 'PROMO30' } ]</pre>
+
+<p>O vencido sumiu; o válido ficou; o de texto ficou (a armadilha da seção 4 de novo). Note que este padrão é <strong>mais seguro</strong> que o "N segundos": se a aplicação errar a data, o erro é visível (o cupom expira na hora errada, mas expira), enquanto no outro padrão o documento pode virar eterno.</p>
+
+<div class="trymongosh" data-goal="cmd:expireAfterSeconds\s*:\s*3600 semerro">
+<p class="try-task"><strong>Missão:</strong> faça as sessões da Ana expirarem <strong>uma hora</strong> depois de <code>criadoEm</code>. O prazo é em segundos.</p>
+<pre class="script" data-file="mongosh">db.sessoes.createIndex({ criadoEm: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.sessoes.createIndex({ criadoEm: 1 }, { expireAfterSeconds: 3600 })</pre>
+</div>
+
+<div class="note">
+<strong>No simulador desta página</strong>
+<p>O simulador cria e apaga o índice, mas não executa a expiração nem mostra <code>expireAfterSeconds</code> na lista. As caixas aqui treinam a <strong>criação</strong>; para ver documentos sumindo, use o seu <code>mongosh</code> e espere o monitor passar.</p>
+</div>
+
+<hr>
+
+<h2>6. Mudar o prazo sem recriar: <code>collMod</code></h2>
+
+<p>O prazo de uma sessão muda (de uma hora para dois minutos, por exemplo). Recriar o índice é caro: a coleção inteira é relida. O MongoDB permite alterar só a opção com o comando <code>collMod</code> ("modificar coleção"), apontando o índice pelo padrão de chave:</p>
+
+<pre class="file" data-file="mudar-prazo.js">db.runCommand({
+  collMod: "sessoes",
+  index: { keyPattern: { criadoEm: 1 }, expireAfterSeconds: 120 }
+})</pre>
+
+<pre class="term">loja> db.runCommand({ collMod: "sessoes", index: { keyPattern: { criadoEm: 1 }, expireAfterSeconds: 120 } })
+{
+  expireAfterSeconds_old: Long('3600'),
+  expireAfterSeconds_new: Long('120'),
+  ok: 1
+}
+loja> db.sessoes.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { criadoEm: 1 },
+    name: 'criadoEm_1',
+    expireAfterSeconds: 120
+  }
+]</pre>
+
+<p>A resposta mostra o valor antigo e o novo — <code>Long('3600')</code> e <code>Long('120')</code>, porque o servidor guarda esse número como inteiro de 64 bits. O <code>ok: 1</code> é o "deu certo" de sempre. E a lista confirma: o mesmo índice, agora com 120 segundos.</p>
+
+<p><code>collMod</code> não é um método do <code>mongosh</code> como o <code>createIndex</code>; é um <strong>comando de administração</strong>, chamado com <code>db.runCommand({...})</code>. A chave <code>index</code> identifica qual índice alterar (pelo <code>keyPattern</code> ou pelo <code>name</code>), e <code>expireAfterSeconds</code> traz o valor novo.</p>
+
+<div class="trymongosh" data-goal="cmd:expireAfterSeconds\s*:\s*0 semerro out:validoAte_1">
+<p class="try-task"><strong>Missão:</strong> crie o índice TTL que apaga o cupom <strong>quando a data de validade chegar</strong> (não N segundos depois: no instante da data).</p>
+<pre class="script" data-file="mongosh">db.cupons.createIndex({ validoAte: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.cupons.createIndex({ validoAte: 1 }, { expireAfterSeconds: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>7. Os limites do TTL</h2>
+
+<p>Quatro limites que explicam a maioria dos "por que não funcionou".</p>
+
+<p><strong>1. Um campo só.</strong> Não existe TTL composto: não dá para dizer "expire quando <code>criadoEm</code> + <code>renovadoEm</code> passar". Se a regra envolve dois campos, você precisa gravar a data calculada num campo só (<code>expiraEm</code>) e apontar o TTL para ele. Essa é, aliás, a modelagem mais comum em produção.</p>
+
+<p><strong>2. Não vale no <code>_id</code>.</strong> O <code>_id</code> é especial e não aceita a opção. Faz sentido: o <code>_id</code> costuma ser um identificador, não uma data; e o índice <code>_id_</code> é obrigatório e não pode ganhar opções.</p>
+
+<p><strong>3. Não é alarme.</strong> O monitor passa a cada 60 segundos e apaga em lotes. Documentos vencidos podem viver até um minuto a mais, e numa coleção gigante o processo pode levar mais tempo. Quem lê os dados precisa estar preparado para encontrar documento vencido por alguns segundos.</p>
+
+<p><strong>4. A remoção é uma remoção normal.</strong> O que o monitor faz é um <code>delete</code>: a operação passa pelo mesmo caminho de qualquer exclusão. Em réplica, ela é replicada; se houver um índice único em outro campo, nada muda. E não há como "recuperar" o documento apagado — se ele importava, o TTL foi um erro de desenho.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>TTL resolve?</th></tr>
+<tr><td>sessão de login que expira em 1 hora</td><td>sim: <code>expireAfterSeconds: 3600</code></td></tr>
+<tr><td>carrinho abandonado há 7 dias</td><td>sim: <code>604800</code> no campo de criação</td></tr>
+<tr><td>código de verificação de 5 minutos</td><td>sim: <code>300</code></td></tr>
+<tr><td>cupom que vale até uma data</td><td>sim: <code>expireAfterSeconds: 0</code></td></tr>
+<tr><td>apagar tudo todo dia à meia-noite</td><td><strong>não</strong>: é agendamento, não validade</td></tr>
+<tr><td>expirar com base em dois campos</td><td><strong>não</strong>: grave a data calculada num campo</td></tr>
+<tr><td>apagar na hora exata, ao segundo</td><td><strong>não</strong>: o monitor passa a cada 60s</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>Os três erros abaixo são de <strong>criação</strong> do índice — os únicos casos em que o MongoDB reclama. Quando o problema é dado (campo texto, campo ausente), ele fica calado, e é aí que mora o perigo.</p>
+
+<div class="cenario">
+<strong>Erro 1 — tentar TTL em índice composto</strong>
+<p>Querer expirar "por data e por usuário" no mesmo índice:</p>
+<pre class="file" data-file="errado.js">db.sessoes.createIndex({ criadoEm: 1, usuario: 1 }, { expireAfterSeconds: 60 })</pre>
+<pre class="out">MongoServerError[CannotCreateIndex]: TTL indexes are single-field indexes, compound indexes do not support TTL. Index spec: { expireAfterSeconds: 60, name: "criadoEm_1_usuario_1", key: { criadoEm: 1, usuario: 1 } }</pre>
+<p>"TTL indexes are single-field indexes, compound indexes do not support TTL" — <strong>índices TTL são de um campo só; índices compostos não suportam TTL</strong>. A mensagem ainda mostra a especificação que tentou ser criada, com o nome automático <code>criadoEm_1_usuario_1</code>. O caminho é separar: um índice composto comum para as consultas (aula <a href="indice-composto.html">Índice Composto</a>) e um TTL de um campo só para a expiração.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — TTL no <code>_id</code></strong>
+<p>Quem pensa "vou usar o <code>_id</code> como data" tenta:</p>
+<pre class="file" data-file="errado2.js">db.sessoes.createIndex({ _id: 1 }, { expireAfterSeconds: 60 })</pre>
+<pre class="out">MongoServerError[InvalidIndexSpecificationOption]: The field 'expireAfterSeconds' is not valid for an _id index specification. Specification: { expireAfterSeconds: 60, name: "_id_1", key: { _id: 1 }, v: 2 }</pre>
+<p>"The field 'expireAfterSeconds' is not valid for an _id index specification" — <strong>a opção não é válida numa especificação de índice do <code>_id</code></strong>. O <code>_id_</code> é o índice obrigatório de toda coleção e não aceita opções desse tipo. Se o <code>_id</code> for um <code>ObjectId</code>, ele já carrega a data de criação internamente — mas isso não vira TTL. Crie um campo de data separado.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>expireAfterSeconds</code> como texto</strong>
+<p>A pressa de escrever <code>"3600"</code> entre aspas cria um problema silencioso e estranho:</p>
+<pre class="file" data-file="errado3.js">db.sessoes.createIndex({ criadoEm: 1 }, { expireAfterSeconds: "3600" })</pre>
+<pre class="out">MongoServerError[IndexOptionsConflict]: An equivalent index already exists with the same name but different options. Requested index: { v: 2, key: { criadoEm: 1 }, name: "criadoEm_1", expireAfterSeconds: 2147483647 }, existing index: { v: 2, key: { criadoEm: 1 }, name: "criadoEm_1", expireAfterSeconds: 3600 }</pre>
+<p>Duas coisas na mensagem. Primeiro, o conflito: o índice <code>criadoEm_1</code> já existe com <strong>opções diferentes</strong> (<code>IndexOptionsConflict</code>). Segundo — e mais importante —, veja o valor que o servidor entendeu: <code>expireAfterSeconds: 2147483647</code>, o maior inteiro de 32 bits. O texto não foi convertido em 3600; foi tratado como um valor enorme, que na prática quer dizer "expire daqui a 68 anos". O certo é número puro:</p>
+<pre class="file" data-file="certo3.js">db.sessoes.createIndex({ criadoEm: 1 }, { expireAfterSeconds: 3600 })</pre>
+<p>Se o índice já existir com outro prazo, use <code>collMod</code> (seção 6) em vez de recriar.</p>
+</div>
+
+<hr>
+
+<h2>9. TTL × apagar na aplicação</h2>
+
+<p>Dá para fazer a limpeza sem TTL: um script que roda de madrugada e chama <code>deleteMany({ criadoEm: { $lt: limite } })</code> (aula <a href="deleteMany.html">deleteMany()</a>). As duas abordagens funcionam, e a escolha tem custo dos dois lados.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Índice TTL</th><th><code>deleteMany</code> agendado</th></tr>
+<tr><td>quem executa</td><td>o servidor, sozinho</td><td>a aplicação ou um cron</td></tr>
+<tr><td>precisão</td><td>~60 segundos de atraso</td><td>a do agendamento (madrugada, por exemplo)</td></tr>
+<tr><td>esforço</td><td>distribuído ao longo do dia</td><td>concentrado na janela do script</td></tr>
+<tr><td>risco</td><td>apagar sem aviso (é o objetivo)</td><td>esquecer de rodar, ou rodar duas vezes</td></tr>
+<tr><td>condição</td><td>uma data por documento</td><td>qualquer filtro</td></tr>
+<tr><td>controle</td><td>pouco (o monitor decide o ritmo)</td><td>total (dá para logar, contar, avisar)</td></tr>
+</table>
+</div>
+
+<p>A recomendação prática: use TTL para o que é <strong>descartável por natureza</strong> — sessão, token, cache, log temporário, carrinho velho. Para dados que alguém pode querer de volta, prefira arquivar (mover para outra coleção) ou apagar com script auditável. E lembre do custo de qualquer índice: o TTL ocupa espaço e é atualizado em cada gravação, exatamente como os outros.</p>
+
+<div class="trymongosh" data-goal="cmd:dropIndex\('criadoEm_1'\) semerro out:nIndexesWas: 2">
+<p class="try-task"><strong>Missão:</strong> a Ana desistiu do TTL e vai limpar por conta própria. Crie o índice e <strong>apague</strong> o índice pelo nome.</p>
+<pre class="script" data-file="mongosh">db.sessoes.createIndex({ criadoEm: 1 }, { expireAfterSeconds: 3600 })</pre>
+<pre class="solucao" data-file="mongosh">db.sessoes.createIndex({ criadoEm: 1 }, { expireAfterSeconds: 3600 })
+db.sessoes.dropIndex('criadoEm_1')</pre>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida do índice TTL</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que faz</th></tr>
+<tr><td><code>createIndex({ campo: 1 }, { expireAfterSeconds: 3600 })</code></td><td>apaga 1 hora depois da data do campo</td></tr>
+<tr><td><code>expireAfterSeconds: 0</code></td><td>apaga quando a data do campo chega</td></tr>
+<tr><td><code>expireAfterSeconds: 86400</code></td><td>um dia; o valor é sempre em segundos</td></tr>
+<tr><td><code>getIndexes()</code></td><td>mostra <code>expireAfterSeconds</code> quando existe</td></tr>
+<tr><td><code>collMod</code> com <code>keyPattern</code></td><td>muda o prazo sem recriar o índice</td></tr>
+<tr><td><code>dropIndex("criadoEm_1")</code></td><td>remove o TTL; documentos deixam de expirar</td></tr>
+<tr><td><code>db.serverStatus().metrics.ttl.deletedDocuments</code></td><td>contador global de documentos apagados por TTL</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Termo</th><th>O que significa</th></tr>
+<tr><td>TTL</td><td><em>time to live</em>: tempo de vida do documento</td></tr>
+<tr><td>TTL monitor</td><td>a tarefa de fundo que apaga os vencidos</td></tr>
+<tr><td><code>Date</code></td><td>o tipo de data do BSON, criado com <code>new Date()</code> ou <code>ISODate()</code></td></tr>
+<tr><td><code>expireAfterSeconds</code></td><td>o prazo em segundos, em número, sem aspas</td></tr>
+<tr><td><code>collMod</code></td><td>comando de administração que altera opções da coleção</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual chamada apaga as sessões 1 hora depois de <code>criadoEm</code>?</p><label><input type="radio" name="q1"> <code>createIndex({ criadoEm: 1 }, { ttl: "1h" })</code></label><label><input type="radio" name="q1"> <code>createIndex({ criadoEm: 1 }, { expireAfterSeconds: "3600" })</code></label><label><input type="radio" name="q1"> <code>createIndex({ criadoEm: 1 }, { expireAfterSeconds: 3600 })</code></label><label><input type="radio" name="q1"> <code>createIndex({ criadoEm: "ttl" })</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Um documento tem <code>criadoEm</code> gravado como texto <code>"2024-05-01T10:00:00Z"</code>. O que o TTL faz com ele?</p><label><input type="radio" name="q2"> apaga na hora, porque a data está no passado</label><label><input type="radio" name="q2"> nada: texto não é data, então ele nunca expira</label><label><input type="radio" name="q2"> dá erro e derruba o índice</label><label><input type="radio" name="q2"> converte o texto em data e apaga</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual é o prazo em <code>expireAfterSeconds: 0</code>?</p><label><input type="radio" name="q3"> a data do campo: o documento expira quando ela chega</label><label><input type="radio" name="q3"> zero segundo de espera, apaga na próxima gravação</label><label><input type="radio" name="q3"> nunca expira</label><label><input type="radio" name="q3"> um dia, porque o padrão é 86400</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.sessoes.createIndex({ criadoEm: 1 }, { <input data-answer="expireAfterSeconds">: 3600 })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Índice TTL é uma etiqueta de validade: o servidor apaga o documento sozinho depois do prazo.</li>
+  <li>Cria-se com <code>createIndex({ campo: 1 }, { expireAfterSeconds: N })</code>, com <code>N</code> em segundos.</li>
+  <li>A lista mostra <code>expireAfterSeconds</code> — é assim que você confere que a opção pegou.</li>
+  <li>O TTL monitor passa a cada ~60 segundos: até um minuto de atraso é normal.</li>
+  <li>O campo precisa ser <code>Date</code>. Texto não expira — e não dá erro nenhum.</li>
+  <li>Documento sem o campo <strong>nunca</strong> expira: vira candidato a dado eterno.</li>
+  <li><code>expireAfterSeconds: 0</code> expira quando a data chega: o padrão de cupom e token.</li>
+  <li><code>collMod</code> muda o prazo sem recriar o índice.</li>
+  <li>TTL é de um campo só, não vale no <code>_id</code> e não substitui agendamento.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
