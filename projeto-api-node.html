@@ -37,7 +37,7 @@
 </ul>
 </div>
 
-<p>O ambiente usado foi <strong>Node.js v22</strong> com <strong>Mongoose 8.24</strong> e driver <code>mongodb</code> 6.22, na máquina fictícia da Ana (<code>ana@notebook</code>), conectando em <code>mongodb://127.0.0.1:27035/loja</code>. O banco é o mesmo <code>loja</code> das outras páginas: a API não inventa um banco novo, ela escreve nas coleções que você já conhece.</p>
+<p>O ambiente usado foi <strong>Node.js v22</strong> com <strong>Mongoose 8.24</strong> e driver <code>mongodb</code> 6.22, na máquina fictícia da Ana (<code>ana@notebook</code>), conectando em <code>mongodb://127.0.0.1:27017/loja</code>. O banco é o mesmo <code>loja</code> das outras páginas: a API não inventa um banco novo, ela escreve nas coleções que você já conhece.</p>
 
 <hr>
 
@@ -96,7 +96,7 @@
 <pre class="file" data-file="app.js">const mongoose = require("mongoose");
 
 async function main() {
-  await mongoose.connect("mongodb://127.0.0.1:27035/loja");
+  await mongoose.connect("mongodb://127.0.0.1:27017/loja");
 
   const produtoSchema = new mongoose.Schema({
     nome: { type: String, required: true },
@@ -327,7 +327,7 @@ const servidor = http.createServer(async (req, res) =&gt; {
   }
 });
 
-mongoose.connect("mongodb://127.0.0.1:27035/loja")
+mongoose.connect("mongodb://127.0.0.1:27017/loja")
   .then(() =&gt; servidor.listen(3000, "127.0.0.1"))
   .catch((erro) =&gt; { console.error(erro.message); process.exit(1); });</pre>
 
@@ -514,7 +514,7 @@ message: connect ECONNREFUSED 127.0.0.1:27999</pre>
 <div class="cenario">
 <strong>Erro 4 — <code>MongooseServerSelectionError</code>: banco fora do ar</strong>
 <pre class="out">MongooseServerSelectionError: connect ECONNREFUSED 127.0.0.1:27999</pre>
-<p>Não é erro de consulta: é de conexão. O <code>mongod</code> não está atendendo naquela porta. Antes de mexer no código, confira se o servidor está de pé (<code>mongosh --port 27035 --eval 'db.runCommand({ping:1})'</code>) e se a string de conexão aponta para a porta certa. E configure <code>serverSelectionTimeoutMS</code>: sem isso, a API fica 30 segundos pendurada antes de responder.</p>
+<p>Não é erro de consulta: é de conexão. O <code>mongod</code> não está atendendo naquela porta. Antes de mexer no código, confira se o servidor está de pé (<code>mongosh --port 27017 --eval 'db.runCommand({ping:1})'</code>) e se a string de conexão aponta para a porta certa. E configure <code>serverSelectionTimeoutMS</code>: sem isso, a API fica 30 segundos pendurada antes de responder.</p>
 </div>
 
 <hr>
@@ -539,7 +539,7 @@ message: connect ECONNREFUSED 127.0.0.1:27999</pre>
 <div class="table-wrap">
 <table class="ref">
 <tr><th>No Mongoose</th><th>No <code>mongosh</code></th><th>Observação</th></tr>
-<tr><td><code>mongoose.connect(uri)</code></td><td><code>mongosh --port 27035</code></td><td>a URI pode ter usuário, senha e opções</td></tr>
+<tr><td><code>mongoose.connect(uri)</code></td><td><code>mongosh --port 27017</code></td><td>a URI pode ter usuário, senha e opções</td></tr>
 <tr><td><code>mongoose.model("Produto", schema)</code></td><td><code>db.produtos</code></td><td>plural e minúsculo automáticos</td></tr>
 <tr><td><code>Produto.create({…})</code></td><td><code>db.produtos.insertOne({…})</code></td><td>valida antes de gravar</td></tr>
 <tr><td><code>Produto.find(filtro).lean()</code></td><td><code>db.produtos.find(filtro)</code></td><td><code>lean</code> devolve objeto simples</td></tr>
