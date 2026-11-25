@@ -132,8 +132,8 @@ child process started successfully, parent exiting</pre>
 
 <p>Toda vez que o servidor não sobe, a mensagem útil está no log — e não na tela. O formato é uma linha JSON por evento, o que parece feio no começo, mas é ótimo para procurar com <code>grep</code>. As três linhas mais importantes são estas:</p>
 
-<pre class="term">{"t":{"$date":"2026-11-25T22:57:26.264+00:00"},"s":"I","c":"CONTROL","id":4615611,"ctx":"initandlisten","msg":"MongoDB starting","attr":{"pid":107970,"port":27019,"dbPath":"/home/ana/mongodb/data","architecture":"64-bit","host":"notebook"}}
-{"t":{"$date":"2026-11-25T22:57:28.417+00:00"},"s":"I","c":"NETWORK","id":23016,"ctx":"listener","msg":"Waiting for connections","attr":{"port":27019,"ssl":"off"}}
+<pre class="term">{"t":{"$date":"2026-11-25T22:57:26.264+00:00"},"s":"I","c":"CONTROL","id":4615611,"ctx":"initandlisten","msg":"MongoDB starting","attr":{"pid":107970,"port":27017,"dbPath":"/home/ana/mongodb/data","architecture":"64-bit","host":"notebook"}}
+{"t":{"$date":"2026-11-25T22:57:28.417+00:00"},"s":"I","c":"NETWORK","id":23016,"ctx":"listener","msg":"Waiting for connections","attr":{"port":27017,"ssl":"off"}}
 {"t":{"$date":"2026-11-25T22:57:30.323+00:00"},"s":"I","c":"NETWORK","id":22943,"ctx":"listener","msg":"Connection accepted","attr":{"remote":"127.0.0.1:59462","uuid":{"uuid":{"$uuid":"a8393c5f-2ffb-48d2-862b-57c51e97e9b6"}},"connectionId":1,"connectionCount":1}}</pre>
 
 <p>Leia só o que importa. <code>s</code> é a <strong>severidade</strong>: <code>I</code> de <em>info</em>, <code>W</code> de <em>warning</em>, <code>E</code> de <em>error</em>, <code>F</code> de <em>fatal</em>. Quando algo dá errado, procure <code>"s":"E"</code>. <code>msg</code> é a mensagem em si: <code>MongoDB starting</code> ("começando"), <code>Waiting for connections</code> ("esperando conexões" — chegou ao ponto de estar pronto) e <code>Connection accepted</code> ("conexão aceita", com o endereço de quem conectou e a contagem de conexões). <code>attr</code> traz os detalhes: porta, pasta de dados, pid.</p>

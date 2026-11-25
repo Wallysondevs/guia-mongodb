@@ -309,7 +309,7 @@ ObjectId('6b0767f1d7e02bdc8c89b03d')</pre>
 
 <p>E o caminho de volta? O <code>mongoexport</code> grava um documento JSON por linha, sem os tipos — ótimo para planilha, ruim para restaurar. O <code>mongodump</code> grava BSON com os tipos — ótimo para backup, e é ele que você restaura com o <code>mongorestore</code>. A dupla certa para backup é <code>mongodump</code>/<code>mongorestore</code>; a dupla para interoperar é <code>mongoexport</code>/<code>mongoimport</code>. A saída real do <code>mongoexport</code> é esta:</p>
 
-<pre class="term">$ mongoexport --uri="mongodb://127.0.0.1:27017/loja" --collection=usuarios --limit=1
+<pre class="term">$ mongoexport --uri="mongodb://127.0.0.1:27019/loja" --collection=usuarios --limit=1
 2026-11-25T23:03:40.711+0000    connected to: mongodb://127.0.0.1:27019/loja
 {"_id":1,"nome":"Ana","idade":28,"cidade":"São Paulo","tags":["dev","leitura"],"vip":true}
 2026-11-25T23:03:40.724+0000    exported 1 record</pre>
