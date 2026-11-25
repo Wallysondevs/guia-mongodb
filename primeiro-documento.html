@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB insertOne — o primeiro documento | Guia MongoDB</title>
+<meta name="description" content="Como gravar o primeiro documento no MongoDB com insertOne(): a anatomia do documento, o _id automático, a resposta acknowledged, os tipos de valor e os erros reais explicados.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>O <span class="hl">primeiro documento</span></h1>
+
+<p class="intro">A <strong>Ana</strong> tem o banco <code>loja</code> e a coleção <code>clientes</code>, mas as duas coisas estão vazias — pastas abertas, sem ficha dentro. Chegou a hora de escrever a primeira. Na planilha, ela clicaria numa célula e digitaria; no MongoDB, ela entrega uma <strong>ficha inteira</strong> de uma vez: um objeto com os campos e os valores daquele cliente. A ficha se chama <strong>documento</strong>, e o comando que a guarda é o <code>insertOne()</code> — "inserir um". É o primeiro comando deste guia que <em>altera</em> o banco, e é onde a Ana descobre uma coisa que a planilha não tinha: o campo <code>_id</code>, que o MongoDB preenche sozinho e que faz cada ficha ser única para sempre.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um <strong>documento</strong> e por que ele se parece com uma ficha, não com uma linha de planilha.</li>
+  <li>A anatomia do documento: chaves, nome do campo, dois-pontos, valor, vírgula.</li>
+  <li>A anatomia do <code>insertOne()</code> e o que cada parêntese faz.</li>
+  <li>Como ler a resposta <code>{ acknowledged: true, insertedId: ... }</code>.</li>
+  <li>O <code>_id</code> que o MongoDB cria sozinho (<code>ObjectId</code>) e o que muda quando você escolhe o seu.</li>
+  <li>Por que documentos da mesma coleção podem ter campos diferentes.</li>
+  <li>A diferença entre <code>idade: 30</code> e <code>idade: "30"</code> — e como ela estraga consultas.</li>
+  <li>Como gravar vários documentos de uma vez com <code>insertMany()</code>.</li>
+  <li>Os três erros reais: <code>_id</code> repetido, texto solto no lugar do documento e <code>insertOne()</code> vazio.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>). As caixas "Experimente" rodam um simulador do <code>mongosh</code> no navegador, com o banco <code>loja</code> da lojinha.</p>
+
+<hr>
+
+<h2>1. A ideia: a ficha de cadastro preenchida</h2>
+
+<p>Pense na ficha de cadastro que a Ana usa no balcão. É um papel com linhas: nome, telefone, cidade. Quando um cliente novo aparece, ela pega uma ficha em branco e preenche. Se o cliente não tem telefone, ela deixa a linha vazia — ou risca a linha e escreve "não tem". O papel é o mesmo para todos, mas cada ficha preenchida é única: tem os dados daquela pessoa e mais nada.</p>
+
+<p>Um <strong>documento</strong> é essa ficha, em formato de texto que o computador entende. Os campos são os nomes das linhas; os valores são o que está escrito nelas. A diferença é que o documento não precisa ter todas as linhas: uma ficha pode ter <code>nome</code>, <code>idade</code> e <code>cidade</code>, e a outra pode ter só <code>nome</code> e <code>vip</code>. Isso não é desleixo — é o que permite guardar coisas diferentes na mesma gaveta sem inventar coluna vazia para todo mundo.</p>
+
+<p>O comando <code>insertOne()</code> ("inserir um") é o ato de colocar a ficha na pasta. Ele recebe <strong>o documento pronto</strong> e o guarda na coleção do banco atual. Se a coleção não existir, ele a cria; se o banco não existir, ele cria também. É por isso que esta aula é o "primeiro dado de verdade" do guia: antes dela, tudo era pasta vazia.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na ficha de papel</th><th>No documento do MongoDB</th></tr>
+<tr><td>O cabeçalho "Ficha de cliente"</td><td>O nome da coleção (<code>usuarios</code>)</td></tr>
+<tr><td>Uma ficha preenchida</td><td>Um documento: <code>{ nome: "Davi", idade: 41 }</code></td></tr>
+<tr><td>O nome da linha: "Nome"</td><td>O campo: <code>nome</code></td></tr>
+<tr><td>O que está escrito na linha</td><td>O valor: <code>"Davi"</code></td></tr>
+<tr><td>O número de protocolo carimbado</td><td>O <code>_id</code>, que o MongoDB preenche sozinho</td></tr>
+<tr><td>Arquivar a ficha na pasta</td><td><code>db.usuarios.insertOne({...})</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O documento: chaves, campos e valores</h2>
+
+<p>Um documento é um objeto JavaScript — a mesma coisa que você vê em JSON, com uma diferença de tipos que a aula <a href="json-bson.html">JSON e BSON</a> explica. Ele começa e termina com chaves <code>{ }</code>, e dentro vêm pares separados por vírgula:</p>
+
+<pre class="file" data-file="documento.js">{ nome: "Davi", idade: 41, cidade: "Curitiba" }</pre>
+
+<dl class="anatomy">
+  <dt>{ }</dt><dd>as <strong>chaves</strong> delimitam o documento. Tudo o que está entre elas é uma ficha só. Um documento vazio, <code>{}</code>, é uma ficha em branco — e o MongoDB aceita, guardando só o <code>_id</code>.</dd>
+  <dt>nome</dt><dd>o <strong>nome do campo</strong>. Vai sem aspas quando é uma palavra simples. Maiúscula e minúscula contam: <code>Nome</code> seria outro campo.</dd>
+  <dt>:</dt><dd>o <strong>dois-pontos</strong> liga o campo ao valor. É o sinal de "vale". Sinal de igual (<code>=</code>) não serve aqui: ele significa outra coisa em JavaScript (seção 10 da aula <a href="find.html">find()</a>).</dd>
+  <dt>"Davi"</dt><dd>o <strong>valor</strong> do campo, entre aspas porque é texto. Sem aspas, o MongoDB procuraria uma variável chamada <code>Davi</code> e o shell daria erro.</dd>
+  <dt>,</dt><dd>a <strong>vírgula</strong> separa um par do próximo. Sem ela, o JavaScript não entende onde um valor termina e o outro começa.</dd>
+  <dt>41</dt><dd>um valor <strong>numérico</strong>, sem aspas. Número serve para contas, comparações de maior e menor e ordenação — o texto não.</dd>
+</dl>
+
+<p>Repare no que <strong>não</strong> aparece: não há <code>_id</code>. A Ana não escolheu um identificador, e o MongoDB vai criar um para ela na hora de gravar. É o que você vai ver na seção 4.</p>
+
+<hr>
+
+<h2>3. <code>insertOne()</code>: pondo a ficha na pasta</h2>
+
+<p>O comando completo tem três pedaços antes dos parênteses: o banco, a coleção e o método. É a mesma estrutura do <code>find()</code> que você já conhece, só que em vez de buscar, ele grava.</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.insertOne({ nome: "Davi", idade: 41, cidade: "Curitiba" })</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco atual</strong> — o do prompt. Aqui, <code>loja</code>. Se o prompt estiver em outro banco, a ficha vai para lá, e é assim que metade dos dados "desaparece".</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> onde a ficha será guardada. O ponto significa "dentro de". Se ela não existir, é criada agora (aula <a href="primeira-colecao.html">A Primeira Coleção</a>).</dd>
+  <dt>.insertOne</dt><dd>o <strong>método</strong>: "insira <em>um</em> documento". O "One" do nome é uma promessa: este método grava exatamente um documento, nem zero nem dois.</dd>
+  <dt>( )</dt><dd>os parênteses <strong>chamam</strong> o método. Dentro deles vai o documento — o único argumento obrigatório.</dd>
+  <dt>{ ... }</dt><dd>o <strong>documento</strong>, com os campos e valores da ficha. Vai sem aspas em volta: o objeto é escrito ali mesmo, não é o nome de uma variável.</dd>
+</dl>
+
+<pre class="term">$ mongosh --quiet loja
+loja> db.usuarios.insertOne({ nome: "Davi", idade: 41, cidade: "Curitiba" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b0767f190e067317189b03d')
+}
+loja> db.usuarios.countDocuments()
+4</pre>
+
+<p>Três fichas viraram quatro. Antes de qualquer explicação sobre a resposta, vale ver o resultado de verdade: o <code>find()</code> mostra a ficha como ela ficou guardada.</p>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "Curitiba" })
+[
+  {
+    _id: ObjectId('6b0767f190e067317189b03d'),
+    nome: 'Davi',
+    idade: 41,
+    cidade: 'Curitiba'
+  }
+]</pre>
+
+<p>A ficha está lá, com um campo a mais: <code>_id</code>, com um <code>ObjectId</code> de 24 caracteres. O MongoDB criou esse campo porque nenhum documento pode existir sem identificador — é por ele que o banco sabe qual ficha é qual. Repare também nas aspas: os textos saíram em <strong>aspas simples</strong>, que é como o <code>mongosh</code> formata. Você digitou com aspas duplas e o valor é o mesmo.</p>
+
+<div class="trymongosh" data-goal="cmd:insertOne out:nome: 'Ana'">
+<p class="try-task"><strong>Missão:</strong> a coleção <code>clientes</code> está vazia. Grave a <strong>Ana</strong>, de São Paulo, e busque para ver a ficha com o <code>_id</code> que o MongoDB criou.</p>
+<pre class="script" data-file="mongosh">db.clientes.find()</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertOne({ nome: "Ana", cidade: "São Paulo" })
+db.clientes.find()</pre>
+</div>
+
+<hr>
+
+<h2>4. Lendo a resposta: <code>acknowledged</code> e <code>insertedId</code></h2>
+
+<p>O <code>insertOne()</code> não devolve o documento: devolve um <strong>recibo</strong>. Duas informações, e as duas importam.</p>
+
+<ul>
+  <li><code>acknowledged: true</code> — "confirmado". Quer dizer que o <strong>servidor</strong> recebeu e gravou. Se você tivesse pedido para gravar sem confirmação (existe essa opção), viria <code>false</code> e você não saberia se deu certo. No dia a dia, sempre <code>true</code>.</li>
+  <li><code>insertedId</code> — o identificador da ficha que acabou de entrar. Quando você não escolhe o <code>_id</code>, vem um <code>ObjectId('...')</code>. Quando escolhe, vem o valor que você deu.</li>
+</ul>
+
+<p>O <code>ObjectId</code> merece uma pausa. Ele parece um código aleatório, mas é montado: os primeiros caracteres vêm da data e hora da criação, o meio identifica a máquina e o processo, e o fim é um contador. Isso quer dizer que dois <code>ObjectId</code> criados no mesmo servidor nunca se repetem, e que dá para descobrir <em>quando</em> uma ficha nasceu só olhando o identificador. Os detalhes estão na aula <a href="_id.html">O Campo _id</a>.</p>
+
+<p>O recibo serve para o programa que chamou o comando, não para os seus olhos: num script, você guarda o <code>insertedId</code> numa variável para usar depois — por exemplo, para criar um pedido que aponta para aquele cliente. No <code>mongosh</code> interativo, ele fica só na tela.</p>
+
+<hr>
+
+<h2>5. Escolhendo o <code>_id</code> você mesmo</h2>
+
+<p>O <code>_id</code> é obrigatório, mas não é obrigatoriamente um <code>ObjectId</code>. Você pode escrevê-lo no documento, com qualquer valor: número, texto, até um objeto. Se você fornecer, o MongoDB respeita e não cria outro. É o que a Ana faz quando quer que o identificador tenha sentido para ela — o número do cadastro no caderno, por exemplo:</p>
+
+<pre class="term">loja> db.usuarios.insertOne({ _id: 4, nome: "Elisa", idade: 37, cidade: "Recife" })
+{ acknowledged: true, insertedId: 4 }
+loja> db.usuarios.findOne({ _id: 4 })
+{ _id: 4, nome: 'Elisa', idade: 37, cidade: 'Recife' }</pre>
+
+<p>Repare na resposta: <code>insertedId: 4</code>, sem <code>ObjectId</code>. E na saída do <code>findOne</code>, a ficha inteira cabe numa linha só — o <code>mongosh</code> faz isso quando o documento é curto. O <code>_id: 4</code> aparece primeiro porque o MongoDB sempre põe o identificador no começo.</p>
+
+<p>Escolher o <code>_id</code> tem um preço e um benefício. O benefício é o controle: números sequenciais são fáceis de lembrar e de citar por telefone. O preço é que <strong>você</strong> passa a garantir a unicidade — e, se dois clientes receberem o mesmo número, o segundo <code>insertOne</code> falha com erro (seção 10). Com o <code>ObjectId</code> automático, essa briga não existe. Na dúvida, deixe o MongoDB escolher.</p>
+
+<div class="trymongosh" data-goal="cmd:insertOne out:insertedId: 3">
+<p class="try-task"><strong>Missão:</strong> cadastre a <strong>Carla</strong> com o identificador <strong>3</strong>, escolhido por você — e confira no recibo que o <code>insertedId</code> é <code>3</code>, não um <code>ObjectId</code>.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertOne({ nome: "Carla" })</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertOne({ _id: 3, nome: "Carla" })</pre>
+</div>
+
+<hr>
+
+<h2>6. Documentos diferentes na mesma coleção</h2>
+
+<p>Na planilha, a coluna vale para a aba inteira: se um cliente tem telefone e outro não, a coluna existe e fica vazia. No MongoDB, o campo que não existe simplesmente não ocupa espaço e não aparece. Duas fichas da mesma coleção podem ter formatos diferentes:</p>
+
+<pre class="file" data-file="fichas.js">// ficha 1: cliente comum
+{ nome: "Ana", idade: 28, cidade: "São Paulo" }
+
+// ficha 2: cliente com o campo vip, que a primeira não tem
+{ nome: "Bruno", idade: 34, cidade: "Rio de Janeiro", vip: true }
+
+// ficha 3: com um objeto dentro do campo endereco
+{ nome: "Carla", idade: 25, endereco: { cidade: "São Paulo", cep: "01000-000" } }</pre>
+
+<p>Isso é o que se chama de <em>esquema flexível</em>: o banco não impõe uma lista de campos. A consequência boa é que você pode evoluir sem migrar tudo — um campo novo entra nas fichas novas e as antigas continuam válidas. A consequência ruim é que a disciplina passa a ser sua: se metade das fichas usa <code>cidade</code> e a outra metade usa <code>endereco.cidade</code>, as consultas ficam complicadas e alguém vai errar. No nível 2, o MongoDB oferece validação de esquema para quem precisa de regra fixa.</p>
+
+<p>O campo que guarda outro objeto (<code>endereco</code>) é assunto da aula <a href="campos-aninhados.html">Documentos Aninhados</a>. Aqui basta saber que ele existe e que se consulta com ponto: <code>{ "endereco.cidade": "São Paulo" }</code>.</p>
+
+<hr>
+
+<h2>7. Número ou texto: a diferença que morde</h2>
+
+<p>Este é o erro silencioso mais comum de quem começa. <code>41</code> é um número; <code>"41"</code> é um texto com dois caracteres. Para os olhos, são iguais. Para o MongoDB, são coisas de tipos diferentes — e a diferença aparece na hora de comparar e ordenar.</p>
+
+<pre class="term">loja> db.usuarios.insertOne({ nome: "Fabi", idade: "30" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b0767f390e067317189b03e')
+}
+loja> db.usuarios.findOne({ nome: "Fabi" })
+{
+  _id: ObjectId('6b0767f390e067317189b03e'),
+  nome: 'Fabi',
+  idade: '30'
+}</pre>
+
+<p>Olhe as aspas em volta do <code>30</code>: <code>idade: '30'</code>. A Ana digitou o número entre aspas e o MongoDB gravou um texto, sem reclamar — o comando respondeu <code>acknowledged: true</code> e ela seguiu feliz. Dias depois, a busca <code>{ idade: { $gt: 25 } }</code> (aula <a href="op-numeros.html">$gt e $lt</a>) não traz a Fabi, porque texto não entra em comparação de número. E o <code>sort({ idade: 1 })</code> joga os textos para o fim da lista.</p>
+
+<p>O contador com filtro de tipo mostra o estrago. Na coleção com seis fichas, quantas têm a idade como número?</p>
+
+<pre class="term">loja> db.usuarios.countDocuments({ idade: { $type: "number" } })
+5
+loja> db.usuarios.countDocuments()
+6</pre>
+
+<p>Seis documentos, cinco com número. A Fabi é a exceção — e é justamente a ficha que vai dar problema. A regra é simples de decorar: <strong>número não leva aspas; texto leva</strong>. Se é para somar, comparar tamanho ou ordenar, é número. Se é CEP, telefone ou número de documento, é texto (porque o zero à esquerda importa e não há conta a fazer).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Valor</th><th>Tipo</th><th>Serve para</th></tr>
+<tr><td><code>41</code></td><td>número inteiro</td><td>idade, quantidade, estoque — contas e comparações</td></tr>
+<tr><td><code>49.9</code></td><td>número decimal</td><td>preço, peso, nota — sempre com ponto, nunca vírgula</td></tr>
+<tr><td><code>"41"</code></td><td>texto</td><td>CEP, telefone, número de documento — zero à esquerda importa</td></tr>
+<tr><td><code>true</code></td><td>booleano</td><td>vip, ativo, pago — sem aspas</td></tr>
+<tr><td><code>null</code></td><td>nulo</td><td>"existe, mas não tem valor" — diferente de campo que não existe</td></tr>
+<tr><td><code>[ "dev", "leitura" ]</code></td><td>array</td><td>lista de tags, itens de um pedido (aula <a href="arrays-campos.html">Arrays</a>)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>8. Vários de uma vez: <code>insertMany()</code></h2>
+
+<p>Quando há mais de uma ficha, o <code>insertOne()</code> obriga a repetir o comando. O <code>insertMany()</code> ("inserir muitos") recebe uma <strong>lista</strong> de documentos — entre colchetes, separados por vírgula — e grava todos de uma vez. É mais rápido porque é uma viagem só até o servidor, em vez de uma por ficha.</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.insertMany([
+  { nome: "Fabi", idade: 30, cidade: "Niterói" },
+  { nome: "Gil", idade: 22, cidade: "Santos" }
+])</pre>
+
+<pre class="term">loja> db.usuarios.insertMany([{ nome: "Fabi", idade: 30, cidade: "Niterói" }, { nome: "Gil", idade: 22, cidade: "Santos" }])
+{
+  acknowledged: true,
+  insertedIds: {
+    '0': ObjectId('6b0766a24059a8395189b03e'),
+    '1': ObjectId('6b0766a24059a8395189b03f')
+  }
+}</pre>
+
+<p>A resposta muda de <code>insertedId</code> (singular) para <code>insertedIds</code> (plural), com uma lista em que cada posição é o identificador de um documento. As chaves <code>'0'</code> e <code>'1'</code> são as posições na lista que você mandou: o primeiro documento virou <code>'0'</code>, o segundo <code>'1'</code>.</p>
+
+<p>Uma diferença de comportamento importante: por padrão, o <code>insertMany()</code> é <strong>ordenado</strong>. Se o terceiro documento da lista der erro, os dois primeiros ficam gravados e o resto não é processado. Existe a opção <code>{ ordered: false }</code>, que tenta todos e devolve a lista de erros no fim — útil ao importar arquivos grandes (aula <a href="insertMany.html">insertMany()</a>).</p>
+
+<hr>
+
+<h2>9. Conferindo o que entrou</h2>
+
+<p>Depois de gravar, confira. Não porque o MongoDB mente, mas porque o documento pode ter ficado diferente do que você imaginou: uma aspa a mais, um campo com nome trocado, um número que virou texto. As duas leituras básicas são o <code>find()</code> (a lista) e o <code>findOne()</code> (uma ficha), com aula própria em <a href="find.html">find()</a> e <a href="findOne.html">findOne()</a>.</p>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "Curitiba" })
+[
+  {
+    _id: ObjectId('6b0767f190e067317189b03d'),
+    nome: 'Davi',
+    idade: 41,
+    cidade: 'Curitiba'
+  }
+]
+loja> db.usuarios.findOne({ nome: "Fabi" })
+{
+  _id: ObjectId('6b0767f390e067317189b03e'),
+  nome: 'Fabi',
+  idade: '30'
+}</pre>
+
+<p>O <code>find()</code> sempre devolve lista, mesmo com um resultado só; o <code>findOne()</code> devolve o documento direto. E note que o <code>findOne()</code> da Fabi mostra a idade entre aspas: é a conferência que revela o erro de tipo da seção 7 antes que ele vire problema.</p>
+
+<p>Uma dica de ordem de trabalho: grave, confira com <code>findOne()</code>, e só então siga. Em um minuto você evita uma hora de procurar "por que a consulta não acha a Fabi".</p>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>As três mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0. Uma delas é o erro mais famoso do MongoDB; outra é pior, porque não é erro nenhum.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>_id</code> repetido</strong>
+<p>A coleção já tem uma ficha com <code>_id: 1</code> e a Ana tenta gravar outra:</p>
+<pre class="term">$ mongosh --quiet loja
+loja> db.usuarios.insertOne({ _id: 1, nome: "Davi" })
+Uncaught MongoServerError: E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }</pre>
+<p><code>duplicate key error</code> é "erro de chave duplicada": o campo <code>_id</code> é único por definição, e o índice <code>_id_</code> recusou a segunda ficha com o mesmo número. O <code>E11000</code> é o código do erro — você vai vê-lo muitas vezes na vida. A correção é escolher outro <code>_id</code> ou deixar o MongoDB gerar o <code>ObjectId</code>, não escrevendo o campo.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — texto solto no lugar do documento</strong>
+<p>Este é o mais traiçoeiro: <strong>não dá erro</strong>. A Ana escreve o nome sem as chaves:</p>
+<pre class="term">loja> db.usuarios.insertOne("Ana")
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b0766af27cb93083d89b03d')
+}
+loja> db.usuarios.findOne({ "0": "A" })
+{
+  '0': 'A',
+  '1': 'n',
+  '2': 'a',
+  _id: ObjectId('6b0766af27cb93083d89b03d')
+}</pre>
+<p>O <code>mongosh</code> aceitou o texto e o transformou num documento com um campo para cada letra: <code>'0': 'A'</code>, <code>'1': 'n'</code>, <code>'2': 'a'</code>. A ficha entrou na coleção, com recibo e tudo, e não serve para nada. A lição: o argumento do <code>insertOne()</code> é sempre um objeto entre chaves. Se você viu um documento com campos numéricos, é isso que aconteceu.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>insertOne()</code> sem documento</strong>
+<p>Os parênteses vazios não têm o que gravar:</p>
+<pre class="term">loja> db.usuarios.insertOne()
+Uncaught MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Collection.insertOne)</pre>
+<p>"Missing required argument at position 0" — falta o argumento obrigatório na primeira posição. O parêntese final <code>(Collection.insertOne)</code> diz que o comando pertence a uma coleção. Se você quer uma ficha em branco de verdade, escreva as chaves vazias: <code>db.usuarios.insertOne({})</code> — o MongoDB grava e cria o <code>_id</code>.</p>
+</div>
+
+<hr>
+
+<h2>11. Formas diferentes de gravar a mesma ficha</h2>
+
+<p>Há mais de um caminho para o mesmo documento, e cada um serve a um momento. Conhecer os três ajuda a ler código dos outros — e a escolher o certo quando a lista cresce.</p>
+
+<pre class="file" data-file="formas.js">// 1) um documento, direto no comando
+db.usuarios.insertOne({ nome: "Davi", idade: 41 })
+
+// 2) o documento numa variável, e a variável no comando
+const ficha = { nome: "Elisa", idade: 37 }
+db.usuarios.insertOne(ficha)
+
+// 3) vários documentos de uma vez
+db.usuarios.insertMany([{ nome: "Fabi", idade: 30 }, { nome: "Gil", idade: 22 }])</pre>
+
+<p>A forma 2 é a que aparece em código de verdade: o documento é montado por um programa (com os dados que vieram de um formulário) e passado pronto para o <code>insertOne()</code>. O <code>mongosh</code> aceita <code>const</code> e <code>let</code>, e a variável continua valendo na linha seguinte, como você viu na aula da coleção.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Quantos documentos</th><th>Quando usar</th></tr>
+<tr><td><code>insertOne({...})</code></td><td>1</td><td>uma ficha, vinda de um formulário ou digitada</td></tr>
+<tr><td><code>insertOne(variavel)</code></td><td>1</td><td>script que monta o documento antes</td></tr>
+<tr><td><code>insertMany([...])</code></td><td>vários</td><td>importar uma lista; seed de dados de teste</td></tr>
+<tr><td><code>insertMany([...], { ordered: false })</code></td><td>vários</td><td>importação em que um erro não deve parar o resto</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:idade: 30(,|\s|$) semerro">
+<p class="try-task"><strong>Missão final:</strong> o código abaixo grava a Fabi com a idade como <strong>texto</strong> (veja as aspas em <code>"30"</code>). Grave de novo, agora com a idade como <strong>número</strong>, e confira a ficha com <code>findOne()</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertOne({ nome: "Fabi", idade: "30" })
+db.usuarios.findOne({ nome: "Fabi" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ nome: "Fabi", idade: 30 })
+db.usuarios.findOne({ nome: "Fabi" })</pre>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th></tr>
+<tr><td><code>db.col.insertOne({...})</code></td><td>grava um documento e devolve o recibo</td></tr>
+<tr><td><code>db.col.insertMany([...])</code></td><td>grava uma lista de documentos</td></tr>
+<tr><td><code>{ _id: 4, ... }</code></td><td>identificador escolhido por você (único!)</td></tr>
+<tr><td><code>ObjectId('...')</code></td><td>identificador gerado pelo MongoDB</td></tr>
+<tr><td><code>acknowledged: true</code></td><td>o servidor confirmou a gravação</td></tr>
+<tr><td><code>insertedId</code> / <code>insertedIds</code></td><td>o identificador do documento (ou de cada um)</td></tr>
+<tr><td><code>db.col.findOne({...})</code></td><td>confere a ficha como ficou gravada</td></tr>
+<tr><td><code>db.col.countDocuments()</code></td><td>conta as fichas da coleção</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o MongoDB faz quando você grava um documento sem o campo <code>_id</code>?</p><label><input type="radio" name="q1"> recusa a gravação e pede o <code>_id</code></label><label><input type="radio" name="q1"> cria um <code>ObjectId</code> automaticamente e grava</label><label><input type="radio" name="q1"> grava com <code>_id: null</code></label><label><input type="radio" name="q1"> usa o campo <code>nome</code> como identificador</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual desses documentos guarda a idade como <strong>número</strong>?</p><label><input type="radio" name="q2"> <code>{ idade: "41" }</code></label><label><input type="radio" name="q2"> <code>{ idade: '41' }</code></label><label><input type="radio" name="q2"> <code>{ idade: 41 }</code></label><label><input type="radio" name="q2"> <code>{ idade: "quarenta e um" }</code></label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Você tenta gravar <code>{ _id: 1, nome: "Davi" }</code> numa coleção que já tem <code>_id: 1</code>. O que acontece?</p><label><input type="radio" name="q3"> o documento é mesclado com o antigo</label><label><input type="radio" name="q3"> o MongoDB troca o <code>_id</code> por um novo automaticamente</label><label><input type="radio" name="q3"> grava os dois, e o mais novo vale</label><label><input type="radio" name="q3"> falha com <code>E11000 duplicate key error</code>, porque o <code>_id</code> é único</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="insertOne">({ nome: "Davi", idade: 41 })        <!-- grava uma ficha só --></div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Um documento é a ficha: um objeto entre <code>{ }</code> com pares <code>campo: valor</code> separados por vírgula.</li>
+  <li><code>db.colecao.insertOne({...})</code> grava um documento e cria banco e coleção se faltarem.</li>
+  <li>A resposta é um recibo: <code>acknowledged: true</code> e <code>insertedId</code>.</li>
+  <li>Sem <code>_id</code>, o MongoDB cria um <code>ObjectId</code>; com <code>_id</code>, respeita o seu valor — que precisa ser único.</li>
+  <li>Documentos da mesma coleção podem ter campos diferentes: o esquema é flexível, e a disciplina é sua.</li>
+  <li>Número sem aspas, texto com aspas: <code>41</code> e <code>"41"</code> são tipos diferentes, e a consulta por número não acha o texto.</li>
+  <li><code>insertMany([...])</code> grava vários e devolve <code>insertedIds</code> com a posição de cada um.</li>
+  <li><code>E11000 duplicate key error</code> é <code>_id</code> repetido; texto solto no <code>insertOne()</code> vira um documento com campos <code>'0'</code>, <code>'1'</code>, <code>'2'</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
