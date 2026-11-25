@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<base href="../">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulador do mongosh — teste interno | Guia MongoDB</title>
+<meta name="description" content="Página interna do guia: seis caixas Experimente (uma delas de propósito com erro) para conferir a saída do simulador do mongosh, o prompt e a verificação de missão.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Teste interno do <span class="hl">simulador do mongosh</span></h1>
+<p class="intro">A Ana já sabe que o mongosh é a janela por onde se conversa com o MongoDB, mas ela não quer instalar nada para treinar. Esta página existe para isso: seis caixas "Experimente" que rodam o simulador do guia no próprio navegador. A primeira busca, a segunda conta, a terceira mostra só um campo, a quarta altera vários documentos de uma vez, a quinta é de propósito uma caixa que termina em erro e a sexta mostra os comandos do próprio shell. Cada caixa começada do zero tem o mesmo banco padrão — o banco <code>loja</code>, com as coleções <code>usuarios</code>, <code>produtos</code> e <code>pedidos</code> — e o botão <em>Resetar banco</em> devolve tudo ao ponto de partida.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+<li>O que a caixa do simulador faz quando você clica em <em>Rodar</em>.</li>
+<li>Por que o prompt muda de <code>loja&gt;</code> para <code>... </code> no meio de um comando.</li>
+<li>Como ler a saída de um <code>find()</code> com vários documentos.</li>
+<li>Por que a contagem aparece como um número solto, sem colchetes.</li>
+<li>O que a projeção faz com o campo <code>_id</code>.</li>
+<li>Como o <code>updateMany()</code> informa quantos documentos casaram e quantos mudaram.</li>
+<li>Como reconhecer o erro de chave duplicada <code>E11000</code>.</li>
+<li>Que <code>show collections</code> é comando do shell, não do banco.</li>
+<li>Como a missão de cada caixa é conferida pela saída, não pelo texto do código.</li>
+<li>Que simular não é o mesmo que executar no servidor de verdade.</li>
+</ul>
+</div>
+
+<hr>
+
+<h2>1. A primeira caixa: buscar um documento</h2>
+
+<p>O comando mais usado do MongoDB é o <code>find()</code>. Ele recebe um filtro — um objeto JavaScript com o nome do campo e o valor procurado — e devolve os documentos que casam com esse filtro. A caixa abaixo começa com <code>find({})</code>, que é o filtro vazio: casa com todos os documentos da coleção. A missão pede outra coisa: um filtro pelo campo <code>nome</code>.</p>
+
+<dl class="anatomy">
+<dt>db</dt><dd>o banco de dados atual. Aqui ele é o <code>loja</code>, o mesmo do prompt.</dd>
+<dt>.usuarios</dt><dd>a coleção, ou seja, a gaveta onde ficam os documentos dos clientes.</dd>
+<dt>.find()</dt><dd>o método que busca. Sem argumento nenhum, devolve tudo.</dd>
+<dt>({ nome: "Ana" })</dt><dd>o filtro: só os documentos em que o campo <code>nome</code> vale <code>Ana</code>.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test&gt; use loja
+switched to db loja
+loja&gt; db.usuarios.find({ nome: "Ana" })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+</pre>
+
+<div class="trymongosh" data-goal="cmd:find\(\{\s*nome semerro">
+<p class="try-task"><strong>Missão:</strong> troque o filtro vazio por um filtro pelo campo <code>nome</code> e clique em Rodar. A caixa só aceita um <code>find()</code> com filtro por <code>nome</code> e sem erro.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ nome: "Ana" })</pre>
+</div>
+
+<p>Repare em três coisas na saída. Primeiro, o resultado vem entre colchetes: é sempre uma lista, mesmo quando tem um documento só. Segundo, as chaves aparecem sem aspas e os textos aparecem com aspas simples, porque o mongosh mostra o documento no formato dele, e não no formato em que você digitou. Terceiro, o campo <code>_id</code> aparece mesmo sem você ter pedido: ele é a identidade do documento e o MongoDB o cria sozinho.</p>
+
+<h2>2. Contar sem baixar os documentos</h2>
+
+<p>Quando a pergunta é "quantos", não é preciso trazer os documentos para a tela. O <code>countDocuments()</code> recebe o mesmo filtro do <code>find()</code> e devolve um número. A diferença parece pequena numa coleção de três documentos, mas numa coleção de um milhão ela é a diferença entre trafegar alguns bytes e trafegar o banco inteiro pela rede.</p>
+
+<pre class="term">loja&gt; db.usuarios.countDocuments({ cidade: "São Paulo" })
+2
+</pre>
+
+<div class="trymongosh" data-goal="outre:^2\s*$ semerro">
+<p class="try-task"><strong>Missão:</strong> conte os clientes de <code>São Paulo</code> com <code>countDocuments()</code>. O simulador aceita a resposta 2 sozinha na última linha e sem erro.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+</div>
+
+<p>O número aparece sozinho, sem colchetes, porque não é um documento: é um valor escalar. Essa é uma das primeiras confusões de quem começa — achar que toda resposta do banco é uma lista. Não é: cada método devolve o tipo que faz sentido para ele, e o simulador imita o formato exato dessa devolução.</p>
+
+<h2>3. Projeção: escolher os campos que voltam</h2>
+
+<p>O segundo argumento do <code>find()</code> é a projeção. Com <code>{ nome: 1, _id: 0 }</code> você diz "quero só o campo <code>nome</code> e não quero o <code>_id</code>". O <code>1</code> inclui, o <code>0</code> exclui, e não se mistura inclusão com exclusão na mesma projeção — exceto o <code>_id</code>, que é a única exceção permitida.</p>
+
+<div class="trymongosh" data-goal="outre:^\s*\[\s*\{ nome: 'Ana' \} semerro">
+<p class="try-task"><strong>Missão:</strong> mostre só o campo <code>nome</code>, sem o <code>_id</code>. A caixa aceita a lista em que cada documento tem apenas <code>nome</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({}, { nome: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}, { nome: 1, _id: 0 })</pre>
+</div>
+
+<p>Sem o <code>_id: 0</code> o identificador continua na saída, porque ele é incluído por padrão. Com a projeção completa, cada documento cabe numa linha e a lista toda aparece compacta entre colchetes. Projetar é economia: menos campos, menos bytes, menos memória para o mesmo número de documentos.</p>
+
+<h2>4. Alterar vários documentos de uma vez</h2>
+
+<p>Para escrever, o comando é <code>updateMany()</code>: primeiro o filtro, depois a alteração, e a alteração sempre com um operador — <code>$set</code> troca o valor, <code>$inc</code> soma. A resposta é um objeto com cinco campos, e os dois mais importantes são <code>matchedCount</code> (quantos documentos casaram com o filtro) e <code>modifiedCount</code> (quantos realmente mudaram). Um documento que já estava com o valor pedido conta como casado e não como modificado.</p>
+
+<div class="trymongosh" data-goal="outre:modifiedCount: 3 semerro">
+<p class="try-task"><strong>Missão:</strong> some um ano na idade de <strong>todos</strong> os clientes, em um comando só. A caixa aceita a resposta em que três documentos foram modificados.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateMany({ cidade: "São Paulo" }, { $inc: { idade: 1 } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateMany(
+  {},
+  { $inc: { idade: 1 } }
+)</pre>
+</div>
+
+<p>O comando da solução ocupa três linhas, e o simulador mostra o prompt de continuação <code>... </code> nas duas últimas, exatamente como o mongosh faz: enquanto os parênteses não fecham, o shell espera. Filtro vazio <code>{}</code> casa com todos os documentos da coleção, então os três clientes são somados.</p>
+
+<div class="cenario">
+<p><strong>Quando dá errado:</strong> esquecer o operador e passar o documento inteiro.</p>
+<pre class="term">loja&gt; db.usuarios.updateMany({}, { idade: 30 })
+Uncaught MongoInvalidArgumentError: Update document requires atomic operators
+</pre>
+<p>O MongoDB não sabe se você quer substituir o documento ou trocar um campo. Sem <code>$set</code>, <code>$inc</code> e companhia, ele recusa a alteração em vez de adivinhar.</p>
+</div>
+
+<div class="cenario">
+<p><strong>Quando dá errado:</strong> tentar mudar o <code>_id</code>.</p>
+<pre class="term">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $set: { _id: 9 } })
+Uncaught MongoServerError: Performing an update on the path '_id' would modify the immutable field '_id'
+</pre>
+<p>O <code>_id</code> é imutável: para trocar a identidade de um documento, o caminho é inserir outro e remover o antigo.</p>
+</div>
+
+<div class="cenario">
+<p><strong>Quando dá errado:</strong> somar em um campo de texto.</p>
+<pre class="term">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $inc: { nome: 1 } })
+Uncaught MongoServerError: Cannot apply $inc to a value of non-numeric type. {_id: 1} has the field 'nome' of non-numeric type string
+</pre>
+<p><code>$inc</code> é soma, e soma precisa de número. O campo <code>nome</code> guarda texto, então o banco recusa a operação e diz qual documento e qual campo causaram o problema.</p>
+</div>
+
+<h2>5. De propósito: a caixa que termina em erro</h2>
+
+<p>Esta caixa existe para provar que o simulador mostra o erro de verdade, em vermelho, e que a missão consegue exigir um erro. O banco padrão já tem um documento com <code>_id: 1</code> (a Ana). Inserir outro documento com o mesmo <code>_id</code> viola o índice único que todo coleção tem no <code>_id</code>, e o servidor responde com <code>E11000 duplicate key error</code>.</p>
+
+<div class="trymongosh" data-goal="erro:E11000">
+<p class="try-task"><strong>Missão:</strong> provoque o erro de chave duplicada. A caixa aceita uma execução que termina com a mensagem <code>E11000 duplicate key error</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertOne({ nome: "Zeca" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ _id: 1, nome: "Zeca" })</pre>
+</div>
+
+<pre class="term">loja&gt; db.usuarios.insertOne({ _id: 1, nome: "Zeca" })
+Uncaught MongoServerError: E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }
+</pre>
+
+<p>Leia a mensagem por partes: <code>loja.usuarios</code> é o banco e a coleção, <code>index: _id_</code> é o índice que recusou a gravação e <code>dup key: { _id: 1 }</code> é o valor repetido. O <code>Uncaught</code> no começo quer dizer que o erro subiu até o shell sem ninguém tratá-lo. Nada foi gravado: o documento que já existia continua intacto.</p>
+
+<h2>6. Comandos do shell: listar as coleções</h2>
+
+<p>Nem tudo que se digita no mongosh é JavaScript do banco. <code>show collections</code>, <code>show dbs</code>, <code>use</code> e <code>db</code> são comandos do próprio shell, atalhos que o mongosh resolve antes de falar com o servidor. A caixa abaixo pede a lista das coleções do banco <code>loja</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<thead><tr><th>Comando</th><th>O que faz</th></tr></thead>
+<tbody>
+<tr><td><code>show collections</code></td><td>lista as coleções do banco atual, uma por linha</td></tr>
+<tr><td><code>show dbs</code></td><td>lista os bancos de dados e o tamanho de cada um</td></tr>
+<tr><td><code>db</code></td><td>mostra o nome do banco atual</td></tr>
+<tr><td><code>use loja</code></td><td>troca o banco atual e muda o prompt</td></tr>
+<tr><td><code>it</code></td><td>continua o cursor quando a saída passa de 20 documentos</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:pedidos\s+produtos\s+usuarios semerro">
+<p class="try-task"><strong>Missão:</strong> liste as coleções do banco atual. A caixa aceita as três coleções na ordem em que o shell mostra.</p>
+<pre class="script" data-file="mongosh">db.usuarios.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">show collections</pre>
+</div>
+
+<p>A saída tem uma linha por coleção, sem colchetes, sem chaves e sem aspas: é texto do shell, não documento do banco. Se você criar uma coleção nova com <code>db.nova.insertOne({})</code>, ela passa a aparecer nessa lista — e o botão <em>Resetar banco</em> a remove, porque cada caixa começa do banco padrão.</p>
+
+<h2>7. O que o simulador não faz</h2>
+
+<p>Um simulador honesto começa dizendo o que não imita. O banco daqui vive na memória da página: ele não guarda nada depois que você fecha a aba, não conversa com o servidor e não tem disco, transações, réplica nem <em>sharding</em>. O formatador da saída foi calibrado contra o mongosh 2.5.6 de verdade — inclusive o ponto em que uma linha quebra em duas —, mas o motor de consultas é uma reimplementação didática: ele cobre o que as aulas usam e recusa o resto com uma mensagem clara, em vez de inventar uma resposta parecida.</p>
+
+<p>Três decisões merecem ser ditas em voz alta. A primeira: o <code>ObjectId()</code> gerado pelo simulador tem o formato certo e o contador certo, mas os 24 dígitos não são os do seu servidor — por isso a comparação em <code>tools/testar-sim.js</code> mascara esse trecho. A segunda: o tamanho em disco que o <code>show dbs</code> mostra é inventado; o formato (duas casas, <code>KiB</code>) é fiel, o número não. A terceira: a ordem dos grupos de um <code>$group</code> não é garantida nem no MongoDB real; se a ordem importar para a aula, use <code>$sort</code> depois do <code>$group</code> e a saída fica estável nos dois.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<thead><tr><th>O simulador faz</th><th>O simulador não faz</th></tr></thead>
+<tbody>
+<tr><td>find, findOne, projeção, sort, skip, limit, count</td><td>transações, sessões e <em>change streams</em></td></tr>
+<tr><td>insertOne, insertMany, updateOne, updateMany, replaceOne, deleteOne, deleteMany</td><td>índices de texto, geográficos, <em>wildcard</em> e <em>TTL</em> de verdade</td></tr>
+<tr><td>aggregate com match, group, project, sort, limit, skip, count, unwind, addFields</td><td>lookup, facet, grafo, janelas e <em>mapReduce</em></td></tr>
+<tr><td>createIndex, getIndexes, dropIndex, drop e o erro de índice único</td><td>explain() com o plano real do servidor</td></tr>
+<tr><td>prompt do banco, continuação, <code>it</code>, <code>show dbs</code>, <code>show collections</code>, <code>use</code></td><td>autenticação, usuários, papéis e réplica</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Quando a aula precisar de algo dessa segunda coluna, o caminho é o laboratório: as saídas de <code>pre.term</code> saem de um mongod 8.0.4 de verdade, e o simulador só entra nas caixas "Experimente", onde o aluno digita e vê o resultado na hora. A regra prática é simples: se a caixa precisa de <code>explain()</code> ou de <code>$lookup</code>, a aula está pedindo demais do simulador — troque por um comando equivalente e explique a diferença no texto.</p>
+
+<p>Também vale saber como a missão é conferida, porque isso muda a forma de escrever a caixa. O testador roda o <strong>código inicial</strong> e a <strong>solução</strong> e exige que o primeiro falhe a meta e o segundo a cumpra. Uma meta olha a saída (<code>out:</code> e <code>outre:</code>), o erro (<code>erro:</code>), a ausência de erro (<code>semerro</code>) e, quando o que importa é o comando digitado, o próprio texto do comando (<code>cmd:</code>). Por isso uma meta como <code>out:Ana</code> é fraca — o código inicial, que mostra todos os documentos, já contém "Ana" —, enquanto <code>cmd:find\(\{\s*nome</code> só passa quando o aluno realmente filtra por <code>nome</code>.</p>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que a caixa faz ao clicar em <em>Rodar</em>?</p>
+<label><input type="radio" name="q1"> Envia o código para um servidor MongoDB na internet.</label>
+<label><input type="radio" name="q1"> Executa o código num banco em memória dentro da própria página e mostra a saída formatada.</label>
+<label><input type="radio" name="q1"> Só confere o texto do código, sem executar nada.</label>
+</div>
+
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Por que o prompt vira <code>... </code> no meio de um comando?</p>
+<label><input type="radio" name="q2"> Porque o simulador travou e vai reiniciar.</label>
+<label><input type="radio" name="q2"> Porque o comando passou de 20 documentos.</label>
+<label><input type="radio" name="q2"> Porque os parênteses, colchetes ou chaves ainda não fecharam: o shell está esperando o resto.</label>
+</div>
+
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que significa <code>modifiedCount: 0</code> num <code>updateMany()</code> que casou documentos?</p>
+<label><input type="radio" name="q3"> Os documentos casaram com o filtro, mas já estavam com o valor pedido — nada precisou mudar.</label>
+<label><input type="radio" name="q3"> O filtro não casou com nenhum documento.</label>
+<label><input type="radio" name="q3"> O banco perdeu a conexão no meio da operação.</label>
+</div>
+
+<div class="exercise">
+<p class="ex-q">Complete a projeção que mostra só o campo <strong>nome</strong>, sem o <code>_id</code>:</p>
+<div class="ex-code">db.usuarios.find({}, { nome: 1, _id: <input data-answer="0">&nbsp;})</div>
+</div>
+
+<h2>Resumo</h2>
+
+<ul>
+<li>A caixa roda o código num banco em memória com o mesmo banco padrão <code>loja</code> de todas as aulas.</li>
+<li><em>Rodar</em> continua a sessão da caixa; <em>Resetar banco</em> volta ao ponto de partida; <em>Verificar missão</em> sempre parte do banco padrão.</li>
+<li>O prompt mostra o banco atual (<code>loja&gt;</code>) e vira <code>... </code> quando o comando continua na linha seguinte.</li>
+<li>A saída imita o mongosh 2.5.6: aspas simples, chaves sem aspas, <code>ObjectId('…')</code>, <code>ISODate('…')</code>.</li>
+<li>Um <code>find()</code> devolve lista; <code>countDocuments()</code> devolve número; <code>updateMany()</code> devolve um objeto com contadores.</li>
+<li><code>matchedCount</code> conta os documentos que casaram; <code>modifiedCount</code> conta os que realmente mudaram.</li>
+<li>Erro de chave duplicada é <code>E11000 duplicate key error</code>, com o índice e o valor repetido na mensagem.</li>
+<li>Os comandos do shell — <code>use</code>, <code>show collections</code>, <code>show dbs</code>, <code>it</code> — não são métodos do banco.</li>
+<li>Simulador não é servidor: ele imita a saída do mongosh 2.5.6, e o que ele não faz está listado em <code>tools/DIFERENCAS.md</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

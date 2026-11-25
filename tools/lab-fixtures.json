@@ -1,0 +1,217 @@
+[
+  {
+    "id": "find-todos",
+    "cmd": "db.usuarios.find({})",
+    "real": "[\n  {\n    _id: 1,\n    nome: 'Ana',\n    idade: 28,\n    cidade: 'São Paulo',\n    tags: [ 'dev', 'leitura' ],\n    vip: true\n  },\n  {\n    _id: 2,\n    nome: 'Bruno',\n    idade: 34,\n    cidade: 'Rio de Janeiro',\n    tags: [ 'dev', 'musica' ]\n  },\n  {\n    _id: 3,\n    nome: 'Carla',\n    idade: 25,\n    cidade: 'São Paulo',\n    tags: [ 'design' ]\n  }\n]"
+  },
+  {
+    "id": "find-saopaulo",
+    "cmd": "db.usuarios.find({ cidade: \"São Paulo\" })",
+    "real": "[\n  {\n    _id: 1,\n    nome: 'Ana',\n    idade: 28,\n    cidade: 'São Paulo',\n    tags: [ 'dev', 'leitura' ],\n    vip: true\n  },\n  {\n    _id: 3,\n    nome: 'Carla',\n    idade: 25,\n    cidade: 'São Paulo',\n    tags: [ 'design' ]\n  }\n]"
+  },
+  {
+    "id": "find-projecao",
+    "cmd": "db.usuarios.find({}, { nome: 1, _id: 0 })",
+    "real": "[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]"
+  },
+  {
+    "id": "findone-inline",
+    "cmd": "db.usuarios.findOne({}, { nome: 1, _id: 0 })",
+    "real": "{ nome: 'Ana' }"
+  },
+  {
+    "id": "findone",
+    "cmd": "db.usuarios.findOne({ nome: \"Ana\" })",
+    "real": "{\n  _id: 1,\n  nome: 'Ana',\n  idade: 28,\n  cidade: 'São Paulo',\n  tags: [ 'dev', 'leitura' ],\n  vip: true\n}"
+  },
+  {
+    "id": "findone-null",
+    "cmd": "db.usuarios.findOne({ nome: \"Zeca\" })",
+    "real": "null"
+  },
+  {
+    "id": "find-sort",
+    "cmd": "db.usuarios.find({ idade: { $gte: 28 } }).sort({ idade: -1 })",
+    "real": "[\n  {\n    _id: 2,\n    nome: 'Bruno',\n    idade: 34,\n    cidade: 'Rio de Janeiro',\n    tags: [ 'dev', 'musica' ]\n  },\n  {\n    _id: 1,\n    nome: 'Ana',\n    idade: 28,\n    cidade: 'São Paulo',\n    tags: [ 'dev', 'leitura' ],\n    vip: true\n  }\n]"
+  },
+  {
+    "id": "find-skip-limit",
+    "cmd": "db.usuarios.find({}).sort({ idade: 1 }).skip(1).limit(2)",
+    "real": "[\n  {\n    _id: 1,\n    nome: 'Ana',\n    idade: 28,\n    cidade: 'São Paulo',\n    tags: [ 'dev', 'leitura' ],\n    vip: true\n  },\n  {\n    _id: 2,\n    nome: 'Bruno',\n    idade: 34,\n    cidade: 'Rio de Janeiro',\n    tags: [ 'dev', 'musica' ]\n  }\n]"
+  },
+  {
+    "id": "find-array",
+    "cmd": "db.usuarios.find({ tags: \"dev\" })",
+    "real": "[\n  {\n    _id: 1,\n    nome: 'Ana',\n    idade: 28,\n    cidade: 'São Paulo',\n    tags: [ 'dev', 'leitura' ],\n    vip: true\n  },\n  {\n    _id: 2,\n    nome: 'Bruno',\n    idade: 34,\n    cidade: 'Rio de Janeiro',\n    tags: [ 'dev', 'musica' ]\n  }\n]"
+  },
+  {
+    "id": "find-regex",
+    "cmd": "db.usuarios.find({ nome: /^A/ })",
+    "real": "[\n  {\n    _id: 1,\n    nome: 'Ana',\n    idade: 28,\n    cidade: 'São Paulo',\n    tags: [ 'dev', 'leitura' ],\n    vip: true\n  }\n]"
+  },
+  {
+    "id": "produtos-filtro-projecao",
+    "cmd": "db.produtos.find({ preco: { $lt: 30 } }, { nome: 1, preco: 1, _id: 0 })",
+    "real": "[ { nome: 'Caneca', preco: 29.9 }, { nome: 'Adesivo', preco: 5 } ]"
+  },
+  {
+    "id": "count",
+    "cmd": "db.usuarios.countDocuments({ cidade: \"São Paulo\" })",
+    "real": "2"
+  },
+  {
+    "id": "distinct",
+    "cmd": "db.usuarios.distinct(\"tags\")",
+    "real": "[ 'design', 'dev', 'leitura', 'musica' ]"
+  },
+  {
+    "id": "insertone-objid",
+    "cmd": "db.usuarios.insertOne({ nome: \"Diego\", idade: 41, cidade: \"Recife\", tags: [] })",
+    "real": "{\n  acknowledged: true,\n  insertedId: ObjectId('6b0768f38abb9f24da89b03d')\n}"
+  },
+  {
+    "id": "insertone-id4",
+    "cmd": "db.usuarios.insertOne({ _id: 4, nome: \"Diego\" })",
+    "real": "{ acknowledged: true, insertedId: 4 }"
+  },
+  {
+    "id": "insertone-multilinha",
+    "cmd": "db.produtos.insertOne({\n  _id: 4,\n  nome: \"Boné\",\n  preco: 39.9,\n  estoque: 5,\n  categoria: \"roupa\"\n})",
+    "real": "{ acknowledged: true, insertedId: 4 }"
+  },
+  {
+    "id": "insertmany",
+    "cmd": "db.usuarios.insertMany([{ _id: 4, nome: \"Diego\" }, { _id: 5, nome: \"Elisa\" }])",
+    "real": "{ acknowledged: true, insertedIds: { '0': 4, '1': 5 } }"
+  },
+  {
+    "id": "updateone",
+    "cmd": "db.usuarios.updateOne({ nome: \"Ana\" }, { $set: { idade: 29 } })",
+    "real": "{\n  acknowledged: true,\n  insertedId: null,\n  matchedCount: 1,\n  modifiedCount: 1,\n  upsertedCount: 0\n}"
+  },
+  {
+    "id": "updatemany-inc",
+    "cmd": "db.usuarios.updateMany({ cidade: \"São Paulo\" }, { $inc: { idade: 1 } })",
+    "real": "{\n  acknowledged: true,\n  insertedId: null,\n  matchedCount: 2,\n  modifiedCount: 2,\n  upsertedCount: 0\n}"
+  },
+  {
+    "id": "update-sem-mudanca",
+    "cmd": "db.usuarios.updateMany({ cidade: \"São Paulo\" }, { $set: { cidade: \"São Paulo\" } })",
+    "real": "{\n  acknowledged: true,\n  insertedId: null,\n  matchedCount: 2,\n  modifiedCount: 0,\n  upsertedCount: 0\n}"
+  },
+  {
+    "id": "update-upsert",
+    "cmd": "db.usuarios.updateOne({ nome: \"Zeca\" }, { $set: { cidade: \"Recife\", idade: 30 } }, { upsert: true })",
+    "real": "{\n  acknowledged: true,\n  insertedId: ObjectId('6b076902f5bdbb2f566465fc'),\n  matchedCount: 0,\n  modifiedCount: 0,\n  upsertedCount: 1\n}"
+  },
+  {
+    "id": "deleteone",
+    "cmd": "db.usuarios.deleteOne({ _id: 3 })",
+    "real": "{ acknowledged: true, deletedCount: 1 }"
+  },
+  {
+    "id": "deletemany",
+    "cmd": "db.usuarios.deleteMany({ cidade: \"São Paulo\" })",
+    "real": "{ acknowledged: true, deletedCount: 2 }"
+  },
+  {
+    "id": "createindex",
+    "cmd": "db.produtos.createIndex({ nome: 1 })",
+    "real": "nome_1"
+  },
+  {
+    "id": "indices",
+    "cmd": "db.produtos.createIndex({ categoria: 1 })\ndb.produtos.getIndexes()",
+    "real": "categoria_1\n[\n  { v: 2, key: { _id: 1 }, name: '_id_' },\n  { v: 2, key: { categoria: 1 }, name: 'categoria_1' }\n]"
+  },
+  {
+    "id": "aggregate-unwind-group",
+    "cmd": "db.pedidos.aggregate([{ $unwind: \"$itens\" }, { $group: { _id: \"$cliente\", qtd: { $sum: \"$itens.qtd\" } } }, { $sort: { _id: 1 } }])",
+    "real": "[ { _id: 'Ana', qtd: 1 }, { _id: 'Bruno', qtd: 2 } ]"
+  },
+  {
+    "id": "aggregate-avg",
+    "cmd": "db.produtos.aggregate([{ $group: { _id: \"$categoria\", media: { $avg: \"$preco\" } } }, { $sort: { _id: 1 } }])",
+    "real": "[ { _id: 'casa', media: 17.45 }, { _id: 'roupa', media: 49.9 } ]"
+  },
+  {
+    "id": "aggregate-count",
+    "cmd": "db.usuarios.aggregate([{ $match: { cidade: \"São Paulo\" } }, { $count: \"total\" }])",
+    "real": "[ { total: 2 } ]"
+  },
+  {
+    "id": "erro-e11000",
+    "cmd": "db.usuarios.insertOne({ _id: 1, nome: \"Zeca\" })",
+    "real": "Uncaught MongoServerError: E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }"
+  },
+  {
+    "id": "erro-operador",
+    "cmd": "db.usuarios.find({ idade: { $maior: 30 } })",
+    "real": "Uncaught MongoServerError[BadValue]: unknown operator: $maior"
+  },
+  {
+    "id": "erro-reference",
+    "cmd": "usuario.find({})",
+    "real": "Uncaught ReferenceError: usuario is not defined"
+  },
+  {
+    "id": "erro-exclusao-projecao",
+    "cmd": "db.usuarios.find({}, { nome: 1, idade: 0 })",
+    "real": "Uncaught MongoServerError[Location31254]: Cannot do exclusion on field idade in inclusion projection"
+  },
+  {
+    "id": "erro-sintaxe",
+    "cmd": "db.usuarios.find({ nome: \"Ana\" }) )",
+    "real": "Uncaught:\nSyntaxError: Missing semicolon. (1:33)\n\n> 1 | db.usuarios.find({ nome: \"Ana\" }) )\n    |                                  ^\n  2 |"
+  },
+  {
+    "id": "shell-show-collections",
+    "cmd": "show collections",
+    "real": "pedidos\nprodutos\nusuarios"
+  },
+  {
+    "id": "shell-db",
+    "cmd": "db",
+    "real": "loja"
+  },
+  {
+    "id": "shell-use",
+    "cmd": "use admin",
+    "real": "switched to db admin"
+  },
+  {
+    "id": "shell-use-depois",
+    "cmd": "use admin\ndb.getName()",
+    "real": "switched to db admin\nadmin"
+  },
+  {
+    "id": "shell-show-dbs",
+    "cmd": "show dbs",
+    "real": "admin    40.00 KiB\nconfig  144.00 KiB\nlocal    40.00 KiB\nloja     24.00 KiB"
+  },
+  {
+    "id": "tipos-objectid",
+    "cmd": "ObjectId(\"6b0760c98b9161797689b03d\")",
+    "real": "ObjectId('6b0760c98b9161797689b03d')"
+  },
+  {
+    "id": "tipos-isodate",
+    "cmd": "ISODate(\"2024-03-01T12:00:00Z\")",
+    "real": "ISODate('2024-03-01T12:00:00.000Z')"
+  },
+  {
+    "id": "find-elemmatch",
+    "cmd": "db.pedidos.find({ itens: { $elemMatch: { qtd: { $gte: 2 } } } })",
+    "real": "[\n  {\n    _id: 2,\n    cliente: 'Bruno',\n    status: 'pendente',\n    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]\n  }\n]"
+  },
+  {
+    "id": "estado-entre-linhas",
+    "cmd": "db.produtos.updateOne({ nome: \"Caneca\" }, { $inc: { estoque: 5 } })\ndb.produtos.findOne({ nome: \"Caneca\" })",
+    "real": "{\n  acknowledged: true,\n  insertedId: null,\n  matchedCount: 1,\n  modifiedCount: 1,\n  upsertedCount: 0\n}\n{ _id: 2, nome: 'Caneca', preco: 29.9, estoque: 5, categoria: 'casa' }"
+  },
+  {
+    "id": "paginacao",
+    "cmd": "for (let i = 4; i <= 25; i++) db.usuarios.insertOne({ _id: i, nome: \"A\" + i })\ndb.usuarios.find({})\nit",
+    "real": "{ acknowledged: true, insertedId: 25 }\n[\n  {\n    _id: 1,\n    nome: 'Ana',\n    idade: 28,\n    cidade: 'São Paulo',\n    tags: [ 'dev', 'leitura' ],\n    vip: true\n  },\n  {\n    _id: 2,\n    nome: 'Bruno',\n    idade: 34,\n    cidade: 'Rio de Janeiro',\n    tags: [ 'dev', 'musica' ]\n  },\n  {\n    _id: 3,\n    nome: 'Carla',\n    idade: 25,\n    cidade: 'São Paulo',\n    tags: [ 'design' ]\n  },\n  { _id: 4, nome: 'A4' },\n  { _id: 5, nome: 'A5' },\n  { _id: 6, nome: 'A6' },\n  { _id: 7, nome: 'A7' },\n  { _id: 8, nome: 'A8' },\n  { _id: 9, nome: 'A9' },\n  { _id: 10, nome: 'A10' },\n  { _id: 11, nome: 'A11' },\n  { _id: 12, nome: 'A12' },\n  { _id: 13, nome: 'A13' },\n  { _id: 14, nome: 'A14' },\n  { _id: 15, nome: 'A15' },\n  { _id: 16, nome: 'A16' },\n  { _id: 17, nome: 'A17' },\n  { _id: 18, nome: 'A18' },\n  { _id: 19, nome: 'A19' },\n  { _id: 20, nome: 'A20' }\n]\nType \"it\" for more\n[\n  { _id: 21, nome: 'A21' },\n  { _id: 22, nome: 'A22' },\n  { _id: 23, nome: 'A23' },\n  { _id: 24, nome: 'A24' },\n  { _id: 25, nome: 'A25' }\n]"
+  }
+]
