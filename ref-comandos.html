@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comandos do mongosh — referência do shell do MongoDB | Guia MongoDB</title>
+<meta name="description" content="Todos os comandos do mongosh numa página: show, use, db.*, métodos de coleção e de cursor. Cada um com a saída real colhida no MongoDB 8.0 da Ana.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Comandos do <span class="hl">mongosh</span></h1>
+
+<p class="intro">O <code>mongosh</code> é o programa onde a <strong>Ana</strong> conversa com o banco: ela digita uma linha, aperta Enter e o MongoDB responde. Só que existem <strong>quatro lugares diferentes</strong> onde um comando pode morar — na sessão do shell (<code>show dbs</code>), no objeto <code>db</code> (<code>db.stats()</code>), na coleção (<code>db.usuarios.find()</code>) e no cursor que a busca devolve (<code>.sort()</code>). Quem não sabe disso fica tentando <code>db.sort()</code> e não entende o erro. Esta página é o mapa dos quatro lugares, com a saída real de cada comando no MongoDB 8.0.4 da Ana.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Os comandos que só existem dentro do shell: <code>show</code>, <code>use</code>, <code>it</code>, <code>exit</code>, <code>cls</code>, <code>load</code>.</li>
+  <li>Como trocar de banco e conferir em qual você está.</li>
+  <li>Os métodos do objeto <code>db</code>: estatísticas, versão, coleções, usuários.</li>
+  <li>Os métodos de coleção: os que leem, os que escrevem e os que administram.</li>
+  <li>Os métodos de <strong>cursor</strong> — os que vêm <em>depois</em> do <code>find()</code>.</li>
+  <li>Como pedir ajuda em cada nível (<code>help</code>, <code>db.help()</code>, <code>.help()</code>).</li>
+  <li>Os comandos de diagnóstico que a Ana vai precisar quando algo travar.</li>
+  <li>As mensagens reais de <code>is not a function</code> e de argumento inválido no <code>show</code>.</li>
+</ul>
+</div>
+
+<p>Todas as saídas abaixo foram colhidas no <strong>MongoDB 8.0.4</strong> com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (<code>ana@notebook</code>), banco <code>loja</code>. Quando um comando muda dados, o banco foi semeado de novo antes da coleta. O que não deu para rodar no laboratório está marcado como ilustrativo numa caixa de aviso — nunca inventado.</p>
+
+<hr>
+
+<h2>1. Os quatro lugares onde um comando mora</h2>
+
+<p>Antes das listas, a ideia que organiza tudo. No <code>mongosh</code>, o que você digita é JavaScript — mas com atalhos. Quando escreve <code>show dbs</code>, não é JavaScript: é um comando do próprio shell, que ele traduz para uma chamada de servidor antes de enviar. Quando escreve <code>db.stats()</code>, é JavaScript de verdade: <code>db</code> é um objeto, <code>stats</code> é um método dele. E quando escreve <code>db.usuarios.find().sort()</code>, o <code>sort</code> não está no banco nem em <code>db</code>: está no <strong>cursor</strong>, o objeto que o <code>find()</code> devolveu.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Onde mora</th><th>Como se escreve</th><th>Exemplos</th><th>Por que importa</th></tr>
+<tr><td>no shell</td><td>palavra solta, sem <code>db.</code></td><td><code>show dbs</code>, <code>use loja</code>, <code>exit</code></td><td>só funcionam digitados no shell; dentro de um arquivo <code>.js</code> nem sempre existem</td></tr>
+<tr><td>no objeto <code>db</code></td><td><code>db.metodo()</code></td><td><code>db.stats()</code>, <code>db.getName()</code></td><td>valem para o banco inteiro, não para uma coleção</td></tr>
+<tr><td>na coleção</td><td><code>db.colecao.metodo()</code></td><td><code>db.usuarios.find()</code>, <code>db.usuarios.insertOne()</code></td><td>é aqui que 90% do trabalho acontece</td></tr>
+<tr><td>no cursor</td><td>encadeado depois do <code>find()</code></td><td><code>.sort()</code>, <code>.limit()</code>, <code>.toArray()</code></td><td>não existe em <code>db</code>: só no resultado de uma busca</td></tr>
+</table>
+</div>
+
+<p>Essa separação explica a maior parte dos erros de iniciante. <code>db.sort({ nome: 1 })</code> não existe — <code>sort</code> é do cursor. <code>db.usuarios.show()</code> não existe — <code>show</code> é do shell. E <code>db.usuarios.find().stats()</code> também não — <code>stats</code> é do <code>db</code>. As tabelas desta página estão agrupadas exatamente por esses quatro lugares, na ordem em que você vai precisar deles.</p>
+
+<hr>
+
+<h2>2. O prompt: onde você está agora</h2>
+
+<p>O <code>mongosh</code> mostra o banco atual antes do sinal <code>&gt;</code>. Ao abrir, o banco é o <code>test</code> — um banco de rascunho que existe só para você não começar no vazio. O prompt <code>test&gt;</code> é o lembrete de que você ainda não escolheu onde trabalhar.</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.getName()
+loja</pre>
+
+<dl class="anatomy">
+  <dt>test&gt;</dt><dd>o <strong>prompt</strong>: o nome do banco atual e o sinal de espera. Ele muda sozinho quando você troca de banco.</dd>
+  <dt>use</dt><dd>o comando do shell que <strong>troca</strong> o banco da sessão. Não é método de <code>db</code>: é do shell.</dd>
+  <dt>loja</dt><dd>o nome do banco de destino. Se ele não existir, o <code>use</code> não reclama — ele só passa a apontar para lá, e o banco nasce no primeiro <code>insert</code>.</dd>
+  <dt>switched to db loja</dt><dd>a confirmação em inglês: "trocado para o banco loja". Não é erro, é recibo.</dd>
+  <dt>db.getName()</dt><dd>o método que devolve o nome do banco atual. Útil quando você tem várias abas abertas.</dd>
+</dl>
+
+<p>Esse detalhe do <code>use</code> já pregou peça em muita gente: ele <strong>não cria</strong> banco, e digitar o nome errado não dá aviso. Se você escrever <code>use lojaa</code> e inserir um documento, terá dois bancos — um com os dados e outro quase vazio — e o <code>show dbs</code> vai mostrar os dois. Por isso o hábito de conferir com <code>db.getName()</code> depois de trocar vale o segundo que custa.</p>
+
+<div class="tip">
+<strong>Já existe? O <code>use</code> não avisa</strong>
+<p>Ao trocar para um banco que já existe, o <code>mongosh</code> responde <code>already on db loja</code> se você já estava nele. Se estava em outro, responde <code>switched to db loja</code> — igualzinho ao caso de banco novo. A diferença só aparece no <code>show dbs</code>.</p>
+</div>
+
+<hr>
+
+<h2>3. Listar bancos e coleções</h2>
+
+<p>Dois comandos do shell resolvem o reconhecimento do terreno. <code>show dbs</code> lista os bancos com o tamanho ocupado; <code>show collections</code> lista as coleções do banco atual. Os dois são atalhos: por baixo, chamam <code>listDatabases</code> e <code>listCollections</code>.</p>
+
+<pre class="term">$ mongosh
+test> show dbs
+admin    52.00 KiB
+config   68.00 KiB
+local    40.00 KiB
+loja    120.00 KiB
+test> use loja
+switched to db loja
+loja> show collections
+pedidos
+produtos
+usuarios</pre>
+
+<p>O <code>admin</code>, o <code>config</code> e o <code>local</code> são bancos internos do MongoDB: o <code>admin</code> guarda usuários e permissões, o <code>config</code> guarda metadados de cluster e o <code>local</code> guarda o que não deve ser replicado. Você não deve apagar nenhum dos três. O <code>loja</code> é o seu.</p>
+
+<p>Repare que <code>show collections</code> não mostra o nome do banco em lugar nenhum. Se você trocou de banco e esqueceu, a lista pode ser de outro lugar — e uma coleção que "desapareceu" costuma ser só isso. Para ver a lista sem depender do shell, existe a versão em JavaScript:</p>
+
+<pre class="term">loja> db.getCollectionNames()
+[ 'pedidos', 'produtos', 'usuarios' ]
+loja> db.adminCommand({ listDatabases: 1 }).databases.map(d =&gt; d.name)
+[ 'admin', 'config', 'local', 'loja' ]</pre>
+
+<p>A diferença entre as duas formas é prática: os comandos <code>show</code> só existem no shell interativo, então um script <code>.js</code> que precisa listar coleções tem de usar <code>db.getCollectionNames()</code>. Já o <code>adminCommand</code> aceita o comando cru <code>listDatabases</code> e devolve tudo o que o servidor sabe — inclusive tamanhos e se o banco está vazio. A terceira forma, <code>db.runCommand({ listCollections: 1 })</code>, devolve um cursor com informações extras de cada coleção (opções, validação, tipo).</p>
+
+<p>Uma observação honesta sobre a ordem: a lista de <code>getCollectionNames()</code> <strong>não é garantidamente alfabética</strong>. No laboratório ela veio ordenada, mas já apareceu em outra ordem depois de criar e apagar coleções. Se você precisa de ordem no seu programa, ordene você mesmo com <code>.sort()</code>. Nunca confie na ordem que o banco devolve sem pedir.</p>
+
+<hr>
+
+<h2>4. Criar, renomear e apagar</h2>
+
+<p>Coleção não precisa ser criada: o primeiro <code>insertOne()</code> cria. Mas às vezes você quer criar antes, para definir opções (validação, tamanho fixo, índice de texto). Para isso existe <code>createCollection()</code>.</p>
+
+<pre class="term">loja> db.createCollection("teste")
+{ ok: 1 }
+loja> db.getCollectionNames()
+[ 'pedidos', 'produtos', 'teste', 'usuarios' ]
+loja> db.teste.drop()
+true</pre>
+
+<p><code>{ ok: 1 }</code> é a resposta padrão de "deu certo" no protocolo do MongoDB — um documento com um campo <code>ok</code> valendo 1. Se algo falhar, o campo vem ausente e o documento traz <code>errmsg</code> com o motivo. Você vai ver esse formato em quase todo comando administrativo.</p>
+
+<div class="cenario">
+<strong>O comando que não tem volta</strong>
+<p><code>db.dropDatabase()</code> apaga o banco atual inteiro, com todas as coleções, e não pede confirmação. Ele responde <code>{ ok: 1, dropped: 'loja' }</code> e o trabalho de meses foi embora — a não ser que exista backup. O <code>mongosh</code> não tem "desfazer". Antes de rodar qualquer variação de <code>drop</code>, confira o prompt e <code>db.getName()</code>.</p>
+</div>
+
+<p>Renomear coleção é uma operação administrativa de verdade, não um <code>$rename</code> de campo: ela move os arquivos e os índices, e por isso <strong>falha em coleção muito grande</strong> se não houver espaço. No laboratório, com três documentos, é instantâneo:</p>
+
+<pre class="term">loja> db.usuarios.renameCollection("clientes")
+{ ok: 1 }
+loja> db.getCollectionNames()
+[ 'clientes', 'pedidos', 'produtos' ]
+loja> db.clientes.renameCollection("usuarios")
+{ ok: 1 }</pre>
+
+<p>Cuidado com um detalhe: depois do rename, o objeto <code>db.usuarios</code> que você tinha na mão continua apontando para o nome antigo. No <code>mongosh</code> isso não costuma atrapalhar porque cada comando resolve o nome de novo, mas em um programa Node a referência antiga passa a dar erro de coleção inexistente.</p>
+
+<hr>
+
+<h2>5. Informações do banco e do servidor</h2>
+
+<p>Quando alguém pergunta "quanto tem no banco?", a resposta não é uma linha só. Estes comandos mostram tamanho, contagem e versão — e são os primeiros que você roda ao herdar um projeto desconhecido.</p>
+
+<pre class="term">loja> db.stats().collections
+Long('3')
+loja> db.stats().objects
+Long('8')
+loja> db.stats().dataSize
+771
+loja> db.version()
+8.0.4
+loja> db.serverStatus().uptime
+528</pre>
+
+<p><code>db.stats()</code> devolve um objeto grande; os campos que importam são <code>collections</code> (quantas coleções), <code>objects</code> (quantos documentos), <code>dataSize</code> (bytes de dados) e <code>indexSize</code> (bytes de índice — costuma assustar quem não espera que o índice ocupe tanto quanto os dados). O <code>Long('3')</code> ao redor do número é o tipo <strong>Long</strong>, que o MongoDB usa para inteiros de 64 bits: ele aguenta contagens enormes, mas se você comparar com <code>3</code> e esperar <code>true</code>, pode se surpreender. Converta com <code>Number()</code> quando precisar.</p>
+
+<pre class="term">loja> db.serverStatus().connections
+{
+  current: 5,
+  available: 814,
+  totalCreated: 598,
+  rejected: 0,
+  active: 1,
+  threaded: 5,
+  exhaustIsMaster: Long('0'),
+  exhaustHello: Long('0'),
+  awaitingTopologyChanges: Long('0'),
+  loadBalanced: Long('0')
+}</pre>
+
+<p><code>db.serverStatus()</code> inteiro é enorme (centenas de campos) e muda o tempo todo. Pedir só o pedaço que interessa é mais útil: <code>.connections</code> mostra quantas conexões estão abertas e quantas ainda cabem. Se <code>current</code> chegar perto de <code>available</code>, o servidor começa a recusar clientes novos — é o tipo de número que vale monitorar.</p>
+
+<div class="note">
+<strong>Comando de administração é ilustrativo fora do servidor real</strong>
+<p>Comandos como <code>db.shutdownServer()</code>, <code>db.fsyncLock()</code> e <code>rs.status()</code> dependem de como o servidor foi iniciado (com ou sem <em>replica set</em>, com ou sem autenticação). Nesta máquina de laboratório o <code>mongod</code> roda sozinho, sem replica set, e é por isso que o <code>rs.status()</code> da seção 12 dá erro — não porque o comando esteja errado.</p>
+</div>
+
+<hr>
+
+<h2>6. Contar, listar valores e ordenar</h2>
+
+<p>Três perguntas frequentes têm comando próprio. Contar documentos é <code>countDocuments()</code>; saber quais valores distintos existem num campo é <code>distinct()</code>; e ordenar é método de cursor, não de coleção.</p>
+
+<pre class="term">loja> db.usuarios.countDocuments()
+3
+loja> db.usuarios.estimatedDocumentCount()
+3
+loja> db.usuarios.distinct("cidade")
+[ 'Rio de Janeiro', 'São Paulo' ]
+loja> db.usuarios.find().sort({ idade: -1 }).limit(2).toArray().map(u =&gt; u.nome)
+[ 'Bruno', 'Ana' ]</pre>
+
+<p>A diferença entre os dois contadores é o custo. <code>countDocuments()</code> percorre o índice e conta de verdade, aceitando filtro; <code>estimatedDocumentCount()</code> lê um número já guardado nos metadados e responde na hora — mas pode estar alguns documentos atrasado e não aceita filtro. Em coleção com milhões de documentos, a diferença é entre milissegundos e segundos.</p>
+
+<p>O <code>distinct()</code> devolve os valores <strong>sem repetir</strong>, o que é ótimo para descobrir quais cidades existem antes de montar um relatório. E o <code>-1</code> no <code>sort</code> quer dizer "decrescente": o Bruno (34) vem antes da Ana (28). O <code>.toArray().map()</code> no fim é JavaScript puro, não MongoDB: transforma o cursor numa lista e extrai só os nomes. Você pode fazer isso em qualquer consulta do shell.</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Bruno'">
+<p class="try-task"><strong>Missão:</strong> o código abaixo traz o usuário mais <em>novo</em> (ordem crescente de idade). Inverta a ordenação para trazer o mais <strong>velho</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find().sort({ idade: 1 }).limit(1)</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find().sort({ idade: -1 }).limit(1)</pre>
+</div>
+
+<hr>
+
+<h2>7. Ajuda em cada nível</h2>
+
+<p>Ninguém decora 200 comandos. O <code>mongosh</code> tem ajuda embutida em três níveis, e saber pedir é mais útil do que saber tudo. <code>help</code> mostra os comandos de shell; <code>db.help()</code> os métodos do banco; <code>db.colecao.help()</code> os métodos da coleção.</p>
+
+<pre class="term">loja> db.help()
+  Database Class:
+
+    getMongo          Returns the current database connection
+    getName           Returns the name of the DB
+    getCollectionNames  Returns an array containing the names of all collections in the current database.
+« …a lista continua com umas 60 linhas: runCommand, createUser, currentOp, serverStatus…</pre>
+
+<p>A saída vem em inglês e em ordem alfabética. O texto à direita é a descrição oficial. Você não precisa ler tudo: peça a ajuda e procure a palavra que você quer — "user", "index", "status". O <code>db.usuarios.help()</code> segue o mesmo formato, com a lista começando em <code>aggregate</code>, <code>bulkWrite</code>, <code>count</code>…</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você digita</th><th>O que recebe</th><th>Quando usar</th></tr>
+<tr><td><code>help</code></td><td>a lista de comandos do shell (show, use, it…)</td><td>quando esqueceu a sintaxe de um atalho</td></tr>
+<tr><td><code>db.help()</code></td><td>os métodos do banco atual</td><td>ao procurar comando de administração</td></tr>
+<tr><td><code>db.usuarios.help()</code></td><td>os métodos daquela coleção</td><td>ao procurar insert, update, aggregate</td></tr>
+<tr><td><code>db.usuarios.find().help()</code></td><td>os métodos do cursor</td><td>ao procurar sort, limit, toArray</td></tr>
+</table>
+</div>
+
+<p>Existe ainda a documentação de uma função específica: digitar <code>db.usuarios.insertOne</code> <strong>sem</strong> parênteses mostra o código-fonte da função no shell. É pouco legível, mas resolve a dúvida de "essa função existe nesta versão?". Já <code>db.usuarios.insertOne()</code> com parênteses vazios dá erro de argumento — e a mensagem de erro costuma listar o que faltou.</p>
+
+<hr>
+
+<h2>8. Os métodos de coleção</h2>
+
+<p>Esta é a tabela que você vai consultar de verdade. Todos os comandos abaixo são métodos de <strong>coleção</strong> — isto é, vêm depois de <code>db.nomeDaColecao.</code>. A coluna "custo" é a parte que ninguém conta: ler é barato, escrever é caro, apagar é irreversível.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Método</th><th>O que faz</th><th>Exemplo</th><th>Custo</th></tr>
+<tr><td><code>find()</code></td><td>busca e devolve cursor</td><td><code>db.usuarios.find({ cidade: "São Paulo" })</code></td><td>barato com índice</td></tr>
+<tr><td><code>findOne()</code></td><td>o primeiro documento ou <code>null</code></td><td><code>db.usuarios.findOne({ _id: 1 })</code></td><td>barato (usa o índice <code>_id</code>)</td></tr>
+<tr><td><code>insertOne()</code></td><td>insere um documento</td><td><code>db.usuarios.insertOne({ nome: "Zeca" })</code></td><td>escreve, atualiza índices</td></tr>
+<tr><td><code>insertMany()</code></td><td>insere uma lista de documentos</td><td><code>db.usuarios.insertMany([ { … }, { … } ])</code></td><td>mais rápido que vários <code>insertOne</code></td></tr>
+<tr><td><code>updateOne()</code></td><td>atualiza o primeiro que casar</td><td><code>db.usuarios.updateOne({ _id: 1 }, { $set: { vip: true } })</code></td><td>escreve</td></tr>
+<tr><td><code>updateMany()</code></td><td>atualiza todos os que casarem</td><td><code>db.usuarios.updateMany({}, { $set: { ativo: true } })</code></td><td>escreve em massa</td></tr>
+<tr><td><code>replaceOne()</code></td><td>troca o documento inteiro (menos o <code>_id</code>)</td><td><code>db.usuarios.replaceOne({ _id: 1 }, { nome: "Ana" })</code></td><td>escreve e apaga campos ausentes</td></tr>
+<tr><td><code>deleteOne()</code></td><td>apaga o primeiro que casar</td><td><code>db.usuarios.deleteOne({ _id: 3 })</code></td><td>irreversível</td></tr>
+<tr><td><code>deleteMany()</code></td><td>apaga todos os que casarem</td><td><code>db.usuarios.deleteMany({ vip: { $ne: true } })</code></td><td>irreversível e em massa</td></tr>
+<tr><td><code>countDocuments()</code></td><td>conta com filtro</td><td><code>db.usuarios.countDocuments({ vip: true })</code></td><td>lê o índice</td></tr>
+<tr><td><code>estimatedDocumentCount()</code></td><td>conta pelo metadado, sem filtro</td><td><code>db.usuarios.estimatedDocumentCount()</code></td><td>quase instantâneo</td></tr>
+<tr><td><code>distinct()</code></td><td>valores únicos de um campo</td><td><code>db.usuarios.distinct("cidade")</code></td><td>lê e agrupa</td></tr>
+<tr><td><code>aggregate()</code></td><td>executa um pipeline de estágios</td><td><code>db.usuarios.aggregate([ { $match: … } ])</code></td><td>varia muito</td></tr>
+<tr><td><code>createIndex()</code></td><td>cria índice</td><td><code>db.usuarios.createIndex({ cidade: 1 })</code></td><td>bloqueia em coleção grande</td></tr>
+<tr><td><code>getIndexes()</code></td><td>lista os índices</td><td><code>db.usuarios.getIndexes()</code></td><td>barato</td></tr>
+<tr><td><code>dropIndex()</code></td><td>remove um índice pelo nome</td><td><code>db.usuarios.dropIndex("cidade_1")</code></td><td>libera espaço</td></tr>
+<tr><td><code>drop()</code></td><td>apaga a coleção inteira</td><td><code>db.usuarios.drop()</code></td><td>irreversível</td></tr>
+<tr><td><code>renameCollection()</code></td><td>renomeia a coleção</td><td><code>db.usuarios.renameCollection("clientes")</code></td><td>move arquivos</td></tr>
+<tr><td><code>validate()</code></td><td>confere a integridade no disco</td><td><code>db.usuarios.validate().valid</code></td><td>pesado, para manutenção</td></tr>
+<tr><td><code>explain()</code></td><td>mostra <em>como</em> a busca foi executada</td><td><code>db.usuarios.find(…).explain()</code></td><td>não altera nada</td></tr>
+<tr><td><code>bulkWrite()</code></td><td>vários comandos numa viagem só</td><td><code>db.usuarios.bulkWrite([ … ])</code></td><td>menos ida-e-volta</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.usuarios.getIndexes()
+[ { v: 2, key: { _id: 1 }, name: '_id_' } ]
+loja> db.usuarios.validate().valid
+true</pre>
+
+<p><code>getIndexes()</code> sempre mostra pelo menos o <code>_id_</code>: o índice do identificador único nasce com a coleção e não pode ser removido. Já o <code>validate()</code> é o comando de "esse arquivo está sadio?" — ele lê os dados no disco e confere. Devolve <code>valid: true</code> quando está tudo certo, e uma lista de problemas quando não está. Em coleção grande ele demora e pesa, então não é coisa para rodar de rotina.</p>
+
+<hr>
+
+<h2>9. Os métodos do objeto <code>db</code></h2>
+
+<p>Aqui ficam os comandos que valem para o banco inteiro. Note que vários deles têm "primo" na coleção: <code>db.stats()</code> é do banco, mas <code>db.usuarios.stats()</code> também existe e é da coleção (como <code>db.usuarios.countDocuments()</code>, via comando <code>collStats</code>).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Método</th><th>O que faz</th><th>Exemplo</th><th>Observação</th></tr>
+<tr><td><code>db.getName()</code></td><td>nome do banco atual</td><td><code>db.getName()</code> → <code>loja</code></td><td>o mesmo que aparece no prompt</td></tr>
+<tr><td><code>db.getCollectionNames()</code></td><td>lista de coleções</td><td><code>db.getCollectionNames()</code></td><td>ordem não garantida</td></tr>
+<tr><td><code>db.getCollection()</code></td><td>acessa coleção por nome em variável</td><td><code>db.getCollection("usuarios")</code></td><td>para nomes com hífen</td></tr>
+<tr><td><code>db.createCollection()</code></td><td>cria coleção com opções</td><td><code>db.createCollection("teste")</code></td><td>devolve <code>{ ok: 1 }</code></td></tr>
+<tr><td><code>db.getSiblingDB()</code></td><td>acessa outro banco sem trocar o atual</td><td><code>db.getSiblingDB("admin").getName()</code></td><td>essencial em scripts</td></tr>
+<tr><td><code>db.runCommand()</code></td><td>executa comando cru no banco</td><td><code>db.runCommand({ ping: 1 })</code></td><td>para o que não tem método</td></tr>
+<tr><td><code>db.adminCommand()</code></td><td>executa comando no <code>admin</code></td><td><code>db.adminCommand({ listDatabases: 1 })</code></td><td>comandos de servidor</td></tr>
+<tr><td><code>db.stats()</code></td><td>tamanho e contagens do banco</td><td><code>db.stats().objects</code></td><td>pode ser lento em base grande</td></tr>
+<tr><td><code>db.version()</code></td><td>versão do servidor</td><td><code>db.version()</code> → <code>8.0.4</code></td><td>a do shell é <code>mongosh --version</code></td></tr>
+<tr><td><code>db.serverStatus()</code></td><td>estado do servidor</td><td><code>db.serverStatus().uptime</code></td><td>objeto gigante; peça um campo</td></tr>
+<tr><td><code>db.currentOp()</code></td><td>operações em andamento</td><td><code>db.currentOp().inprog.length</code></td><td>para achar o que trava</td></tr>
+<tr><td><code>db.killOp()</code></td><td>mata uma operação pelo id</td><td><code>db.killOp(123456)</code></td><td>use com critério</td></tr>
+<tr><td><code>db.setProfilingLevel()</code></td><td>liga o registro de operações lentas</td><td><code>db.setProfilingLevel(2)</code></td><td>0 desliga, 1 lento, 2 tudo</td></tr>
+<tr><td><code>db.getProfilingStatus()</code></td><td>mostra o nível atual</td><td><code>db.getProfilingStatus()</code></td><td>primeiro passo do diagnóstico</td></tr>
+<tr><td><code>db.createUser()</code></td><td>cria usuário com papéis</td><td><code>db.createUser({ user: "ana", pwd: "…", roles: [ "readWrite" ] })</code></td><td>só faz efeito com autenticação ligada</td></tr>
+<tr><td><code>db.getUsers()</code></td><td>lista usuários do banco</td><td><code>db.getUsers()</code></td><td>devolve <code>{ users: [], ok: 1 }</code> se não há</td></tr>
+<tr><td><code>db.dropUser()</code></td><td>remove usuário</td><td><code>db.dropUser("ana")</code></td><td>devolve <code>{ ok: 1 }</code></td></tr>
+<tr><td><code>db.dropDatabase()</code></td><td>apaga o banco inteiro</td><td><code>db.dropDatabase()</code></td><td>sem desfazer</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.getSiblingDB("admin").getName()
+admin
+loja> db.runCommand({ ping: 1 })
+{ ok: 1 }
+loja> db.getUsers()
+{ users: [], ok: 1 }</pre>
+
+<p>O <code>db.getSiblingDB()</code> é o mais subestimado da lista. Ele devolve um objeto de banco <strong>sem</strong> trocar o <code>db</code> da sessão — ou seja, você lê o <code>admin</code> e continua no <code>loja</code>. Em script isso é obrigatório: não existe <code>use</code> dentro de arquivo <code>.js</code> (o <code>use</code> é do shell interativo). Se você tentar, recebe <code>use is not defined</code>.</p>
+
+<pre class="term">loja> db.createUser({ user: "ana", pwd: "camiseta123", roles: [ "readWrite" ] })
+{ ok: 1 }
+loja> db.getUsers()
+{
+  users: [
+    {
+      _id: 'loja.ana',
+      userId: UUID('e59a184c-82e4-4c21-9159-b20971a2430a'),
+      user: 'ana',
+      db: 'loja',
+      roles: [ { role: 'readWrite', db: 'loja' } ],
+      mechanisms: [ 'SCRAM-SHA-1', 'SCRAM-SHA-256' ]
+    }
+  ],
+  ok: 1
+}
+loja> db.dropUser("ana")
+{ ok: 1 }</pre>
+
+<p>Criar usuário funciona mesmo com a autenticação desligada — o usuário fica gravado na coleção <code>system.users</code> e passa a valer no dia em que você reiniciar o servidor com <code>--auth</code>. Isso é uma armadilha clássica: você cria o usuário, reinicia com autenticação e descobre que ninguém consegue entrar, porque o primeiro usuário precisa de um papel administrativo (<code>userAdminAnyDatabase</code>) e não de <code>readWrite</code>. O passo a passo seguro está em <a href="usuarios-roles.html">Usuários e Roles</a>.</p>
+
+<hr>
+
+<h2>10. Os métodos de cursor</h2>
+
+<p>Estes só existem no resultado de um <code>find()</code>. Se você tentar <code>db.sort()</code>, recebe <code>TypeError</code>. O encadeamento é lido da esquerda para a direita: primeiro a busca, depois o ajuste.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Método</th><th>O que faz</th><th>Exemplo</th><th>Onde entra na cadeia</th></tr>
+<tr><td><code>sort()</code></td><td>ordena (1 crescente, -1 decrescente)</td><td><code>.sort({ idade: -1 })</code></td><td>depois do <code>find()</code></td></tr>
+<tr><td><code>limit()</code></td><td>no máximo <em>n</em> documentos</td><td><code>.limit(2)</code></td><td>depois do <code>sort()</code></td></tr>
+<tr><td><code>skip()</code></td><td>pula os <em>n</em> primeiros</td><td><code>.skip(20)</code></td><td>para paginar</td></tr>
+<tr><td><code>count()</code></td><td>conta o que o cursor tem</td><td><code>.count()</code></td><td>obsoleto; prefira <code>countDocuments()</code></td></tr>
+<tr><td><code>toArray()</code></td><td>transforma o cursor em lista</td><td><code>.toArray()</code></td><td>para usar <code>.map()</code> e <code>.length</code></td></tr>
+<tr><td><code>forEach()</code></td><td>executa função em cada documento</td><td><code>.forEach(d =&gt; print(d.nome))</code></td><td>para imprimir do seu jeito</td></tr>
+<tr><td><code>map()</code></td><td>transforma cada documento</td><td><code>.map(d =&gt; d.nome)</code></td><td>atalho de leitura</td></tr>
+<tr><td><code>pretty()</code></td><td>formata a saída</td><td><code>.pretty()</code></td><td>herança do shell antigo; não faz diferença hoje</td></tr>
+<tr><td><code>explain()</code></td><td>mostra o plano de execução</td><td><code>.explain("executionStats")</code></td><td>o mais importante para desempenho</td></tr>
+<tr><td><code>hint()</code></td><td>força o uso de um índice</td><td><code>.hint({ cidade: 1 })</code></td><td>teste e emergência</td></tr>
+</table>
+</div>
+
+<p>A ordem entre <code>sort()</code> e <code>limit()</code> <strong>não pode</strong> ser trocada por capricho: <code>sort().limit(2)</code> ordena tudo e pega os dois primeiros; <code>limit(2).sort()</code> pega dois documentos quaisquer e ordena esses dois. O resultado é diferente, e o segundo quase nunca é o que você quer. O <code>explain()</code> mostra qual dos dois o servidor executou e quanto custou — é a aula <a href="explain.html">explain()</a>.</p>
+
+<div class="trymongosh" data-goal="cmd:countDocuments outre:^2\s*$">
+<p class="try-task"><strong>Missão:</strong> o código abaixo <em>lista</em> os paulistas. Troque por um comando que <strong>conte</strong> quantos são (sem listar) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<h2>11. Comandos de sessão: sair, limpar, carregar</h2>
+
+<p>Fecham a lista os comandos que mexem na <strong>sessão</strong>, não no banco. Eles parecem banais, mas cada um resolve um problema real de quem passa o dia no terminal.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th><th>Exemplo</th><th>Quando usar</th></tr>
+<tr><td><code>it</code></td><td>pede o próximo lote do cursor</td><td><code>it</code></td><td>quando aparece <code>Type "it" for more</code></td></tr>
+<tr><td><code>exit</code></td><td>fecha o mongosh</td><td><code>exit</code></td><td>fim do trabalho (ou Ctrl+D)</td></tr>
+<tr><td><code>cls</code></td><td>limpa a tela</td><td><code>cls</code></td><td>saída acumulada demais (ou Ctrl+L)</td></tr>
+<tr><td><code>load()</code></td><td>executa um arquivo <code>.js</code></td><td><code>load("/home/ana/consultas.js")</code></td><td>rodar script sem sair do shell</td></tr>
+<tr><td><code>print()</code></td><td>imprime um valor</td><td><code>print("oi")</code></td><td>dentro de scripts</td></tr>
+<tr><td><code>printjson()</code></td><td>imprime formatado</td><td><code>printjson(db.usuarios.findOne())</code></td><td>quando a saída vem numa linha só</td></tr>
+<tr><td><code>EJSON.stringify()</code></td><td>converte para JSON estendido</td><td><code>EJSON.stringify(doc, null, 2)</code></td><td>para copiar dados sem perder tipo</td></tr>
+<tr><td><code>sleep()</code></td><td>espera milissegundos</td><td><code>sleep(1000)</code></td><td>testar comportamento com pausa</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> printjson(db.usuarios.findOne({ _id: 1 }))
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ],
+  vip: true
+}</pre>
+
+<p><code>printjson</code> é o mesmo formatador que o shell usa sozinho, mas <strong>dentro</strong> de um script. A diferença aparece quando você mistura texto e resultado: <code>print("achou: " + db.usuarios.findOne())</code> concatena e perde a formatação; <code>print("achou:"); printjson(…)</code> mantém. Já o <code>load()</code> é a ponte entre o shell e o arquivo: você escreve as consultas num <code>.js</code> com o editor, salva, e roda com <code>load()</code> sem fechar a sessão — útil para repetir a mesma bateria de testes várias vezes ao dia.</p>
+
+<hr>
+
+<h2>12. Quando dá errado</h2>
+
+<p>As mensagens abaixo estão em inglês, como o <code>mongosh</code> fala. Três delas são as que mais aparecem em quem está começando, e a quarta é a que aparece quando você acha que o servidor está quebrado.</p>
+
+<div class="cenario">
+<strong>Erro 1 — nome de método com erro de digitação</strong>
+<p>Um <code>e</code> a mais em <code>find</code>:</p>
+<pre class="file" data-file="errado.js">db.usuarios.finde()</pre>
+<pre class="out">TypeError: db.usuarios.finde is not a function</pre>
+<p><em>is not a function</em> é "não é uma função". Repare que o erro é do <strong>shell</strong>, não do servidor: o JavaScript tentou chamar algo que não existe, e nada foi enviado ao banco. A mensagem mostra o caminho completo, o que ajuda: <code>db.usuarios.finde</code>. Compare com a tabela da seção 8 e corrija o nome. Se em vez disso você escrever <code>db.Usuario.find()</code> (com U maiúsculo), não há erro nenhum — só uma lista vazia, porque coleção não existe.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — argumento inválido no <code>show</code></strong>
+<p><code>show collections</code> no singular:</p>
+<pre class="file" data-file="errado2.js">show collection</pre>
+<pre class="out">MongoshInvalidInputError: [COMMON-10001] 'collection' is not a valid argument for "show".</pre>
+<p><em>is not a valid argument for "show"</em> é "não é um argumento válido para o show". O código <code>[COMMON-10001]</code> é interno do <code>mongosh</code> e serve para procurar o caso na documentação. Os argumentos aceitos são poucos: <code>dbs</code>, <code>collections</code>, <code>profile</code>, <code>users</code>, <code>roles</code>, <code>tables</code> (apelido de <code>collections</code>). Note o plural obrigatório.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>_id</code> repetido</strong>
+<p>Inserir um documento com um <code>_id</code> que já existe:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.insertOne({ _id: 1, nome: "Zeca" })</pre>
+<pre class="out">MongoServerError: E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }</pre>
+<p><em>duplicate key error</em> é "erro de chave duplicada". O código <code>E11000</code> é tão famoso que virou nome: todo mundo chama esse erro de "E11000". A mensagem diz a coleção (<code>loja.usuarios</code>), o índice (<code>_id_</code>) e o valor culpado (<code>{ _id: 1 }</code>). Conserto: omitir o <code>_id</code> e deixar o MongoDB gerar um <code>ObjectId</code>, ou escolher outro valor. Se o índice for único em outro campo (e-mail, por exemplo), o mesmo erro aparece com o nome do índice.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — comando de replica set num servidor sozinho</strong>
+<p><code>rs.status()</code> só faz sentido se o servidor foi iniciado com <code>--replSet</code>:</p>
+<pre class="file" data-file="errado4.js">rs.status()</pre>
+<pre class="out">MongoServerError: not running with --replSet</pre>
+<p><em>not running with --replSet</em> é "não está rodando com replica set". Não é defeito: o <code>mongod</code> do laboratório é uma instância única, sem cópias. Comandos de cluster (<code>rs.status()</code>, <code>rs.initiate()</code>, <code>sh.status()</code>) só respondem em servidor configurado para isso — o que só se testa em servidor real, com pelo menos três instâncias conversando. Está tudo na aula <a href="replica-set.html">Replica Set</a>.</p>
+</div>
+
+<hr>
+
+<h2>13. O comando que resolve o problema de verdade</h2>
+
+<p>Depois de tanta tabela, a recomendação prática: quando algo não funciona, o primeiro comando a rodar não é <code>db.help()</code>, é <strong>conferir onde você está e o que existe</strong>. Três linhas respondem 80% das dúvidas:</p>
+
+<pre class="file" data-file="mongosh">db.getName()
+db.getCollectionNames()
+db.usuarios.countDocuments()</pre>
+
+<p>A primeira diz em qual banco você está. A segunda, se a coleção tem o nome que você pensa. A terceira, se há documentos lá dentro. Só depois disso vale investigar filtro, índice ou tipo — porque a maior parte dos "o MongoDB perdeu meus dados" é <strong>banco errado</strong>, <strong>coleção com nome errado</strong> ou <strong>filtro que não casa com nada</strong>. Nenhum dos três dá erro, e é exatamente por isso que eles enganam.</p>
+
+<div class="tip">
+<strong>Um script para checar tudo de uma vez</strong>
+<p>Salve num arquivo <code>checar.js</code> e rode com <code>load("/home/ana/checar.js")</code>. Ele imprime banco, coleções e contagem de cada coleção — e vira o seu primeiro comando em qualquer sessão nova:</p>
+<pre class="file" data-file="checar.js">print("banco: " + db.getName());
+db.getCollectionNames().sort().forEach(function (nome) {
+  print(nome + ": " + db.getCollection(nome).countDocuments() + " documentos");
+});</pre>
+</div>
+
+<hr>
+
+<h2>14. Tabela final: qual comando para qual pergunta</h2>
+
+<p>Um resumo por intenção, para quando você sabe o que quer mas não lembra o nome. Esta é a tabela que vale imprimir.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer…</th><th>Comando</th><th>Nível</th></tr>
+<tr><td>saber em que banco está</td><td><code>db.getName()</code></td><td><code>db</code></td></tr>
+<tr><td>trocar de banco</td><td><code>use nome</code></td><td>shell</td></tr>
+<tr><td>ver os bancos</td><td><code>show dbs</code></td><td>shell</td></tr>
+<tr><td>ver as coleções</td><td><code>show collections</code> / <code>db.getCollectionNames()</code></td><td>shell / <code>db</code></td></tr>
+<tr><td>ver quantos documentos há</td><td><code>db.col.countDocuments()</code></td><td>coleção</td></tr>
+<tr><td>ver o tamanho do banco</td><td><code>db.stats()</code></td><td><code>db</code></td></tr>
+<tr><td>ver a versão do servidor</td><td><code>db.version()</code></td><td><code>db</code></td></tr>
+<tr><td>ver os índices</td><td><code>db.col.getIndexes()</code></td><td>coleção</td></tr>
+<tr><td>ver o que está rodando agora</td><td><code>db.currentOp()</code></td><td><code>db</code></td></tr>
+<tr><td>ver as operações lentas</td><td><code>db.setProfilingLevel(1)</code> e <code>show profile</code></td><td><code>db</code> / shell</td></tr>
+<tr><td>ver o plano de uma busca</td><td><code>db.col.find(…).explain()</code></td><td>cursor</td></tr>
+<tr><td>ordenar e cortar</td><td><code>.sort()</code> e <code>.limit()</code></td><td>cursor</td></tr>
+<tr><td>sair</td><td><code>exit</code></td><td>shell</td></tr>
+</table>
+</div>
+
+<p>Se você guardar só uma ideia desta página, guarde esta: <strong>o nível errado dá erro de função</strong>. <code>db.sort()</code>, <code>db.usuarios.show()</code> e <code>db.usuarios.find().stats()</code> não existem porque cada comando tem um dono. Quando aparecer <code>is not a function</code>, a pergunta certa não é "por que quebrou?", e sim "de quem é esse método?".</p>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual comando mostra os bancos que existem no servidor?</p><label><input type="radio" name="q1"> <code>db.getCollectionNames()</code></label><label><input type="radio" name="q1"> <code>show dbs</code></label><label><input type="radio" name="q1"> <code>db.stats()</code></label><label><input type="radio" name="q1"> <code>show collections</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. <code>db.usuarios.find().sort({ idade: -1 })</code> — de quem é o método <code>sort</code>?</p><label><input type="radio" name="q2"> do objeto <code>db</code></label><label><input type="radio" name="q2"> da coleção <code>usuarios</code></label><label><input type="radio" name="q2"> do cursor devolvido pelo <code>find()</code></label><label><input type="radio" name="q2"> do shell, como o <code>show</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Você digitou <code>show collection</code> e recebeu <code>MongoshInvalidInputError</code>. O que aconteceu?</p><label><input type="radio" name="q3"> o argumento do <code>show</code> tem de ser plural: <code>collections</code></label><label><input type="radio" name="q3"> o banco está corrompido</label><label><input type="radio" name="q3"> falta um índice</label><label><input type="radio" name="q3"> o servidor caiu</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="countDocuments">({ cidade: "São Paulo" })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Existem quatro níveis de comando: shell (<code>show</code>, <code>use</code>, <code>exit</code>), <code>db</code>, coleção e cursor.</li>
+  <li>O prompt mostra o banco atual; <code>use</code> troca e <strong>não cria</strong> banco — o banco nasce no primeiro <code>insert</code>.</li>
+  <li><code>show collections</code> é do shell; <code>db.getCollectionNames()</code> é o equivalente em JavaScript, e a ordem não é garantida.</li>
+  <li><code>db.stats()</code> traz contagens e tamanhos; números grandes vêm como <code>Long('3')</code>.</li>
+  <li><code>countDocuments()</code> conta de verdade e aceita filtro; <code>estimatedDocumentCount()</code> lê o metadado e é instantâneo.</li>
+  <li><code>sort</code>, <code>limit</code>, <code>toArray</code> e <code>explain</code> são métodos de <strong>cursor</strong> — vêm depois do <code>find()</code>.</li>
+  <li>Peça ajuda em camadas: <code>help</code>, <code>db.help()</code>, <code>db.colecao.help()</code>.</li>
+  <li><code>drop</code>, <code>dropDatabase</code> e <code>deleteMany</code> não têm desfazer. Confira o prompt antes.</li>
+  <li><code>is not a function</code> é erro de nível errado; <code>E11000</code> é chave duplicada; <code>not running with --replSet</code> só aparece em servidor sem replica set.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
