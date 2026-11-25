@@ -253,7 +253,7 @@ loja> db.produtos.findOne({ nome: "Adesivo" })
 <dl class="anatomy">
   <dt>"detalhe.cor"</dt><dd>o <strong>caminho</strong> até o campo. As aspas são obrigatórias: sem elas, o ponto seria lido como acesso a propriedade de um objeto JavaScript e o comando quebraria.</dd>
   <dt>.</dt><dd>o <strong>separador de níveis</strong>. Um ponto = um nível abaixo. Dois pontos criam dois níveis (<code>"a.b.c"</code>).</dd>
-  <dt>detalhe</dt><dd>o <strong>campo pai</strong>. Se não existir, nasce como objeto; se existir mas for texto ou número, o comando falha (seção 8).</dd>
+  <dt>detalhe</dt><dd>o <strong>campo pai</strong>. Se não existir, nasce como objeto; se existir mas for texto ou número, o comando falha (seção 9).</dd>
   <dt>cor</dt><dd>o <strong>campo filho</strong>, o que recebe o valor.</dd>
   <dt>["P", "M", "G"]</dt><dd>o <strong>valor</strong>, aqui uma lista. O <code>$set</code> grava a lista inteira, não "um item por vez".</dd>
 </dl>

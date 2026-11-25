@@ -127,6 +127,11 @@ loja> db.produtos.find()</pre>
 
 <p>Os três produtos saíram. O <code>find()</code> final não imprime nada — um cursor vazio, sem nem colchetes, é o que o <code>mongosh</code> mostra quando não há documentos. A coleção continua lá, vazia, e o próximo <code>insertOne()</code> a usa normalmente.</p>
 
+<div class="note">
+<strong>Uma diferença entre o terminal e o simulador</strong>
+<p>No terminal de verdade, um <code>find()</code> sem resultados não imprime linha nenhuma. No simulador das caixas "Experimente", a resposta aparece como <code>[]</code> (a lista vazia, em JavaScript). É a mesma informação em duas roupas: nenhum documento encontrado. Não é erro em nenhum dos dois.</p>
+</div>
+
 <p>Há um detalhe de desempenho que vale saber desde já: apagar todos os documentos um por um é bem mais lento do que descartar a coleção. Se a intenção é "começar do zero" e você não precisa dos índices, o <code>drop()</code> resolve em milissegundos. O <code>deleteMany({})</code> é a escolha quando a coleção (e os índices) precisam continuar existindo.</p>
 
 <p>Quando isso é legítimo? Em ambiente de teste, para limpar entre execuções; em coleção temporária, ao fim de um processo; num script de migração, depois de copiar os dados para a coleção nova. Quando não é? Em produção, com dados de cliente, sem backup. A diferença entre os dois casos não está no comando — está no contexto, e o comando não tem como saber.</p>
