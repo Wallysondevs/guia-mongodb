@@ -196,7 +196,7 @@ loja> db.usuarios.countDocuments()
 
 <h2>7. Recriar depois do <code>drop()</code></h2>
 
-<p>Uma coleção derrubada volta a existir no primeiro <code>insertOne()</code>. Não é preciso "criar coleção" antes: o MongoDB cria na hora em que recebe o primeiro documento. Até lá, ela simplesmente não existe — e as consultas devolvem lista vazia ou zero, sem erro.</p>
+<p>Uma coleção derrubada volta a existir no primeiro <code>insertOne()</code>. Não é preciso "criar coleção" antes: o MongoDB cria na hora em que recebe o primeiro documento. Até lá, ela não existe — e as consultas devolvem lista vazia ou zero, sem erro.</p>
 
 <pre class="file" data-file="voltar.js">db.usuarios.drop()
 db.usuarios.countDocuments()
@@ -216,7 +216,7 @@ pedidos
 produtos
 usuarios</pre>
 
-<p>A coleção voltou, com um documento novo e um <code>_id</code> novo. O que <strong>não</strong> voltou: os documentos antigos e os índices. Se a coleção tinha um índice único por e-mail, ele não está mais lá — e o banco aceitará dois documentos com o mesmo e-mail até você recriar o índice (aula <a href="indice-unico.html">Índice Único</a>, no nível 2).</p>
+<p>A coleção voltou, com um documento novo e um <code>_id</code> novo. O que <strong>não</strong> voltou: os documentos antigos e os índices. Se a coleção tinha um índice único por e-mail, ele não está mais lá — e o banco aceitará dois documentos com o mesmo e-mail até você recriar o índice (o assunto de índice único está no nível 2).</p>
 
 <p>Há um jeito de criar a coleção <strong>sem</strong> inserir documento: <code>db.createCollection("nome")</code>. Ele é útil quando você precisa definir opções (como validação de esquema) antes do primeiro documento. Para o uso comum, porém, não é necessário: a criação implícita no primeiro <code>insertOne()</code> já resolve, e muitas equipes nunca chamam <code>createCollection</code> no dia a dia.</p>
 
@@ -248,7 +248,7 @@ db.dropDatabase()</pre>
 
 <div class="note">
 <strong>"Resetar o banco" não existe</strong>
-<p>Uma confusão comum: achar que <code>drop()</code> devolve a coleção ao estado "de fábrica". Ele não devolve nada — a coleção simplesmente deixa de existir, e o que voltar a existir será criado do zero, por você. Se o seu teste depende dos dados de exemplo, eles precisam ser inseridos de novo depois de cada <code>drop()</code>.</p>
+<p>Uma confusão comum: achar que <code>drop()</code> devolve a coleção ao estado "de fábrica". Ele não devolve nada — a coleção deixa de existir, e o que voltar a existir será criado do zero, por você. Se o seu teste depende dos dados de exemplo, eles precisam ser inseridos de novo depois de cada <code>drop()</code>.</p>
 </div>
 
 <p>Repare que os três não têm filtro: não existe "drop dos documentos que casam". Quem faz seleção é o <code>deleteMany(filtro)</code> (aula <a href="deleteMany.html">deleteMany()</a>). Quando você se pega querendo um filtro no <code>drop()</code>, o comando que você quer é outro.</p>
@@ -300,7 +300,7 @@ Uncaught MongoServerError[TypeMismatch]: collection name has invalid type int</p
 
 <div class="cenario">
 <strong>Tropeço 3 — argumento que o comando ignora</strong>
-<p>O <code>dropDatabase()</code> não recebe argumentos. Se você passar algum, ele é simplesmente ignorado — e o banco cai do mesmo jeito:</p>
+<p>O <code>dropDatabase()</code> não recebe argumentos. Se você passar algum, ele é ignorado — e o banco cai do mesmo jeito:</p>
 <pre class="file" data-file="errado3.js">db.dropDatabase(1, 2)</pre>
 <pre class="out">loja&gt; db.dropDatabase(1, 2)
 { ok: 1, dropped: 'loja' }</pre>
@@ -354,11 +354,11 @@ Uncaught MongoServerError[TypeMismatch]: collection name has invalid type int</p
 
 <h2>Exercícios</h2>
 
-<div class="mc" data-answer="3"><p class="mc-q">1. Qual é a diferença entre <code>deleteMany({})</code> e <code>drop()</code>?</p><label><input type="radio" name="q1"> nenhuma, os dois deixam a coleção vazia</label><label><input type="radio" name="q1"> o <code>drop()</code> apaga só o primeiro documento</label><label><input type="radio" name="q1"> o <code>deleteMany({})</code> apaga a coleção e o <code>drop()</code> apaga o banco</label><label><input type="radio" name="q1"> o <code>deleteMany({})</code> esvazia e mantém a coleção e os índices; o <code>drop()</code> derruba a coleção e os índices</label></div>
+<div class="mc" data-answer="4"><p class="mc-q">1. Qual é a diferença entre <code>deleteMany({})</code> e <code>drop()</code>?</p><label><input type="radio" name="q1"> nenhuma, os dois deixam a coleção vazia</label><label><input type="radio" name="q1"> o <code>drop()</code> apaga só o primeiro documento</label><label><input type="radio" name="q1"> o <code>deleteMany({})</code> apaga a coleção e o <code>drop()</code> apaga o banco</label><label><input type="radio" name="q1"> o <code>deleteMany({})</code> esvazia e mantém a coleção e os índices; o <code>drop()</code> derruba a coleção e os índices</label></div>
 
 <div class="mc" data-answer="1"><p class="mc-q">2. O <code>db.rascunho.drop()</code> devolveu <code>true</code> numa coleção que não existia. O que isso significa?</p><label><input type="radio" name="q2"> que a operação é idempotente: o estado final desejado foi atingido, mesmo sem nada para apagar</label><label><input type="radio" name="q2"> que a coleção existia e foi apagada</label><label><input type="radio" name="q2"> que houve um erro silencioso</label><label><input type="radio" name="q2"> que o banco inteiro foi apagado</label></div>
 
-<div class="mc" data-answer="2"><p class="mc-q">3. Em qual banco o <code>db.dropDatabase()</code> age?</p><label><input type="radio" name="q3"> no banco <code>admin</code>, sempre</label><label><input type="radio" name="q3"> em todos os bancos do servidor</label><label><input type="radio" name="q3"> no banco atual da sessão, aquele que aparece no prompt</label><label><input type="radio" name="q3"> no último banco que você criou</label></div>
+<div class="mc" data-answer="3"><p class="mc-q">3. Em qual banco o <code>db.dropDatabase()</code> age?</p><label><input type="radio" name="q3"> no banco <code>admin</code>, sempre</label><label><input type="radio" name="q3"> em todos os bancos do servidor</label><label><input type="radio" name="q3"> no banco atual da sessão, aquele que aparece no prompt</label><label><input type="radio" name="q3"> no último banco que você criou</label></div>
 
 <div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.<input data-answer="drop">()</div></div>
 

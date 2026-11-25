@@ -97,7 +97,7 @@ loja> db.usuarios.findOne({ nome: "Ana" })
   tags: [ 'dev', 'leitura' ]
 }</pre>
 
-<p>O campo <code>vip</code> desapareceu da ficha. Não ficou um espaço, não ficou <code>null</code>, não ficou <code>false</code>: simplesmente não existe mais. O <code>_id</code>, o nome, a idade, a cidade e as etiquetas continuam exatamente como estavam.</p>
+<p>O campo <code>vip</code> desapareceu da ficha. Não ficou um espaço, não ficou <code>null</code>, não ficou <code>false</code>: não existe mais, e ponto. O <code>_id</code>, o nome, a idade, a cidade e as etiquetas continuam exatamente como estavam.</p>
 
 <p>O valor <code>""</code> costuma confundir. A explicação é curta: o servidor só olha para as chaves do objeto. O valor existe porque a sintaxe do objeto exige <code>chave: valor</code>; qualquer coisa serve. Usar <code>""</code> é uma convenção que diz "aqui não importa".</p>
 
@@ -211,7 +211,7 @@ loja> db.produtos.findOne({ nome: "Camiseta" })
 
 <p>O objeto <code>detalhe</code> sobreviveu com a <code>estampa</code>; só a <code>cor</code> saiu. Se você tivesse usado <code>{ $unset: { detalhe: "" } }</code>, sem o caminho, o objeto inteiro teria ido embora — cor e estampa. É a mesma pegadinha do <code>$set</code>: sem o ponto, você fala do campo pai; com o ponto, do filho.</p>
 
-<p>Um caso que costuma surpreender: se o objeto pai ficar <strong>vazio</strong> depois da remoção, ele <em>não</em> é removido automaticamente. <code>{ $unset: { "detalhe.cor": "" } }</code> num objeto que só tinha <code>cor</code> deixa <code>detalhe: { }</code>. Se o objeto vazio incomoda, o caminho é remover o pai também, em outro comando.</p>
+<p>Um caso que costuma surpreender: se o objeto pai ficar <strong>vazio</strong> depois da remoção, ele <em>não</em> é removido automaticamente. <code>{ $unset: { "detalhe.cor": "" } }</code> num objeto que só tinha <code>cor</code> deixa <code>detalhe: {}</code> — colhido no laboratório, o documento termina com essa chave vazia. Se o objeto vazio incomoda, o caminho é remover o pai também, em outro comando. E vale saber que filtros como <code>{ "detalhe.cor": { $exists: true } }</code> deixam de achar o documento depois disso, mesmo o objeto continuando lá.</p>
 
 <hr>
 
@@ -393,11 +393,11 @@ db.produtos.find({ desconto: 10 })</pre>
 
 <h2>Exercícios</h2>
 
-<div class="mc" data-answer="3"><p class="mc-q">1. O que <code>{ $unset: { vip: "" } }</code> faz com o campo <code>vip</code>?</p><label><input type="radio" name="q1"> grava <code>null</code> no lugar do valor</label><label><input type="radio" name="q1"> grava <code>false</code></label><label><input type="radio" name="q1"> apaga o documento inteiro</label><label><input type="radio" name="q1"> remove o campo do documento</label></div>
+<div class="mc" data-answer="4"><p class="mc-q">1. O que <code>{ $unset: { vip: "" } }</code> faz com o campo <code>vip</code>?</p><label><input type="radio" name="q1"> grava <code>null</code> no lugar do valor</label><label><input type="radio" name="q1"> grava <code>false</code></label><label><input type="radio" name="q1"> apaga o documento inteiro</label><label><input type="radio" name="q1"> remove o campo do documento</label></div>
 
 <div class="mc" data-answer="1"><p class="mc-q">2. O que acontece ao rodar <code>{ $unset: { "tags.1": "" } }</code> numa lista de duas etiquetas?</p><label><input type="radio" name="q2"> a lista fica com um item e o segundo vira <code>null</code></label><label><input type="radio" name="q2"> a lista encolhe para um item</label><label><input type="radio" name="q2"> o documento é removido</label><label><input type="radio" name="q2"> dá erro, porque listas não aceitam <code>$unset</code></label></div>
 
-<div class="mc" data-answer="2"><p class="mc-q">3. Qual filtro acha <strong>só</strong> os documentos em que o campo <code>vip</code> foi removido?</p><label><input type="radio" name="q3"> <code>{ vip: null }</code></label><label><input type="radio" name="q3"> <code>{ vip: false }</code></label><label><input type="radio" name="q3"> <code>{ vip: { $exists: false } }</code></label><label><input type="radio" name="q3"> <code>{ vip: "" }</code></label></div>
+<div class="mc" data-answer="3"><p class="mc-q">3. Qual filtro acha <strong>só</strong> os documentos em que o campo <code>vip</code> foi removido?</p><label><input type="radio" name="q3"> <code>{ vip: null }</code></label><label><input type="radio" name="q3"> <code>{ vip: false }</code></label><label><input type="radio" name="q3"> <code>{ vip: { $exists: false } }</code></label><label><input type="radio" name="q3"> <code>{ vip: "" }</code></label></div>
 
 <div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.updateOne({ nome: "Ana" }, { <input data-answer="$unset">: { vip: "" } })</div></div>
 

@@ -378,7 +378,7 @@ db.produtos.updateOne({ nome: "Camiseta" }, { $mul: { preco: 1.1 } })</pre>
 
 <div class="mc" data-answer="1"><p class="mc-q">2. O campo <code>vendidos</code> não existe e você roda <code>{ $inc: { vendidos: 1 } }</code>. O que acontece?</p><label><input type="radio" name="q2"> o campo é criado valendo 1</label><label><input type="radio" name="q2"> dá erro de campo inexistente</label><label><input type="radio" name="q2"> o documento é apagado</label><label><input type="radio" name="q2"> o campo é criado valendo 0</label></div>
 
-<div class="mc" data-answer="3"><p class="mc-q">3. Para aumentar todos os preços em 10%, qual operador e valor você usa?</p><label><input type="radio" name="q3"> <code>{ $inc: { preco: 10 } }</code></label><label><input type="radio" name="q3"> <code>{ $set: { preco: 10 } }</code></label><label><input type="radio" name="q3"> <code>{ $mul: { preco: 10 } }</code></label><label><input type="radio" name="q3"> <code>{ $mul: { preco: 1.1 } }</code></label></div>
+<div class="mc" data-answer="4"><p class="mc-q">3. Para aumentar todos os preços em 10%, qual operador e valor você usa?</p><label><input type="radio" name="q3"> <code>{ $inc: { preco: 10 } }</code></label><label><input type="radio" name="q3"> <code>{ $set: { preco: 10 } }</code></label><label><input type="radio" name="q3"> <code>{ $mul: { preco: 10 } }</code></label><label><input type="radio" name="q3"> <code>{ $mul: { preco: 1.1 } }</code></label></div>
 
 <div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.updateOne({ nome: "Camiseta" }, { <input data-answer="$inc">: { estoque: -3 } })</div></div>
 

@@ -183,7 +183,7 @@ db.pedidos.find()</pre>
 loja> db.produtos.countDocuments()
 3</pre>
 
-<p>Nada foi apagado, e o recibo é idêntico ao de um filtro que simplesmente não encontrou ninguém. Para o MongoDB, comparar número com texto não é "converter e comparar": é comparar tipos diferentes, e o resultado é "não casa". A correção é tirar as aspas do número:</p>
+<p>Nada foi apagado, e o recibo é idêntico ao de um filtro que não encontrou ninguém. Para o MongoDB, comparar número com texto não é "converter e comparar": é comparar tipos diferentes, e o resultado é "não casa". A correção é tirar as aspas do número:</p>
 
 <pre class="file" data-file="tipo-certo.js">db.produtos.deleteMany({ preco: { $gt: 10 } })</pre>
 
@@ -203,6 +203,8 @@ loja> db.produtos.countDocuments()
 <p>Antes de rodar um <code>deleteMany()</code> em dados que importam, siga os quatro passos. Eles custam menos de um minuto e evitam a conversa mais desagradável da carreira.</p>
 
 <p><strong>Primeiro, conte.</strong> Rode <code>countDocuments()</code> com exatamente o mesmo filtro. O número deve fazer sentido para você: "são os 2 produtos da linha casa", "são os 340 pedidos de 2023". Se o número surpreender, pare aqui. <strong>Segundo, espie.</strong> Rode <code>find()</code> com o mesmo filtro e leia dois ou três documentos. É assim que você percebe que o campo se chama <code>status</code> e não <code>situacao</code>, que o texto tem acento ou que a data está em formato de texto.</p>
+
+<p>Há um motivo a mais para espiar antes: o filtro pode casar com documentos de <em>formatos diferentes</em>. Numa coleção que já passou por duas migrações, o mesmo dado pode estar em <code>categoria</code> num documento antigo e em <code>tipo</code> num documento novo. O <code>deleteMany({ categoria: "casa" })</code> apaga só o formato antigo e deixa o novo no catálogo — o que pode ser exatamente o que você quer, ou o oposto. Duas linhas de <code>find()</code> mostram isso na hora.</p>
 
 <p><strong>Terceiro, guarde uma cópia.</strong> Se a coleção tem dado que não volta, exporte antes com <code>mongoexport</code> (nível 2) ou copie os documentos para uma coleção de histórico com <code>insertMany</code>. <strong>Quarto, apague e confira.</strong> Compare o <code>deletedCount</code> com o número do primeiro passo e rode a contagem de novo: ela deve dar zero.</p>
 
@@ -248,7 +250,7 @@ db.produtos.deleteMany({ categoria: "casa" })</pre>
 
 <hr>
 
-<h2>9. Apagar em partes, quando a coleção é grande</h2>
+<h2>8. Apagar em partes, quando a coleção é grande</h2>
 
 <p>Numa coleção pequena, o lote é instantâneo. Numa coleção com milhões de documentos, o <code>deleteMany()</code> pode segurar o banco por minutos: ele percorre cada documento, remove do disco e atualiza os índices. Durante esse tempo, outras operações na mesma coleção esperam — e, se a máquina cair no meio, parte já foi apagada e parte não.</p>
 
@@ -272,7 +274,7 @@ db.pedidos.deleteMany({ status: "cancelado", _id: { $gte: 1000, $lt: 2000 } })</
 
 <hr>
 
-<h2>10. Quando dá errado</h2>
+<h2>9. Quando dá errado</h2>
 
 <p>Três erros reais, copiados do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.</p>
 
@@ -305,7 +307,7 @@ Uncaught MongoServerError: unknown top level operator: $foo. If you have a field
 
 <hr>
 
-<h2>11. Formas diferentes de esvaziar uma coleção</h2>
+<h2>10. Formas diferentes de esvaziar uma coleção</h2>
 
 <p>Para deixar uma coleção sem documentos há dois caminhos, e eles não são equivalentes: um apaga os documentos, o outro apaga a coleção.</p>
 
@@ -328,7 +330,7 @@ db.produtos.insertOne({ nome: "Camiseta", preco: 49.9, estoque: 10, categoria: "
 
 <hr>
 
-<h2>12. Referência rápida do <code>deleteMany()</code></h2>
+<h2>11. Referência rápida do <code>deleteMany()</code></h2>
 
 <div class="table-wrap">
 <table class="ref">
@@ -348,11 +350,11 @@ db.produtos.insertOne({ nome: "Camiseta", preco: 49.9, estoque: 10, categoria: "
 
 <h2>Exercícios</h2>
 
-<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>deleteMany({})</code> faz?</p><label><input type="radio" name="q1"> apaga a coleção e os índices</label><label><input type="radio" name="q1"> apaga o banco inteiro</label><label><input type="radio" name="q1"> apaga todos os documentos, mantendo a coleção e os índices</label><label><input type="radio" name="q1"> dá erro, porque falta filtro</label></div>
+<div class="mc" data-answer="3"><p class="mc-q">1. O que <code>deleteMany({})</code> faz?</p><label><input type="radio" name="q1"> apaga a coleção e os índices</label><label><input type="radio" name="q1"> apaga o banco inteiro</label><label><input type="radio" name="q1"> apaga todos os documentos, mantendo a coleção e os índices</label><label><input type="radio" name="q1"> dá erro, porque falta filtro</label></div>
 
 <div class="mc" data-answer="1"><p class="mc-q">2. O preço é número, e você roda <code>{ preco: { $gt: "10" } }</code> com aspas. O que acontece?</p><label><input type="radio" name="q2"> nenhum documento casa e <code>deletedCount</code> vem 0</label><label><input type="radio" name="q2"> o MongoDB converte o texto e apaga os que têm preço maior que 10</label><label><input type="radio" name="q2"> dá erro de tipo</label><label><input type="radio" name="q2"> apaga toda a coleção</label></div>
 
-<div class="mc" data-answer="3"><p class="mc-q">3. Qual é o passo mais importante antes de rodar um <code>deleteMany()</code> em dados de verdade?</p><label><input type="radio" name="q3"> fechar o <code>mongosh</code> e abrir de novo</label><label><input type="radio" name="q3"> usar <code>deleteOne()</code> em vez dele</label><label><input type="radio" name="q3"> rodar o comando duas vezes para garantir</label><label><input type="radio" name="q3"> contar com <code>countDocuments()</code> e espiar com <code>find()</code> usando o mesmo filtro</label></div>
+<div class="mc" data-answer="4"><p class="mc-q">3. Qual é o passo mais importante antes de rodar um <code>deleteMany()</code> em dados de verdade?</p><label><input type="radio" name="q3"> fechar o <code>mongosh</code> e abrir de novo</label><label><input type="radio" name="q3"> usar <code>deleteOne()</code> em vez dele</label><label><input type="radio" name="q3"> rodar o comando duas vezes para garantir</label><label><input type="radio" name="q3"> contar com <code>countDocuments()</code> e espiar com <code>find()</code> usando o mesmo filtro</label></div>
 
 <div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.<input data-answer="deleteMany">({ categoria: "casa" })</div></div>
 

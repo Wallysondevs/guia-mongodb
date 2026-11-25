@@ -326,7 +326,7 @@ loja> db.pedidos.findOne({ _id: 1 })
 
 <p>A quantidade do item passou de 1 para 2 e o resto do pedido ficou igual. Note que o filtro aqui é <code>{ _id: 1 }</code> — quando você conhece o identificador, ele é o filtro mais seguro que existe, porque não há dois documentos com o mesmo <code>_id</code>.</p>
 
-<p>Se a posição não existir, o MongoDB cria posições vazias com <code>null</code> até chegar lá. Um <code>$set</code> em <code>"itens.5.qtd"</code> num pedido de um item produz uma lista com cinco <code>null</code> e o objeto novo no fim. Funciona, mas quase sempre é sinal de que você deveria estar usando <code>$push</code>.</p>
+<p>Se a posição não existir, o MongoDB completa o caminho com posições vazias: um <code>$set</code> em <code>"tags.4"</code> numa lista de dois itens deixa <code>[ 'dev', 'leitura', null, null, 'x' ]</code> — dois buracos e o valor no fim. A posição 0 é o primeiro item, então a posição 4 é a quinta. Funciona, mas quase sempre é sinal de que você deveria estar usando <code>$push</code> (aula <a href="op-arrays.html">$push, $pull e $addToSet</a>).</p>
 
 <hr>
 
@@ -395,7 +395,7 @@ Uncaught MongoServerError: Cannot create field 'apelido' in element {nome: "Ana"
 <pre class="file" data-file="errado2.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { $preco: 10 } })</pre>
 <pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $set: { $preco: 10 } })
 Uncaught MongoServerError: The dollar ($) prefixed field '$preco' in '$preco' is not allowed in the context of an update's replacement document. Consider using an aggregation pipeline with $replaceWith.</pre>
-<p>"The dollar ($) prefixed field '$preco' … is not allowed": campo com cifra no começo não é permitido no documento de uma atualização. A mensagem sugere uma saída avançada (pipeline de agregação com <code>$replaceWith</code>), que é assunto de nível 2. No dia a dia, a correção é simplesmente renomear o campo: <code>preco</code> em vez de <code>$preco</code>.</p>
+<p>"The dollar ($) prefixed field '$preco' … is not allowed": campo com cifra no começo não é permitido no documento de uma atualização. A mensagem sugere uma saída avançada (pipeline de agregação com <code>$replaceWith</code>), que é assunto de nível 2. No dia a dia, a correção é apenas renomear o campo: <code>preco</code> em vez de <code>$preco</code>.</p>
 </div>
 
 <div class="cenario">
@@ -464,9 +464,9 @@ db.usuarios.findOne({ nome: "Carla" })</pre>
 
 <h2>Exercícios</h2>
 
-<div class="mc" data-answer="2"><p class="mc-q">1. A ficha do Bruno não tem o campo <code>email</code>. O que <code>{ $set: { email: "bruno@loja.com" } }</code> faz?</p><label><input type="radio" name="q1"> dá erro, porque o campo não existe</label><label><input type="radio" name="q1"> apaga a ficha e cria outra só com o e-mail</label><label><input type="radio" name="q1"> cria o campo <code>email</code> no fim do documento</label><label><input type="radio" name="q1"> não faz nada até o campo ser criado com <code>insert</code></label></div>
+<div class="mc" data-answer="3"><p class="mc-q">1. A ficha do Bruno não tem o campo <code>email</code>. O que <code>{ $set: { email: "bruno@loja.com" } }</code> faz?</p><label><input type="radio" name="q1"> dá erro, porque o campo não existe</label><label><input type="radio" name="q1"> apaga a ficha e cria outra só com o e-mail</label><label><input type="radio" name="q1"> cria o campo <code>email</code> no fim do documento</label><label><input type="radio" name="q1"> não faz nada até o campo ser criado com <code>insert</code></label></div>
 
-<div class="mc" data-answer="3"><p class="mc-q">2. Qual é a diferença entre <code>{ $set: { detalhe: { cor: "azul" } } }</code> e <code>{ $set: { "detalhe.cor": "azul" } }</code>?</p><label><input type="radio" name="q2"> nenhuma, os dois dão o mesmo resultado</label><label><input type="radio" name="q2"> o primeiro só funciona em listas</label><label><input type="radio" name="q2"> o segundo apaga o objeto <code>detalhe</code> inteiro</label><label><input type="radio" name="q2"> o primeiro troca o objeto inteiro; o segundo define só o campo <code>cor</code> dentro dele</label></div>
+<div class="mc" data-answer="4"><p class="mc-q">2. Qual é a diferença entre <code>{ $set: { detalhe: { cor: "azul" } } }</code> e <code>{ $set: { "detalhe.cor": "azul" } }</code>?</p><label><input type="radio" name="q2"> nenhuma, os dois dão o mesmo resultado</label><label><input type="radio" name="q2"> o primeiro só funciona em listas</label><label><input type="radio" name="q2"> o segundo apaga o objeto <code>detalhe</code> inteiro</label><label><input type="radio" name="q2"> o primeiro troca o objeto inteiro; o segundo define só o campo <code>cor</code> dentro dele</label></div>
 
 <div class="mc" data-answer="1"><p class="mc-q">3. O que acontece ao rodar <code>{ $set: { tags: "dev" } }</code> num documento em que <code>tags</code> é uma lista?</p><label><input type="radio" name="q3"> a lista inteira vira o texto "dev"</label><label><input type="radio" name="q3"> o texto é acrescentado à lista</label><label><input type="radio" name="q3"> o MongoDB recusa a mudança de tipo</label><label><input type="radio" name="q3"> a lista fica vazia</label></div>
 

@@ -42,7 +42,7 @@
 
 <h2>1. A ideia: a ficha que sai da gaveta</h2>
 
-<p>No fichário, remover não é riscar: é tirar a ficha e jogar no cesto. Quem abre a gaveta depois não encontra nem a ficha nem o risco — simplesmente não há mais nada ali. E o cesto, num banco de dados, <strong>não tem volta</strong>: não existe "restaurar" a não ser que você tenha uma cópia (backup) ou tenha guardado o documento em outro lugar antes.</p>
+<p>No fichário, remover não é riscar: é tirar a ficha e jogar no cesto. Quem abre a gaveta depois não encontra nem a ficha nem o risco — não há mais nada ali. E o cesto, num banco de dados, <strong>não tem volta</strong>: não existe "restaurar" a não ser que você tenha uma cópia (backup) ou tenha guardado o documento em outro lugar antes.</p>
 
 <p>A diferença em relação ao <code>$unset</code> é de tamanho: o <code>$unset</code> arranca uma etiqueta e deixa a ficha; o <code>deleteOne()</code> leva a ficha inteira. Já a diferença em relação ao <code>updateOne()</code> com um campo <code>ativo: false</code> é de filosofia: apagar é definitivo, desativar é reversível. Muitas lojas preferem desativar, para manter o histórico de compras ligado ao cliente.</p>
 
@@ -161,6 +161,8 @@ db.usuarios.find()</pre>
 { acknowledged: true, deletedCount: 0 }
 loja> db.usuarios.countDocuments()
 3</pre>
+
+<p>Há um detalhe de desempenho que vale conhecer desde já: apagar pelo <code>_id</code> é a operação mais barata que existe, porque o <code>_id</code> tem índice automático. Apagar por um campo comum, como <code>nome</code> ou <code>cidade</code>, obriga o MongoDB a varrer os documentos até achar o primeiro que casa — trabalho proporcional ao tamanho da coleção. Em coleção pequena você não percebe; em coleção grande, a diferença é de segundos.</p>
 
 <p>Três documentos antes, três depois. Para a Ana, isso é um alívio quando ela erra o nome; é um problema quando ela <em>acha</em> que apagou e não apagou. O hábito certo é sempre conferir o número: um script de limpeza que roda quinze <code>deleteOne()</code> e não olha os <code>deletedCount</code> pode estar apagando nada há semanas.</p>
 
@@ -294,7 +296,7 @@ db.pedidos.find()</pre>
 
 <hr>
 
-<h2>7. O que fica órfão quando você apaga</h2>
+<h2>8. O que fica órfão quando você apaga</h2>
 
 <p>Apagar um documento não é um evento isolado: outros documentos podem apontar para ele. Na loja, cada pedido guarda o nome do cliente (<code>cliente: 'Ana'</code>). Se a Ana for apagada da coleção <code>usuarios</code>, os pedidos dela continuam lá, apontando para um nome que não existe mais — e nenhuma tela vai avisar.</p>
 
@@ -319,7 +321,7 @@ db.pedidos.find({ cliente: "Ana" })</pre>
 
 <hr>
 
-<h2>8. Quando dá errado</h2>
+<h2>9. Quando dá errado</h2>
 
 <p>Três erros reais, copiados do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.</p>
 
@@ -397,9 +399,9 @@ if (doc) db.usuarios.deleteOne({ _id: doc._id })</pre>
 
 <h2>Exercícios</h2>
 
-<div class="mc" data-answer="2"><p class="mc-q">1. O filtro do <code>deleteOne()</code> casa com três documentos. O que acontece?</p><label><input type="radio" name="q1"> os três são apagados</label><label><input type="radio" name="q1"> dá erro, porque o filtro é ambíguo</label><label><input type="radio" name="q1"> só o primeiro é apagado</label><label><input type="radio" name="q1"> o comando apaga e depois insere de novo</label></div>
+<div class="mc" data-answer="3"><p class="mc-q">1. O filtro do <code>deleteOne()</code> casa com três documentos. O que acontece?</p><label><input type="radio" name="q1"> os três são apagados</label><label><input type="radio" name="q1"> dá erro, porque o filtro é ambíguo</label><label><input type="radio" name="q1"> só o primeiro é apagado</label><label><input type="radio" name="q1"> o comando apaga e depois insere de novo</label></div>
 
-<div class="mc" data-answer="3"><p class="mc-q">2. O comando respondeu <code>deletedCount: 0</code>. O que isso quer dizer?</p><label><input type="radio" name="q2"> houve um erro no servidor</label><label><input type="radio" name="q2"> um documento foi apagado</label><label><input type="radio" name="q2"> a coleção foi apagada</label><label><input type="radio" name="q2"> nenhum documento casou com o filtro</label></div>
+<div class="mc" data-answer="4"><p class="mc-q">2. O comando respondeu <code>deletedCount: 0</code>. O que isso quer dizer?</p><label><input type="radio" name="q2"> houve um erro no servidor</label><label><input type="radio" name="q2"> um documento foi apagado</label><label><input type="radio" name="q2"> a coleção foi apagada</label><label><input type="radio" name="q2"> nenhum documento casou com o filtro</label></div>
 
 <div class="mc" data-answer="1"><p class="mc-q">3. Qual é a diferença entre <code>deleteOne()</code> e <code>$unset</code>?</p><label><input type="radio" name="q3"> o <code>deleteOne()</code> apaga o documento inteiro; o <code>$unset</code> remove só um campo</label><label><input type="radio" name="q3"> os dois apagam o documento</label><label><input type="radio" name="q3"> o <code>$unset</code> apaga a coleção</label><label><input type="radio" name="q3"> o <code>deleteOne()</code> só funciona com o filtro vazio</label></div>
 

@@ -19,7 +19,7 @@
 
 <h1>MongoDB <span class="hl">replaceOne()</span></h1>
 
-<p class="intro">A <strong>Ana</strong> mudou o formato da ficha de cliente: agora toda ficha tem um endereço de entrega e não existe mais o campo solto "cidade". Nos documentos antigos, o formato velho está lá, com campos que ninguém usa e sem os novos. Atualizar campo por campo seria possível, mas queria começar do zero com um formato limpo. Para isso existe o <code>replaceOne()</code> (<em>replace</em> = substituir): ele <strong>troca a ficha inteira</strong> pela ficha que você entregar. É o comando mais direto do CRUD e o mais perigoso — porque o que você não escrever simplesmente deixa de existir.</p>
+<p class="intro">A <strong>Ana</strong> mudou o formato da ficha de cliente: agora toda ficha tem um endereço de entrega e não existe mais o campo solto "cidade". Nos documentos antigos, o formato velho está lá, com campos que ninguém usa e sem os novos. Atualizar campo por campo seria possível, mas queria começar do zero com um formato limpo. Para isso existe o <code>replaceOne()</code> (<em>replace</em> = substituir): ele <strong>troca a ficha inteira</strong> pela ficha que você entregar. É o comando mais direto do CRUD e o mais perigoso — porque o que você não escrever deixa de existir, sem aviso.</p>
 
 <div class="note">
 <strong>Você vai aprender</strong>
@@ -250,7 +250,7 @@ db.usuarios.findOne({ nome: "Carla" })</pre>
 
 <h2>8. O erro silencioso de esquecer o documento</h2>
 
-<p>Este merece seção própria porque não gera mensagem nenhuma. Se você chamar o <code>replaceOne()</code> com um argumento só, versões antigas do shell tratavam o segundo como um documento vazio — e a ficha era substituída por quase nada. O resultado, colhido no laboratório, foi este:</p>
+<p>Este merece seção própria porque, no <code>mongosh</code> 2.5.6 que rodou este laboratório, ele <strong>não gera erro nenhum</strong>. Se você chamar o <code>replaceOne()</code> com um argumento só, o shell passa adiante um documento vazio — e a ficha é substituída por quase nada. Veja o que aconteceu de verdade:</p>
 
 <pre class="file" data-file="esqueci.js">db.usuarios.replaceOne({ nome: "Ana" })</pre>
 
@@ -262,32 +262,16 @@ db.usuarios.findOne({ nome: "Carla" })</pre>
   modifiedCount: 1,
   upsertedCount: 0
 }
-loja> db.usuarios.find()
-[
-  { _id: 1, nome: 'Sem Nome' },
-  {
-    _id: 2,
-    nome: 'Bruno',
-    idade: 34,
-    cidade: 'Rio de Janeiro',
-    tags: [ 'dev', 'musica' ]
-  },
-  {
-    _id: 3,
-    nome: 'Carla',
-    idade: 25,
-    cidade: 'São Paulo',
-    tags: [ 'design' ]
-  }
-]</pre>
+loja> db.usuarios.findOne({ _id: 1 })
+{ _id: 1 }</pre>
 
-<p>No <code>mongosh</code> atual (2.5.6 contra o MongoDB 8.0), a chamada com um argumento só é recusada com <code>MongoshInvalidInputError: Missing required argument at position 1</code>. Mas o hábito de conferir o comando vale para qualquer versão: um <code>replaceOne</code> com a ficha errada apaga dados sem aviso, e o recibo parece perfeitamente normal. Sempre leia o documento novo antes de rodar — e prefira rodar <code>find()</code> com o mesmo filtro para ver qual ficha vai ser trocada.</p>
+<p>O recibo é perfeito: um documento casou, um foi modificado. E o resultado é uma ficha vazia, com o <code>_id</code> e mais nada — nem nome, nem idade, nem cidade. Não houve mensagem vermelha, não houve aviso. A Ana só descobriria abrindo a ficha: o <code>findOne({ _id: 1 })</code> mostra <code>{ _id: 1 }</code>.</p>
 
-<p>A lição prática: <strong>o recibo não distingue uma substituição boa de uma catastrófica</strong>. Ele só diz que um documento foi modificado.</p>
+<p>Por isso o hábito de conferir o comando antes de rodar é mais importante aqui do que em qualquer outro método do CRUD. O <code>replaceOne()</code> precisa de <strong>dois</strong> argumentos, e o segundo é o documento que vai ficar no lugar. Sem ele, o "documento que vai ficar" é vazio.</p>
 
-<div class="note">
-<strong>O <code>save()</code> dos tutoriais antigos</strong>
-<p>Você vai encontrar por aí <code>db.usuarios.save({ _id: 2, … })</code>. No shell antigo, esse método substituía o documento quando o <code>_id</code> existia e inseria quando não existia. Ele foi removido do <code>mongosh</code> atual: hoje o equivalente é <code>replaceOne()</code> com <code>upsert</code>. Se um tutorial de 2015 manda usar <code>save()</code>, ele está desatualizado — e o guia usa sempre os métodos atuais.</p>
+<div class="warning">
+<strong>O recibo não distingue uma substituição boa de uma catastrófica</strong>
+<p>Ele só diz que um documento foi modificado. Se você quer ver o que sobrou, leia a ficha depois — sempre. E, antes, rode <code>find()</code> com o mesmo filtro para saber qual documento será trocado.</p>
 </div>
 
 <hr>
@@ -315,12 +299,12 @@ Uncaught MongoServerError: After applying the update, the (immutable) field '_id
 </div>
 
 <div class="cenario">
-<strong>Erro 3 — esquecer o segundo argumento</strong>
-<p>O caso da seção 8, agora com a mensagem real do shell atual:</p>
-<pre class="file" data-file="errado3.js">db.usuarios.replaceOne({ nome: "Ana" })</pre>
-<pre class="out">loja&gt; db.usuarios.replaceOne({ nome: "Ana" })
-Uncaught MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 1 (Collection.replaceOne)</pre>
-<p>"Missing required argument at position 1": falta o argumento da posição 1 — lembre que a contagem começa em zero, então a posição 1 é o <strong>segundo</strong> argumento, o documento de substituição. O <code>mongosh</code> moderno recusa antes de enviar. Ainda assim: em versões antigas, esse mesmo descuido produziu o documento <code>{ _id: 1, nome: 'Sem Nome' }</code> que você viu na seção 8.</p>
+<strong>Erro 3 — passar <code>null</code> no lugar do documento</strong>
+<p>Acontece quando o documento vem de uma variável que não foi preenchida:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.replaceOne({ nome: "Ana" }, null)</pre>
+<pre class="out">loja&gt; db.usuarios.replaceOne({ nome: "Ana" }, null)
+Uncaught MongoInvalidArgumentError: Document must be a valid JavaScript object</pre>
+<p>"Document must be a valid JavaScript object": o documento precisa ser um objeto JavaScript válido, e veio <code>null</code>. Nada foi gravado. A mensagem é diferente da do cenário 1 (que fala de operadores) e da do erro de <code>_id</code> (que vem do servidor): aqui o driver recusa antes de enviar. A correção é garantir que a variável tenha o documento montado — e, de preferência, conferir com um <code>if</code> antes de chamar o comando.</p>
 </div>
 
 <hr>
@@ -372,9 +356,9 @@ db.usuarios.insertOne({ nome: "Ana", idade: 29, cidade: "São Paulo" })</pre>
 
 <h2>Exercícios</h2>
 
-<div class="mc" data-answer="2"><p class="mc-q">1. A ficha do Bruno tem <code>tags</code> e você roda <code>replaceOne</code> com um documento sem <code>tags</code>. O que acontece?</p><label><input type="radio" name="q1"> o campo <code>tags</code> continua, porque a substituição preserva os campos antigos</label><label><input type="radio" name="q1"> dá erro de campo faltando</label><label><input type="radio" name="q1"> o campo <code>tags</code> deixa de existir no documento</label><label><input type="radio" name="q1"> o documento é apagado</label></div>
+<div class="mc" data-answer="3"><p class="mc-q">1. A ficha do Bruno tem <code>tags</code> e você roda <code>replaceOne</code> com um documento sem <code>tags</code>. O que acontece?</p><label><input type="radio" name="q1"> o campo <code>tags</code> continua, porque a substituição preserva os campos antigos</label><label><input type="radio" name="q1"> dá erro de campo faltando</label><label><input type="radio" name="q1"> o campo <code>tags</code> deixa de existir no documento</label><label><input type="radio" name="q1"> o documento é apagado</label></div>
 
-<div class="mc" data-answer="3"><p class="mc-q">2. O que acontece com o <code>_id</code> numa substituição?</p><label><input type="radio" name="q2"> muda para um <code>ObjectId</code> novo</label><label><input type="radio" name="q2"> é apagado</label><label><input type="radio" name="q2"> é escolhido por você, e pode ser qualquer número</label><label><input type="radio" name="q2"> continua o mesmo; se você escrever outro valor, o servidor recusa</label></div>
+<div class="mc" data-answer="4"><p class="mc-q">2. O que acontece com o <code>_id</code> numa substituição?</p><label><input type="radio" name="q2"> muda para um <code>ObjectId</code> novo</label><label><input type="radio" name="q2"> é apagado</label><label><input type="radio" name="q2"> é escolhido por você, e pode ser qualquer número</label><label><input type="radio" name="q2"> continua o mesmo; se você escrever outro valor, o servidor recusa</label></div>
 
 <div class="mc" data-answer="1"><p class="mc-q">3. Qual comando você usa para mudar só a idade, sem perder os outros campos?</p><label><input type="radio" name="q3"> <code>updateOne()</code> com <code>$set</code></label><label><input type="radio" name="q3"> <code>replaceOne()</code> com o documento novo</label><label><input type="radio" name="q3"> <code>deleteMany()</code> e <code>insertOne()</code></label><label><input type="radio" name="q3"> <code>drop()</code></label></div>
 

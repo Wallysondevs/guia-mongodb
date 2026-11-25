@@ -415,7 +415,7 @@ Uncaught MongoServerError: Performing an update on the path '_id' would modify t
 <pre class="file" data-file="errado3.js">db.usuarios.updateMany()</pre>
 <pre class="out">loja&gt; db.usuarios.updateMany()
 Uncaught MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Collection.updateMany)</pre>
-<p>"Missing required argument at position 0": falta o argumento da posição 0, o filtro. O <code>MongoshInvalidInputError</code> é do próprio shell, que conhece a assinatura do método. Se você passar só o filtro, o erro muda para o do cenário 1 — falta a atualização. E note: <code>updateMany({})</code>, com filtro vazio, é <strong>aceito</strong>; ele só não faz nada, porque não há segundo argumento. É o tipo de chamada que passa despercebida num script grande.</p>
+<p>"Missing required argument at position 0": falta o argumento da posição 0, o filtro. O <code>MongoshInvalidInputError</code> é do próprio shell, que conhece a assinatura do método. Se você passar só o filtro, o erro muda para o do cenário 1: <code>db.usuarios.updateMany({})</code> responde <code>Update document requires atomic operators</code>, porque o segundo argumento continua faltando. É o tipo de chamada que passa despercebida num script grande — e o erro só aparece quando o script roda.</p>
 </div>
 
 <hr>
@@ -467,9 +467,9 @@ db.usuarios.updateMany({ cidade: "São Paulo", _id: { $lt: 3 } }, { $set: { cida
 
 <h2>Exercícios</h2>
 
-<div class="mc" data-answer="2"><p class="mc-q">1. Qual é a diferença prática entre <code>updateOne()</code> e <code>updateMany()</code>?</p><label><input type="radio" name="q1"> o <code>updateMany()</code> só funciona com o filtro vazio</label><label><input type="radio" name="q1"> o <code>updateMany()</code> apaga os documentos que não casam</label><label><input type="radio" name="q1"> o <code>updateOne()</code> muda no máximo um; o <code>updateMany()</code> muda todos os que casarem</label><label><input type="radio" name="q1"> não há diferença, os dois fazem o mesmo</label></div>
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual é a diferença prática entre <code>updateOne()</code> e <code>updateMany()</code>?</p><label><input type="radio" name="q1"> o <code>updateMany()</code> só funciona com o filtro vazio</label><label><input type="radio" name="q1"> o <code>updateMany()</code> apaga os documentos que não casam</label><label><input type="radio" name="q1"> o <code>updateOne()</code> muda no máximo um; o <code>updateMany()</code> muda todos os que casarem</label><label><input type="radio" name="q1"> não há diferença, os dois fazem o mesmo</label></div>
 
-<div class="mc" data-answer="3"><p class="mc-q">2. O que o filtro <code>{}</code> significa dentro de um <code>updateMany()</code>?</p><label><input type="radio" name="q2"> nenhum documento: o comando não faz nada</label><label><input type="radio" name="q2"> dá erro de sintaxe</label><label><input type="radio" name="q2"> só o primeiro documento da coleção</label><label><input type="radio" name="q2"> todos os documentos da coleção</label></div>
+<div class="mc" data-answer="4"><p class="mc-q">2. O que o filtro <code>{}</code> significa dentro de um <code>updateMany()</code>?</p><label><input type="radio" name="q2"> nenhum documento: o comando não faz nada</label><label><input type="radio" name="q2"> dá erro de sintaxe</label><label><input type="radio" name="q2"> só o primeiro documento da coleção</label><label><input type="radio" name="q2"> todos os documentos da coleção</label></div>
 
 <div class="mc" data-answer="1"><p class="mc-q">3. O lote devolveu <code>matchedCount: 3</code> e <code>modifiedCount: 0</code>. O que houve?</p><label><input type="radio" name="q3"> os três documentos já tinham o valor pedido</label><label><input type="radio" name="q3"> o filtro não achou ninguém</label><label><input type="radio" name="q3"> o servidor recusou a operação</label><label><input type="radio" name="q3"> os documentos foram apagados</label></div>
 
