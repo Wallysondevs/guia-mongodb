@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operadores de agregação do MongoDB — estágios e expressões | Guia MongoDB</title>
+<meta name="description" content="Todos os estágios do pipeline e os operadores de expressão do MongoDB, com exemplo e saída real: $match, $group, $lookup, $unwind, $facet, $bucket e mais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Operadores de <span class="hl">agregação</span></h1>
+
+<p class="intro">A <strong>Ana</strong> sabe buscar documentos, mas agora precisa responder <em>"quanto vendi por produto?"</em>, <em>"quantos clientes por cidade?"</em>, <em>"qual o ticket médio?"</em>. Essas perguntas não são sobre um documento: são sobre <strong>todos</strong> os documentos, resumidos. Para isso existe a <strong>agregação</strong>: você monta um <strong>pipeline</strong> (linha de montagem) em que cada estágio transforma o resultado do anterior — filtra, agrupa, soma, junta com outra coleção. Esta página é a lista dos estágios e dos operadores de expressão, com a saída real de cada um no MongoDB 8.0.4 da Ana.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um pipeline e por que a ordem dos estágios muda o resultado.</li>
+  <li>A anatomia de um <code>aggregate()</code> com dois estágios.</li>
+  <li>A tabela completa dos estágios: <code>$match</code>, <code>$group</code>, <code>$project</code>, <code>$lookup</code>…</li>
+  <li>Os acumuladores do <code>$group</code>: <code>$sum</code>, <code>$avg</code>, <code>$push</code>, <code>$first</code>…</li>
+  <li>Como desmontar array com <code>$unwind</code> e juntar coleções com <code>$lookup</code>.</li>
+  <li>Os operadores de expressão: matemática, texto, data, array e condicionais.</li>
+  <li>Relatórios em uma passada com <code>$facet</code>, <code>$bucket</code> e <code>$sortByCount</code>.</li>
+  <li>Como converter data para o fuso de São Paulo com <code>$dateToString</code>.</li>
+  <li>As mensagens reais de <code>_id</code> faltando, projeção inválida e <code>$lookup</code> sem <code>from</code>.</li>
+</ul>
+</div>
+
+<hr>
+
+<h2>1. A ideia: a linha de montagem</h2>
+
+<p>Imagine a linha de montagem de uma fábrica de camisetas. A peça entra crua, e cada estação faz <strong>uma</strong> coisa: corta, costura, estampa, embala. O que sai de uma estação é o que entra na seguinte, e a ordem não é negociável — estampar antes de cortar dá outro produto.</p>
+
+<p>O pipeline de agregação é exatamente isso. Você entrega uma <strong>lista de estágios</strong>, cada estágio é um objeto com uma única chave (o nome do estágio), e o MongoDB passa os documentos por todos, em ordem. O resultado final é o do último estágio.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na linha de montagem</th><th>No pipeline</th></tr>
+<tr><td>A peça crua que entra</td><td>Os documentos da coleção</td></tr>
+<tr><td>Cada estação que faz uma coisa</td><td>Um estágio (<code>$match</code>, <code>$group</code>…)</td></tr>
+<tr><td>O que sai de uma estação</td><td>O que entra no estágio seguinte</td></tr>
+<tr><td>A ordem das estações</td><td>A ordem dos objetos na lista — importa!</td></tr>
+<tr><td>O produto embalado</td><td>O cursor com o resultado</td></tr>
+<tr><td>Estação que descarta peça defeituosa</td><td><code>$match</code>: filtra documentos</td></tr>
+<tr><td>Estação que pesa e soma os lotes</td><td><code>$group</code>: agrupa e calcula</td></tr>
+</table>
+</div>
+
+<p>A diferença essencial em relação ao <code>find()</code>: o <code>find()</code> devolve documentos <strong>como estão</strong> (no máximo escolhendo campos). A agregação pode <strong>inventar</strong> documentos novos — um por grupo, com campos que não existem em lugar nenhum, como <code>total: 2</code> ou <code>media: 29</code>. É a ferramenta de relatório do MongoDB, e ela substitui uma porção de laços no seu programa.</p>
+
+<div class="tip">
+<strong>Vale a pena usar agregação em coleção pequena?</strong>
+<p>Se você tem 3 documentos e vai rodar uma vez, um <code>find()</code> e uma soma no JavaScript do shell resolvem. O ganho da agregação aparece com volume: ela roda <strong>dentro</strong> do servidor, sem trazer todos os documentos pela rede. Em 1 milhão de documentos, a diferença é entre trafegar 1 milhão de fichas e trafegar uma linha de resultado.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia de um <code>aggregate()</code></h2>
+
+<p>Toda agregação tem a mesma forma: um método, uma lista de estágios. Vamos ler o pipeline mais comum de todos, o "contar por grupo".</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $sum: 1 } } } ])</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual, <code>loja</code>.</dd>
+  <dt>.usuarios</dt><dd>a coleção de onde saem os documentos que entram no primeiro estágio.</dd>
+  <dt>.aggregate</dt><dd>o método que executa o pipeline. Ele <strong>não</strong> altera dados: só lê e devolve um cursor.</dd>
+  <dt>( [ … ] )</dt><dd>o parâmetro é uma <strong>lista</strong> (colchetes) de estágios. Lista, não objeto: a ordem é a informação principal.</dd>
+  <dt>{ $group: … }</dt><dd>o primeiro (e único) estágio. Cada objeto da lista tem <strong>uma chave</strong>, que é o nome do estágio.</dd>
+  <dt>_id: "$cidade"</dt><dd>o critério de agrupamento. O <code>$</code> antes de <code>cidade</code> quer dizer "o valor do campo <code>cidade</code> deste documento", não a palavra "cidade".</dd>
+  <dt>total: { $sum: 1 }</dt><dd>o campo calculado. <code>$sum: 1</code> soma 1 por documento do grupo — ou seja, conta quantos são. O nome <code>total</code> é escolha sua.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $sum: 1 } } } ])
+[ { _id: 'São Paulo', total: 2 }, { _id: 'Rio de Janeiro', total: 1 } ]</pre>
+
+<p>Dois grupos, um por cidade distinta. Note que o resultado tem <strong>_id</strong> — ele é obrigatório no <code>$group</code> e representa o valor agrupado. E note que os documentos originais não aparecem: foram consumidos pelo estágio. Se você não usar <code>$sum: 1</code>, o <code>$group</code> ainda agrupa, mas devolve só os <code>_id</code>, o que raramente é útil.</p>
+
+<hr>
+
+<h2>3. A tabela dos estágios</h2>
+
+<p>Um estágio é a unidade de trabalho do pipeline. A coluna "muda o quê" é a mais importante: uns filtram documentos, outros mudam a forma, outros resumem tudo em poucos. Essa diferença decide onde cada um pode entrar na ordem.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estágio</th><th>O que faz</th><th>Muda o quê</th><th>Exemplo</th></tr>
+<tr><td><code>$match</code></td><td>filtra documentos (como o filtro do <code>find</code>)</td><td>quantidade</td><td><code>{ $match: { cidade: "São Paulo" } }</code></td></tr>
+<tr><td><code>$project</code></td><td>escolhe e calcula campos</td><td>forma</td><td><code>{ $project: { nome: 1, _id: 0 } }</code></td></tr>
+<tr><td><code>$addFields</code> / <code>$set</code></td><td>acrescenta campos sem tirar os outros</td><td>forma</td><td><code>{ $addFields: { dobro: { $multiply: [ "$idade", 2 ] } } }</code></td></tr>
+<tr><td><code>$unset</code></td><td>remove campos</td><td>forma</td><td><code>{ $unset: [ "tags", "vip" ] }</code></td></tr>
+<tr><td><code>$group</code></td><td>agrupa por uma chave e calcula acumuladores</td><td>quantidade e forma</td><td><code>{ $group: { _id: "$cidade", n: { $sum: 1 } } }</code></td></tr>
+<tr><td><code>$sort</code></td><td>ordena</td><td>ordem</td><td><code>{ $sort: { idade: -1 } }</code></td></tr>
+<tr><td><code>$limit</code> / <code>$skip</code></td><td>corta / pula documentos</td><td>quantidade</td><td><code>{ $limit: 2 }</code></td></tr>
+<tr><td><code>$unwind</code></td><td>desmonta array: um documento por item</td><td>quantidade</td><td><code>{ $unwind: "$itens" }</code></td></tr>
+<tr><td><code>$lookup</code></td><td>junta com outra coleção (o "join")</td><td>forma</td><td><code>{ $lookup: { from: "pedidos", … } }</code></td></tr>
+<tr><td><code>$count</code></td><td>conta e devolve um documento só</td><td>quantidade</td><td><code>{ $count: "total" }</code></td></tr>
+<tr><td><code>$sortByCount</code></td><td>agrupa e ordena do mais comum ao menos</td><td>quantidade</td><td><code>{ $sortByCount: "$cidade" }</code></td></tr>
+<tr><td><code>$facet</code></td><td>vários pipelines paralelos sobre o mesmo dado</td><td>forma</td><td><code>{ $facet: { a: [ … ], b: [ … ] } }</code></td></tr>
+<tr><td><code>$bucket</code></td><td>agrupa por faixas numéricas</td><td>quantidade</td><td><code>{ $bucket: { groupBy: "$pontos", boundaries: [ … ] } }</code></td></tr>
+<tr><td><code>$replaceRoot</code> / <code>$replaceWith</code></td><td>troca o documento inteiro por um objeto</td><td>forma</td><td><code>{ $replaceRoot: { newRoot: { … } } }</code></td></tr>
+<tr><td><code>$sample</code></td><td>sorteia N documentos</td><td>quantidade</td><td><code>{ $sample: { size: 1 } }</code></td></tr>
+<tr><td><code>$unionWith</code></td><td>concatena o resultado de outra coleção</td><td>quantidade</td><td><code>{ $unionWith: "produtos" }</code></td></tr>
+<tr><td><code>$out</code> / <code>$merge</code></td><td>grava o resultado numa coleção</td><td>escreve</td><td><code>{ $out: "resumo" }</code></td></tr>
+</table>
+</div>
+
+<p>Dois desses estágios <strong>escrevem</strong> no banco: <code>$out</code> e <code>$merge</code>. Todos os outros só leem. Isso significa que uma agregação com <code>$out</code> pode apagar a coleção de destino, e não há desfazer. Os demais são seguros por natureza — é uma das razões de a agregação ser boa para explorar dados: você pode errar à vontade.</p>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $count: "total" } ])
+[ { total: 3 } ]
+loja> db.usuarios.aggregate([ { $sortByCount: "$cidade" } ])
+[ { _id: 'São Paulo', count: 2 }, { _id: 'Rio de Janeiro', count: 1 } ]</pre>
+
+<p><code>$count</code> é o pipeline mais curto possível com resultado útil: um documento com o número. <code>$sortByCount</code> é o atalho de <code>$group</code> + <code>$sort</code> e devolve o campo <code>count</code> com esse nome fixo — não escolha o nome, ele vem assim.</p>
+
+<hr>
+
+<h2>4. <code>$project</code> e <code>$addFields</code>: mudando a forma</h2>
+
+<p>Os dois primeiro mudam a <strong>forma</strong> do documento, sem mexer na quantidade. A diferença: <code>$project</code> é uma lista fechada de campos (o que não está, sai); <code>$addFields</code> acrescenta mantendo o resto.</p>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $project: { _id: 0, nome: 1, dobro: { $multiply: [ "$idade", 2 ] }, faixa: { $cond: { if: { $gte: [ "$idade", 28 ] }, then: "adulto", else: "jovem" } }, email: { $ifNull: [ "$email", "sem e-mail" ] } } } ])
+[
+  { nome: 'Ana', dobro: 56, faixa: 'adulto', email: 'sem e-mail' },
+  { nome: 'Bruno', dobro: 68, faixa: 'adulto', email: 'sem e-mail' },
+  { nome: 'Carla', dobro: 50, faixa: 'jovem', email: 'sem e-mail' }
+]</pre>
+
+<p>Três conceitos num comando só. <code>nome: 1</code> inclui o campo existente. <code>dobro: { $multiply: … }</code> cria um campo <strong>novo</strong>, calculado. <code>email: { $ifNull: … }</code> cria um campo que <strong>não existe</strong> nos documentos: como nenhum usuário tem <code>email</code>, todos recebem o texto padrão. Se você não usar <code>$ifNull</code>, o campo simplesmente não aparece na saída — e é aí que nasce o <code>{ saoPaulo: null }</code> que você viu na seção de datas.</p>
+
+<p>A regra de mistura de <code>$project</code> confunde: você pode incluir campos (<code>1</code>) ou excluir (<code>0</code>), mas <strong>não os dois</strong> no mesmo estágio — a única exceção é o <code>_id</code>. Tentar misturar dá erro (seção 10). Já o <code>$addFields</code> não tem essa restrição porque nunca remove nada.</p>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $addFields: { nomeMaiusculo: { $toUpper: "$nome" }, qtTags: { $size: "$tags" } } }, { $project: { nome: 1, nomeMaiusculo: 1, qtTags: 1, _id: 0 } } ])
+[
+  { nome: 'Ana', nomeMaiusculo: 'ANA', qtTags: 2 },
+  { nome: 'Bruno', nomeMaiusculo: 'BRUNO', qtTags: 2 },
+  { nome: 'Carla', nomeMaiusculo: 'CARLA', qtTags: 1 }
+]</pre>
+
+<p>Repare no encadeamento: <code>$addFields</code> criou os dois campos, e o <code>$project</code> seguinte escolheu o que mostrar. Você poderia fazer tudo com um <code>$project</code> só; separar em dois é mais legível e é o estilo que a documentação usa.</p>
+
+<hr>
+
+<h2>5. <code>$group</code> e os acumuladores</h2>
+
+<p>O <code>$group</code> é o coração da agregação. Cada campo calculado dentro dele usa um <strong>acumulador</strong>: um operador que recebe muitos valores (os do grupo) e devolve um. A tabela abaixo é a lista completa dos mais usados, com o resultado real no grupo dos três usuários.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Acumulador</th><th>O que faz</th><th>Exemplo</th><th>Resultado no grupo</th></tr>
+<tr><td><code>$sum</code></td><td>soma (ou conta, com <code>1</code>)</td><td><code>{ $sum: "$idade" }</code></td><td><code>87</code></td></tr>
+<tr><td><code>$avg</code></td><td>média aritmética</td><td><code>{ $avg: "$idade" }</code></td><td><code>29</code></td></tr>
+<tr><td><code>$min</code> / <code>$max</code></td><td>menor / maior valor</td><td><code>{ $min: "$idade" }</code></td><td><code>25</code> / <code>34</code></td></tr>
+<tr><td><code>$first</code> / <code>$last</code></td><td>primeiro / último <strong>na ordem atual</strong></td><td><code>{ $first: "$nome" }</code> após <code>$sort</code></td><td><code>'Carla'</code> / <code>'Bruno'</code></td></tr>
+<tr><td><code>$push</code></td><td>lista com todos os valores</td><td><code>{ $push: "$idade" }</code></td><td><code>[ 28, 34, 25 ]</code></td></tr>
+<tr><td><code>$addToSet</code></td><td>lista sem repetir</td><td><code>{ $addToSet: "$cidade" }</code></td><td><code>[ 'São Paulo', 'Rio de Janeiro' ]</code></td></tr>
+<tr><td><code>$count</code></td><td>conta documentos do grupo (atalho)</td><td><code>{ $count: {} }</code></td><td><code>3</code></td></tr>
+<tr><td><code>$mergeObjects</code></td><td>junta objetos num só</td><td><code>{ $mergeObjects: "$ficha" }</code></td><td>o objeto combinado</td></tr>
+<tr><td><code>$stdDevPop</code></td><td>desvio padrão da população</td><td><code>{ $stdDevPop: "$idade" }</code></td><td><code>3.68…</code></td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $group: { _id: null, idades: { $push: "$idade" }, soma: { $sum: "$idade" }, media: { $avg: "$idade" }, menor: { $min: "$idade" }, maior: { $max: "$idade" } } } ])
+[
+  {
+    _id: null,
+    idades: [ 28, 34, 25 ],
+    soma: 87,
+    media: 29,
+    menor: 25,
+    maior: 34
+  }
+]</pre>
+
+<p><code>_id: null</code> significa "todos no mesmo grupo": é assim que se calcula um total geral. Sem <code>_id</code>, o estágio é recusado (seção 10). E note a <code>media: 29</code>: 87 ÷ 3 = 29 exato. Em valores quebrados, o <code>$avg</code> devolve um <em>double</em> cheio de casas — arredonde com <code>$round</code> no <code>$project</code> seguinte.</p>
+
+<p>O <code>$first</code> e o <code>$last</code> têm uma pegadinha que vale decorar: eles não olham "o menor" nem "o maior" — olham a <strong>posição</strong> na ordem em que os documentos chegaram ao estágio. Sem <code>$sort</code> antes, a ordem é indefinida. Veja a diferença:</p>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $sort: { idade: 1 } }, { $group: { _id: null, maisNovo: { $first: "$nome" }, maisVelho: { $last: "$nome" } } } ])
+[ { _id: null, maisNovo: 'Carla', maisVelho: 'Bruno' } ]</pre>
+
+<p>Aqui o <code>$sort</code> garantiu a ordem: Carla (25) veio primeiro, Bruno (34) por último. Sem ele, o resultado poderia ser qualquer um dos três em cada campo. Ordenar antes de agrupar é a única forma de dar sentido a <code>$first</code> e <code>$last</code>.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'São Paulo'">
+<p class="try-task"><strong>Missão:</strong> o código abaixo conta quantos usuários há por <em>nome</em>. Troque para contar por <strong>cidade</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: "$nome", n: { $sum: 1 } } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: "$cidade", n: { $sum: 1 } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>6. <code>$unwind</code> e <code>$lookup</code>: listas e junções</h2>
+
+<p>Dois estágios resolvem os problemas mais frequentes de relatório: o array que precisa virar linhas (<code>$unwind</code>) e a informação que mora em outra coleção (<code>$lookup</code>).</p>
+
+<pre class="term">loja> db.pedidos.aggregate([ { $unwind: "$itens" }, { $group: { _id: "$itens.produto", qtd: { $sum: "$itens.qtd" }, receita: { $sum: { $multiply: [ "$itens.qtd", "$itens.preco" ] } } } } ])
+[
+  { _id: 'Camiseta', qtd: 1, receita: 49.9 },
+  { _id: 'Caneca', qtd: 2, receita: 59.8 }
+]</pre>
+
+<p>Leia o pipeline em voz alta: "desmonte a lista <code>itens</code>, agrupe por produto, some as quantidades e a receita multiplicando quantidade por preço". O <code>$unwind</code> transforma um pedido com 2 itens em 2 documentos — é o que permite somar por produto. Sem ele, o <code>$group</code> teria que somar dentro de um array, e o resultado seria outro.</p>
+
+<p>Um detalhe importante: <code>$unwind</code> <strong>descarta</strong> documentos cujo array está vazio ou não existe. Se você precisa mantê-los (e ver "zero itens"), use <code>{ $unwind: { path: "$itens", preserveNullAndEmptyArrays: true } }</code>. Esse é um dos motivos mais comuns de "o total não bate".</p>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $lookup: { from: "pedidos", localField: "nome", foreignField: "cliente", as: "compras" } }, { $project: { nome: 1, qtCompras: { $size: "$compras" }, _id: 0 } } ])
+[
+  { nome: 'Ana', qtCompras: 1 },
+  { nome: 'Bruno', qtCompras: 1 },
+  { nome: 'Carla', qtCompras: 0 }
+]</pre>
+
+<p>O <code>$lookup</code> é o "join" do MongoDB: para cada documento de <code>usuarios</code>, ele busca em <code>pedidos</code> os que têm <code>cliente</code> igual ao <code>nome</code>, e põe a lista no campo <code>compras</code>. Repare que a Carla aparece com zero — o <code>$lookup</code> devolve lista vazia, e o <code>$size</code> mostra 0. É uma das diferenças em relação ao <code>$unwind</code>, que descartaria; aqui o documento sobrevive.</p>
+
+<div class="note">
+<strong><code>$lookup</code> não é um <em>join</em> de banco relacional</strong>
+<p>Ele faz uma busca por documento e pode ser caro: sem índice no campo de destino (<code>pedidos.cliente</code>), cada documento de <code>usuarios</code> varre a outra coleção inteira. Em 50 mil usuários sem índice, são 50 mil varreduras. O <code>explain</code> mostra isso. Crie o índice no <code>foreignField</code> — é a diferença entre uma agregação de segundos e uma de minutos.</p>
+</div>
+
+<hr>
+
+<h2>7. Operadores de expressão</h2>
+
+<p>Dentro de qualquer estágio que calcula (<code>$project</code>, <code>$group</code>, <code>$addFields</code>), você pode usar expressões. Elas não filtram nem agrupam: elas <strong>produzem valor</strong>. A tabela é a lista por categoria.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Categoria</th><th>Operador</th><th>O que faz</th><th>Exemplo</th></tr>
+<tr><td>aritmética</td><td><code>$add</code> <code>$subtract</code> <code>$multiply</code> <code>$divide</code> <code>$mod</code></td><td>as quatro operações e o resto</td><td><code>{ $multiply: [ "$qtd", "$preco" ] }</code></td></tr>
+<tr><td>aritmética</td><td><code>$round</code> <code>$ceil</code> <code>$floor</code> <code>$trunc</code></td><td>arredondar, teto, piso, cortar</td><td><code>{ $round: [ "$valor", 2 ] }</code></td></tr>
+<tr><td>texto</td><td><code>$concat</code></td><td>junta textos</td><td><code>{ $concat: [ "$nome", " ", "$cidade" ] }</code></td></tr>
+<tr><td>texto</td><td><code>$toUpper</code> <code>$toLower</code></td><td>maiúsculas / minúsculas</td><td><code>{ $toUpper: "$nome" }</code></td></tr>
+<tr><td>texto</td><td><code>$substrCP</code> <code>$strLenCP</code></td><td>pedaço do texto / comprimento</td><td><code>{ $strLenCP: "$nome" }</code></td></tr>
+<tr><td>texto</td><td><code>$split</code> <code>$trim</code></td><td>dividir por separador / limpar espaços</td><td><code>{ $split: [ "$tags", "," ] }</code></td></tr>
+<tr><td>conversão</td><td><code>$toString</code> <code>$toInt</code> <code>$toDouble</code> <code>$toDate</code></td><td>converter entre tipos</td><td><code>{ $toString: "$idade" }</code></td></tr>
+<tr><td>condicional</td><td><code>$cond</code></td><td>se… então… senão</td><td><code>{ $cond: { if: …, then: "a", else: "b" } }</code></td></tr>
+<tr><td>condicional</td><td><code>$ifNull</code></td><td>valor padrão quando é nulo ou ausente</td><td><code>{ $ifNull: [ "$email", "sem e-mail" ] }</code></td></tr>
+<tr><td>condicional</td><td><code>$switch</code></td><td>várias condições em sequência</td><td><code>{ $switch: { branches: [ … ], default: … } }</code></td></tr>
+<tr><td>array</td><td><code>$size</code></td><td>quantos itens</td><td><code>{ $size: "$tags" }</code></td></tr>
+<tr><td>array</td><td><code>$arrayElemAt</code></td><td>o item da posição N</td><td><code>{ $arrayElemAt: [ "$tags", 0 ] }</code></td></tr>
+<tr><td>array</td><td><code>$map</code></td><td>transforma cada item</td><td><code>{ $map: { input: "$tags", as: "t", in: { $toUpper: "$$t" } } }</code></td></tr>
+<tr><td>array</td><td><code>$filter</code></td><td>mantém os itens que passam</td><td><code>{ $filter: { input: "$tags", as: "t", cond: … } }</code></td></tr>
+<tr><td>array</td><td><code>$reduce</code> <code>$in</code></td><td>acumula todos os itens / o valor está na lista?</td><td><code>{ $in: [ "dev", "$tags" ] }</code></td></tr>
+<tr><td>data</td><td><code>$dateToString</code></td><td>formata data, com fuso</td><td><code>{ $dateToString: { format: "%d/%m/%Y", date: "$quando" } }</code></td></tr>
+<tr><td>data</td><td><code>$year</code> <code>$month</code> <code>$dayOfMonth</code></td><td>partes da data</td><td><code>{ $year: "$quando" }</code></td></tr>
+<tr><td>data</td><td><code>$dateDiff</code> <code>$dateAdd</code></td><td>diferença / soma de tempo</td><td><code>{ $dateDiff: { startDate: …, endDate: …, unit: "day" } }</code></td></tr>
+<tr><td>comparison</td><td><code>$eq</code> <code>$ne</code> <code>$gt</code> <code>$gte</code> <code>$lt</code> <code>$lte</code></td><td>comparam e devolvem verdadeiro/falso</td><td><code>{ $gte: [ "$idade", 28 ] }</code></td></tr>
+<tr><td>lógico</td><td><code>$and</code> <code>$or</code> <code>$not</code></td><td>combinam condições</td><td><code>{ $and: [ … ] }</code></td></tr>
+<tr><td>literal</td><td><code>$literal</code></td><td>força tratar como valor, não como campo</td><td><code>{ $literal: "$naoEhCampo" }</code></td></tr>
+</table>
+</div>
+
+<p>Um cuidado que vale para toda a tabela: dentro de expressão, <strong>lista é argumento</strong>. <code>$multiply: [ "$idade", 2 ]</code> recebe dois operandos. Já no filtro do <code>find</code>, <code>$gt</code> recebe um valor só. Essa mudança de forma é a fonte do erro "Unrecognized expression" quando você copia um operador de um lugar para o outro.</p>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $project: { _id: 0, nome: 1, idadeTexto: { $toString: "$idade" }, arredondado: { $round: [ { $divide: [ "$idade", 7 ] }, 2 ] } } } ])
+[
+  { nome: 'Ana', idadeTexto: '28', arredondado: 4 },
+  { nome: 'Bruno', idadeTexto: '34', arredondado: 4.86 },
+  { nome: 'Carla', idadeTexto: '25', arredondado: 3.57 }
+]</pre>
+
+<p>Note o aninhamento: <code>$round</code> recebe uma lista cujo primeiro item é outro operador (<code>$divide</code>). É assim que se compõe cálculo: as expressões se encaixam como bonecas russas. O segundo item de <code>$round</code> é o número de casas decimais.</p>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $project: { nome: 1, _id: 0, tagsMaiusculas: { $map: { input: "$tags", as: "t", in: { $toUpper: "$$t" } } }, soLongas: { $filter: { input: "$tags", as: "t", cond: { $gt: [ { $strLenCP: "$$t" }, 4 ] } } } } } ])
+[
+  {
+    nome: 'Ana',
+    tagsMaiusculas: [ 'DEV', 'LEITURA' ],
+    soLongas: [ 'leitura' ]
+  },
+  {
+    nome: 'Bruno',
+    tagsMaiusculas: [ 'DEV', 'MUSICA' ],
+    soLongas: [ 'musica' ]
+  },
+  {
+    nome: 'Carla',
+    tagsMaiusculas: [ 'DESIGN' ],
+    soLongas: [ 'design' ]
+  }
+]</pre>
+
+<p>O <code>$$t</code> com <strong>dois</strong> cifrões é a variável criada pelo <code>as: "t"</code>: um cifrão é campo do documento, dois cifrões é variável do estágio. Confundir os dois é o erro mais comum de <code>$map</code> — com um cifrão, o MongoDB procura um campo chamado <code>t</code> no documento e devolve nulo.</p>
+
+<hr>
+
+<h2>8. Relatórios em uma passada: <code>$facet</code> e <code>$bucket</code></h2>
+
+<p>Quando a tela mostra vários painéis do mesmo dado ("total de clientes", "por cidade", "por faixa de pontos"), o instinto é rodar três agregações. O <code>$facet</code> roda todas em uma, sobre o mesmo conjunto já filtrado.</p>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $facet: { porCidade: [ { $group: { _id: "$cidade", n: { $sum: 1 } } } ], total: [ { $count: "n" } ] } } ])
+[
+  {
+    porCidade: [ { _id: 'São Paulo', n: 2 }, { _id: 'Rio de Janeiro', n: 1 } ],
+    total: [ { n: 3 } ]
+  }
+]</pre>
+
+<p>O resultado é <strong>um documento</strong> com um campo por painel, cada um com o resultado do seu pipeline. Os dois pipelines recebem os mesmos documentos de entrada e não se enxergam. O custo: como tudo roda no mesmo comando, fica mais difícil saber qual painel foi o lento — em relatório grande, vale medir os pipelines separadamente antes de juntar.</p>
+
+<pre class="term">loja> db.clientes.aggregate([ { $bucket: { groupBy: "$pontos", boundaries: [ 0, 250, 500, 750, 1000 ], default: "fora", output: { n: { $sum: 1 } } } } ])
+[
+  { _id: 0, n: 12500 },
+  { _id: 250, n: 12500 },
+  { _id: 500, n: 12500 },
+  { _id: 750, n: 12500 }
+]</pre>
+
+<p>O <code>$bucket</code> agrupa por <strong>faixas</strong>: os limites são <code>[0, 250)</code>, <code>[250, 500)</code>, <code>[500, 750)</code> e <code>[750, 1000)</code>. O <code>_id</code> de cada resultado é o limite inferior da faixa. Os 12.500 por faixa são exatos porque o campo <code>pontos</code> da coleção de teste é <code>i % 1000</code>, distribuído uniformemente. O <code>default: "fora"</code> recolhe quem não caiu em nenhuma faixa — sem ele, esses documentos seriam descartados em silêncio.</p>
+
+<hr>
+
+<h2>9. Datas e fuso com <code>$dateToString</code></h2>
+
+<p>Como o BSON guarda data em UTC (aula <a href="ref-tipos.html">Tipos BSON</a>), todo relatório por dia precisa decidir em que fuso o "dia" começa. O <code>$dateToString</code> faz essa conversão e formata numa etapa só.</p>
+
+<pre class="term">loja> db.tipos.aggregate([ { $project: { _id: 0, utc: "$quando", saoPaulo: { $dateToString: { format: "%d/%m/%Y %H:%M", date: "$quando", timezone: "America/Sao_Paulo" } } } } ])
+[
+  {
+    utc: ISODate('2024-03-15T10:00:00.000Z'),
+    saoPaulo: '15/03/2024 07:00'
+  },
+  { saoPaulo: null }
+]</pre>
+
+<p>As 10h UTC viraram 7h em São Paulo — três horas a menos, que é o fuso de Brasília. O segundo documento aparece com <code>null</code> porque ele não tem o campo <code>quando</code>: o <code>$dateToString</code> devolve nulo em vez de erro. É exatamente o caso em que se usa <code>$ifNull</code> em volta para mostrar "sem data".</p>
+
+<p>O <code>format</code> aceita os códigos de sempre (<code>%d</code>, <code>%m</code>, <code>%Y</code>, <code>%H</code>, <code>%M</code>, <code>%S</code>) e ainda <code>%L</code> para milissegundos. Para agrupar por dia e contar, o padrão é <code>$group</code> com <code>_id</code> sendo o texto da data:</p>
+
+<pre class="file" data-file="por-dia.js">db.pedidos.aggregate([
+  { $group: {
+      _id: { $dateToString: { format: "%Y-%m-%d", date: "$criadoEm", timezone: "America/Sao_Paulo" } },
+      pedidos: { $sum: 1 }
+  } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<p>O <code>$sort</code> no fim funciona porque o formato <code>%Y-%m-%d</code> ordena alfabeticamente na mesma ordem que a cronológica. Se você usar <code>%d/%m/%Y</code>, o texto ordena por dia e o relatório sai errado — detalhe que passa batido e é a causa de muitos gráficos tortos.</p>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>A agregação tem mensagens curtas e específicas. As cinco abaixo são as que aparecem primeiro, e cada uma aponta um conceito diferente.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$group</code> sem <code>_id</code></strong>
+<pre class="file" data-file="errado.js">db.usuarios.aggregate([ { $group: { total: { $sum: 1 } } } ])</pre>
+<pre class="out">MongoServerError: a group specification must include an _id</pre>
+<p><em>must include an _id</em> é "tem de incluir um <code>_id</code>". O <code>_id</code> do <code>$group</code> é o critério: por qual campo agrupar. Para o total geral, <code>_id: null</code>. Não confunda com o <code>_id</code> do documento — são coisas diferentes com o mesmo nome.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — incluir e excluir campos no mesmo <code>$project</code></strong>
+<pre class="file" data-file="errado2.js">db.usuarios.aggregate([ { $project: { nome: 1, idade: 0 } } ])</pre>
+<pre class="out">MongoServerError: Invalid $project :: caused by :: Cannot do exclusion on field idade in inclusion projection</pre>
+<p><em>Cannot do exclusion … in inclusion projection</em> é "não dá para excluir num projeto de inclusão". O <code>$project</code> é uma <strong>lista fechada</strong>: o que você lista com <code>1</code> é o que sai, e o resto já está fora — pedir <code>0</code> no mesmo estágio é contraditório. Conserto: deixe só <code>{ nome: 1, _id: 0 }</code> (o <code>_id</code> é a única exceção permitida).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$match</code> com texto solto</strong>
+<pre class="file" data-file="errado3.js">db.usuarios.aggregate([ { $match: "x" } ])</pre>
+<pre class="out">MongoServerError: the match filter must be an expression in an object</pre>
+<p><em>must be an expression in an object</em> é "tem de ser uma expressão dentro de um objeto". O <code>$match</code> espera o mesmo objeto de filtro do <code>find()</code>: <code>{ $match: { cidade: "São Paulo" } }</code>. Passar texto é o erro de quem confunde com <code>$text</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — <code>$lookup</code> sem <code>from</code></strong>
+<pre class="file" data-file="errado4.js">db.usuarios.aggregate([ { $lookup: { localField: "nome", foreignField: "cliente", as: "x" } } ])</pre>
+<pre class="out">MongoServerError: must specify 'pipeline' when 'from' is empty</pre>
+<p><em>must specify 'pipeline' when 'from' is empty</em> é "tem de especificar um <em>pipeline</em> quando <code>from</code> está vazio". Sem <code>from</code>, o <code>$lookup</code> não sabe em qual coleção procurar; a mensagem sugere a forma com sub-pipeline, que é outra variante do estágio. Conserto: acrescentar <code>from: "pedidos"</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 5 — <code>$limit: 0</code></strong>
+<pre class="file" data-file="errado5.js">db.usuarios.aggregate([ { $limit: 0 } ])</pre>
+<pre class="out">MongoServerError: the limit must be positive</pre>
+<p><em>must be positive</em> é "tem de ser positivo". Para "nenhum documento", o caminho é <code>$match</code> com condição impossível, não <code>$limit: 0</code>. Já <code>$skip: 0</code> é aceito (não pular nada).</p>
+</div>
+
+<div class="cenario">
+<strong>Armadilha 6 — <code>$sum</code> de texto dá zero, sem erro</strong>
+<pre class="file" data-file="errado6.js">db.usuarios.aggregate([ { $group: { _id: null, soma: { $sum: "$nome" } } } ])</pre>
+<pre class="out">[ { _id: null, soma: 0 } ]</pre>
+<p>Nenhuma mensagem, e a resposta é <code>0</code>. O <code>$sum</code> ignora valores não numéricos — então somar nomes "funciona" e devolve zero. Se um relatório der zero sem explicação, verifique o tipo do campo antes de suspeitar do <code>$group</code>. É o mesmo tipo de armadilha silenciosa da página de <a href="ref-erros.html">Erros Comuns</a>.</p>
+</div>
+
+<hr>
+
+<h2>11. A ordem dos estágios muda tudo</h2>
+
+<p>Como na linha de montagem, a ordem não é estilo: é lógica. Três regras resolvem quase todos os pipelines do dia a dia.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Regra</th><th>Por quê</th><th>Exemplo</th></tr>
+<tr><td><code>$match</code> o mais cedo possível</td><td>menos documentos para os estágios seguintes processarem</td><td><code>$match</code> → <code>$group</code>, nunca o contrário</td></tr>
+<tr><td><code>$sort</code> antes de <code>$first</code>/<code>$last</code></td><td>eles usam a posição, não o valor</td><td><code>$sort: { idade: 1 }</code> → <code>$group</code></td></tr>
+<tr><td><code>$limit</code> depois de <code>$sort</code></td><td>cortar antes de ordenar pega documentos arbitrários</td><td><code>$sort</code> → <code>$limit</code></td></tr>
+</table>
+</div>
+
+<p>Um exemplo de erro de ordem que todo mundo comete uma vez: filtrar <strong>depois</strong> de agrupar.</p>
+
+<pre class="file" data-file="ordem.js">// errado: agrupa tudo, depois joga fora o que não interessa
+db.usuarios.aggregate([ { $group: { _id: "$cidade", n: { $sum: 1 } } }, { $match: { _id: "São Paulo" } } ])
+
+// certo: filtra primeiro, agrupa só o que sobrou
+db.usuarios.aggregate([ { $match: { cidade: "São Paulo" } }, { $group: { _id: "$cidade", n: { $sum: 1 } } } ])</pre>
+
+<p>Os dois devolvem <code>[ { _id: 'São Paulo', n: 2 } ]</code>, mas o primeiro agrupou todas as cidades para depois descartar; em 50 mil documentos, isso é trabalho jogado fora. Além disso, o primeiro só consegue filtrar por <code>_id</code>, porque depois do <code>$group</code> os campos originais não existem mais — outro efeito da "forma" nova.</p>
+
+<div class="trymongosh" data-goal="cmd:sortByCount outre:count: 2">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo agrupa por cidade e conta. Troque por <code>$sortByCount</code>, o atalho que agrupa e ordena do mais comum ao menos, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: "$cidade", n: { $sum: 1 } } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $sortByCount: "$cidade" } ])</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual estágio é <strong>obrigatório</strong> para calcular um total geral (soma de todos)?</p><label><input type="radio" name="q1"> <code>$match</code></label><label><input type="radio" name="q1"> <code>$project</code></label><label><input type="radio" name="q1"> <code>$group</code> com <code>_id: null</code></label><label><input type="radio" name="q1"> <code>$sort</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. Para transformar um documento com array <code>itens</code> em vários documentos (um por item), usa-se…</p><label><input type="radio" name="q2"> <code>$unwind: "$itens"</code></label><label><input type="radio" name="q2"> <code>$lookup</code></label><label><input type="radio" name="q2"> <code>$group</code></label><label><input type="radio" name="q2"> <code>$facet</code></label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Em <code>$map</code>, qual é a diferença entre <code>$t</code> e <code>$$t</code>?</p><label><input type="radio" name="q3"> nenhuma, os dois funcionam</label><label><input type="radio" name="q3"> <code>$$t</code> é erro de sintaxe</label><label><input type="radio" name="q3"> <code>$t</code> é sempre texto</label><label><input type="radio" name="q3"> <code>$t</code> é campo do documento; <code>$$t</code> é a variável do estágio</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.aggregate([ { <input data-answer="$group">: { _id: "$cidade", n: { $sum: 1 } } } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Agregação é um <strong>pipeline</strong>: uma lista de estágios, cada um transforma o resultado do anterior.</li>
+  <li>Cada estágio é um objeto com uma chave só: <code>{ $match: … }</code>, <code>{ $group: … }</code>.</li>
+  <li><code>$group</code> exige <code>_id</code>; para total geral, <code>_id: null</code>.</li>
+  <li>Acumuladores: <code>$sum</code>, <code>$avg</code>, <code>$min</code>, <code>$max</code>, <code>$push</code>, <code>$addToSet</code>, <code>$first</code>, <code>$last</code>.</li>
+  <li><code>$first</code>/<code>$last</code> dependem da <strong>ordem</strong>: use <code>$sort</code> antes.</li>
+  <li><code>$unwind</code> desmonta array e descarta vazio (salvo <code>preserveNullAndEmptyArrays</code>); <code>$lookup</code> junta coleções e precisa de índice no destino.</li>
+  <li>Expressões recebem <strong>listas</strong> como argumento: <code>{ $multiply: [ "$qtd", "$preco" ] }</code>.</li>
+  <li><code>$map</code>/<code>$filter</code> usam <code>$$variavel</code> (dois cifrões); <code>$campo</code> (um cifrão) é do documento.</li>
+  <li><code>$facet</code> roda vários pipelines de uma vez; <code>$bucket</code> agrupa por faixas numéricas.</li>
+  <li><code>$dateToString</code> com <code>timezone</code> resolve o fuso; o formato <code>%Y-%m-%d</code> ordena corretamente.</li>
+  <li><code>$match</code> cedo, <code>$sort</code> antes de <code>$limit</code>: a ordem dos estágios muda o resultado e o custo.</li>
+  <li><code>$sum</code> de texto devolve <code>0</code> sem erro: confira o tipo antes de culpar o <code>$group</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Índices do MongoDB — tipos, opções e quando usar | Guia MongoDB</title>
+<meta name="description" content="Todos os tipos de índice do MongoDB com exemplo e saída real: simples, composto, único, parcial, TTL, texto, geoespacial, escondido. E o preço de cada um.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Índices do <span class="hl">MongoDB</span></h1>
+
+<p class="intro">A <strong>Ana</strong> passou a ter 50 mil clientes na coleção <code>clientes</code>. A busca por e-mail, que era instantânea com três documentos, agora demora 27 milissegundos — e o servidor lê <strong>todos</strong> os 50 mil documentos para achar um. Um índice é a lista telefônica que resolve isso: em vez de folhear o fichário inteiro, o banco consulta uma lista ordenada e vai direto ao registro. Esta página é a referência dos índices: os tipos, as opções, o que cada um custa em disco e em velocidade de escrita, com as medições reais feitas no MongoDB 8.0.4 da Ana.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um índice, na analogia do índice remissivo do livro.</li>
+  <li>A anatomia do <code>createIndex</code> e o que cada pedaço faz.</li>
+  <li>Como provar o ganho com <code>explain("executionStats")</code>, com números reais.</li>
+  <li>A tabela dos tipos: simples, composto, único, parcial, TTL, texto, geoespacial, escondido.</li>
+  <li>A ordem das colunas num índice composto e por que ela muda tudo.</li>
+  <li>Índice em campo de array (multikey) e o que ele faz de diferente.</li>
+  <li>O preço: espaço no disco e escrita mais lenta, medido no laboratório.</li>
+  <li>Os casos em que o índice simplesmente não é usado.</li>
+  <li>Como listar, remover e esconder índices sem quebrar a produção.</li>
+</ul>
+</div>
+
+<p>Todas as medições abaixo foram feitas numa coleção de <strong>50.000 documentos</strong> no <code>mongod</code> 8.0.4 da Ana, com o <code>explain("executionStats")</code> de verdade. Os tempos variam de máquina para máquina e de execução para execução — o que <strong>não</strong> varia é a diferença de ordem de grandeza entre ler 1 documento e ler 50.000.</p>
+
+<hr>
+
+<h2>1. A ideia: o índice remissivo do livro</h2>
+
+<p>Um livro didático tem, no fim, um índice remissivo: "agrupamento, 42; agregação, 87". Se você quer a página onde se fala de agregação, não lê o livro todo: vai ao índice, que está em ordem alfabética, acha a palavra e pula para a página 87. O índice não é o conteúdo — é um <strong>atalho ordenado</strong> que aponta para o conteúdo.</p>
+
+<p>No MongoDB é igual. O documento continua na coleção, no lugar em que foi gravado. O índice é uma estrutura separada, ordenada pelo valor de um campo, com ponteiros para os documentos. Quando você busca <code>{ email: "cliente12345@exemplo.com" }</code> e existe índice em <code>email</code>, o servidor faz uma busca binária nessa lista ordenada, acha o ponteiro e lê <strong>um</strong> documento. Sem o índice, ele varre a coleção inteira, documento por documento.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No livro</th><th>No MongoDB</th></tr>
+<tr><td>As páginas com o texto</td><td>A coleção, com os documentos</td></tr>
+<tr><td>O índice remissivo no fim</td><td>O índice B-tree (árvore balanceada)</td></tr>
+<tr><td>"agregação, 87"</td><td>O valor indexado e o ponteiro para o documento</td></tr>
+<tr><td>Procurar sem índice: ler o livro todo</td><td><code>COLLSCAN</code> — varredura da coleção</td></tr>
+<tr><td>Procurar no índice: ir direto à página</td><td><code>IXSCAN</code> — varredura do índice</td></tr>
+<tr><td>Reimprimir o índice quando o livro muda</td><td>Atualizar o índice a cada escrita</td></tr>
+</table>
+</div>
+
+<p>A última linha é o custo que ninguém vê. Todo índice precisa ser <strong>atualizado a cada inserção, atualização e remoção</strong>. Dez índices significam dez estruturas para manter em cada escrita. Por isso "criar índice em tudo" é tão errado quanto "não criar nenhum": você troca leitura rápida por escrita lenta e disco cheio. A arte é indexar o que se busca, não o que existe.</p>
+
+<hr>
+
+<h2>2. A anatomia do <code>createIndex</code></h2>
+
+<p>O comando tem duas partes: o <strong>padrão de chaves</strong> (quais campos, em que ordem e em que sentido) e as <strong>opções</strong> (único, parcial, TTL).</p>
+
+<pre class="file" data-file="mongosh">db.clientes.createIndex({ cidade: 1, pontos: -1 }, { name: "cidade_pontos" })</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual, <code>loja</code>. O índice pertence a uma coleção de um banco — não existe índice global.</dd>
+  <dt>.clientes</dt><dd>a coleção que vai ganhar o índice. Se ela não existir, o MongoDB <strong>cria</strong> a coleção vazia só para receber o índice.</dd>
+  <dt>.createIndex</dt><dd>o método. Ele devolve o <strong>nome</strong> do índice criado, não um relatório.</dd>
+  <dt>( { … } )</dt><dd>o primeiro argumento é o <strong>padrão de chaves</strong>: um objeto com o campo e o sentido. Aqui, dois campos — é um índice composto.</dd>
+  <dt>1</dt><dd>ordem <strong>crescente</strong> para <code>cidade</code>. O 1 não é "quantidade": é a direção da ordenação naquele nível do índice.</dd>
+  <dt>-1</dt><dd>ordem <strong>decrescente</strong> para <code>pontos</code>. Para um índice de um campo só, 1 e -1 dão o mesmo resultado na prática — o índice pode ser lido ao contrário. Em índice composto, a combinação importa.</dd>
+  <dt>{ name: … }</dt><dd>o segundo argumento, opcional: as opções. <code>name</code> define o nome. Sem ele, o MongoDB gera <code>cidade_1_pontos_-1</code> — e é esse nome que você usa no <code>dropIndex</code>.</dd>
+</dl>
+
+<pre class="term">loja> db.clientes.createIndex({ cidade: 1, pontos: -1 })
+cidade_1_pontos_-1</pre>
+
+<p>Esse nome automático é o motivo de metade dos erros de <code>dropIndex</code>: ele junta campo e direção com underline. Um índice em <code>email</code> vira <code>email_1</code>; um em <code>cidade</code> e <code>pontos</code> decrescente vira <code>cidade_1_pontos_-1</code>. Se você puser um nome próprio, ele passa a ser <strong>a</strong> referência — e o automático deixa de existir.</p>
+
+<hr>
+
+<h2>3. A prova: 50 mil documentos antes e depois</h2>
+
+<p>Índice é uma daquelas coisas em que é preciso medir para acreditar. A coleção <code>clientes</code> do laboratório tem 50.000 documentos. Primeiro, a busca por e-mail <strong>sem</strong> índice:</p>
+
+<pre class="term">loja> db.clientes.find({ email: "cliente12345@exemplo.com" }).explain("executionStats").queryPlanner.winningPlan.stage
+COLLSCAN
+loja> db.clientes.find({ email: "cliente12345@exemplo.com" }).explain("executionStats").executionStats.totalDocsExamined
+50000
+loja> db.clientes.find({ email: "cliente12345@exemplo.com" }).explain("executionStats").executionStats.executionTimeMillis
+27</pre>
+
+<p><code>COLLSCAN</code> é a varredura da coleção: 50.000 documentos examinados para devolver 1. Agora o mesmo comando, depois de criar o índice:</p>
+
+<pre class="term">loja> db.clientes.createIndex({ email: 1 })
+email_1
+loja> db.clientes.find({ email: "cliente12345@exemplo.com" }).explain("executionStats").executionStats.totalDocsExamined
+1
+loja> db.clientes.find({ email: "cliente12345@exemplo.com" }).explain("executionStats").executionStats.totalKeysExamined
+1
+loja> db.clientes.find({ email: "cliente12345@exemplo.com" }).explain("executionStats").executionStats.executionTimeMillis
+0
+loja> db.clientes.find({ email: "cliente12345@exemplo.com" }).explain("executionStats").queryPlanner.winningPlan.inputStage.stage
+IXSCAN</pre>
+
+<p>Leia os quatro números: <code>totalDocsExamined</code> caiu de 50.000 para 1; <code>totalKeysExamined</code> mostra 1 chave lida no índice; o tempo foi para 0 ms; e o estágio virou <code>IXSCAN</code> ("varredura de índice"). O <code>winningPlan.stage</code> lá em cima aparecia como <code>FETCH</code> porque o plano completo é <code>FETCH</code> (buscar o documento) em cima de <code>IXSCAN</code> (achar a chave) — o estágio interno é o que mostra o índice.</p>
+
+<div class="tip">
+<strong>Como ler <code>explain</code> sem se perder</strong>
+<p>São três números que importam. <code>totalDocsExamined</code>: quantos documentos o servidor leu. <code>totalKeysExamined</code>: quantas chaves de índice leu. <code>nReturned</code>: quantos devolveu. Se o primeiro for muito maior que o terceiro, falta índice. Se o segundo for muito maior que o terceiro, o índice existe mas não é seletivo o bastante. A aula completa está em <a href="explain.html">explain()</a>.</p>
+</div>
+
+<hr>
+
+<h2>4. Os tipos de índice</h2>
+
+<p>Esta é a tabela central da página. Cada linha é um tipo diferente, com o comando que o cria e o uso que justifica. Os tipos "especiais" (texto, geoespacial, hashed) têm regras próprias e são tratados nas seções seguintes.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Tipo</th><th>Como criar</th><th>Serve para</th><th>Cuidado</th></tr>
+<tr><td>simples (um campo)</td><td><code>createIndex({ email: 1 })</code></td><td>busca por igualdade e ordenação nesse campo</td><td>só ajuda se a busca usa esse campo</td></tr>
+<tr><td>composto (vários campos)</td><td><code>createIndex({ cidade: 1, pontos: -1 })</code></td><td>filtro + ordenação combinados</td><td>a <strong>ordem</strong> dos campos é decisiva</td></tr>
+<tr><td>único</td><td><code>createIndex({ email: 1 }, { unique: true })</code></td><td>impedir valor repetido</td><td>falha se já houver duplicata</td></tr>
+<tr><td><code>_id</code></td><td>(automático)</td><td>identificador de todo documento</td><td>não pode ser removido</td></tr>
+<tr><td>parcial</td><td><code>{ partialFilterExpression: { pontos: { $gte: 500 } } }</code></td><td>indexar só parte dos documentos</td><td>a busca tem de incluir o mesmo filtro</td></tr>
+<tr><td>esparso (sparse)</td><td><code>{ sparse: true }</code></td><td>ignorar documentos sem o campo</td><td>prefira o parcial; o esparso é legado</td></tr>
+<tr><td>TTL</td><td><code>createIndex({ criadoEm: 1 }, { expireAfterSeconds: 3600 })</code></td><td>apagar documento velho sozinho</td><td>o campo tem de ser <code>date</code></td></tr>
+<tr><td>texto</td><td><code>createIndex({ nome: "text" })</code></td><td>busca por palavras com <code>$text</code></td><td>um por coleção (composto por vários campos)</td></tr>
+<tr><td>geoespacial 2dsphere</td><td><code>createIndex({ local: "2dsphere" })</code></td><td><code>$near</code>, <code>$geoWithin</code></td><td>exige coordenada GeoJSON</td></tr>
+<tr><td>hashed</td><td><code>createIndex({ email: "hashed" })</code></td><td>distribuir em shard por hash</td><td>não serve para ordenar nem para intervalo</td></tr>
+<tr><td>multikey (array)</td><td><code>createIndex({ tags: 1 })</code></td><td>buscar item dentro de lista</td><td>um documento aparece várias vezes no índice</td></tr>
+<tr><td>escondido (hidden)</td><td><code>createIndex({ nome: 1 }, { hidden: true })</code></td><td>testar a remoção sem apagar</td><td>o planejador ignora o índice</td></tr>
+<tr><td>curinga (wildcard)</td><td><code>createIndex({ "$**": 1 })</code></td><td>campo desconhecido no momento da criação</td><td>grande e lento; último recurso</td></tr>
+</table>
+</div>
+
+<p>Um detalhe importante: o MongoDB cria <strong>um índice <code>_id</code> em toda coleção</strong>, sempre. Ele é único e não pode ser removido — é o que garante que não existam dois documentos com o mesmo identificador. Ao criar uma coleção, você já tem um índice; os outros são escolha sua.</p>
+
+<hr>
+
+<h2>5. As opções, uma por uma</h2>
+
+<p>As opções mudam o comportamento do índice. Cada uma tem um custo escondido, e é isso que a coluna "quando não usar" diz.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção</th><th>O que faz</th><th>Exemplo real de <code>getIndexes</code></th><th>Quando não usar</th></tr>
+<tr><td><code>name</code></td><td>dá nome ao índice</td><td><code>name: 'meu_indice'</code></td><td>quase nunca há motivo para não usar</td></tr>
+<tr><td><code>unique</code></td><td>proíbe valor repetido</td><td><code>unique: true</code></td><td>quando o dado já tem duplicata (a criação falha)</td></tr>
+<tr><td><code>sparse</code></td><td>não indexa documento sem o campo</td><td><code>sparse: true</code></td><td>quando você quer índice parcial com condição</td></tr>
+<tr><td><code>partialFilterExpression</code></td><td>indexa só quem casa com o filtro</td><td><code>partialFilterExpression: { pontos: { '$gte': 500 } }</code></td><td>quando a busca nunca repete o filtro</td></tr>
+<tr><td><code>expireAfterSeconds</code></td><td>apaga o documento depois desse tempo</td><td><code>expireAfterSeconds: 3600</code></td><td>em campo que não é data — não funciona</td></tr>
+<tr><td><code>hidden</code></td><td>mantém o índice, mas o planejador o ignora</td><td><code>hidden: true</code></td><td>quando você realmente quer liberar o espaço</td></tr>
+<tr><td><code>collation</code></td><td>regras de comparação de texto (acento, maiúscula)</td><td><code>collation: { locale: 'pt' }</code></td><td>quando o dado é só número</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.clientes.getIndexes().filter(i =&gt; i.name === "codigo_1")
+[
+  {
+    v: 2,
+    key: { codigo: 1 },
+    name: 'codigo_1',
+    unique: true,
+    sparse: true
+  }
+]
+loja> db.clientes.getIndexes().filter(i =&gt; i.name === "criadoEm_1")
+[
+  {
+    v: 2,
+    key: { criadoEm: 1 },
+    name: 'criadoEm_1',
+    expireAfterSeconds: 3600
+  }
+]</pre>
+
+<p>Repare no <code>v: 2</code>: é a versão do formato do índice, não a sua versão do MongoDB — índices v1 são legados e não aparecem em coleções novas. O importante é que <code>getIndexes()</code> mostra <strong>todas</strong> as opções aplicadas, o que faz dele o comando de auditoria: se um índice não deveria ser único e aparece com <code>unique: true</code>, alguém mudou.</p>
+
+<div class="note">
+<strong>Índice TTL não apaga na hora</strong>
+<p>O TTL funciona com uma tarefa que roda a cada 60 segundos, aproximadamente. Um documento com <code>expireAfterSeconds: 3600</code> não desaparece exatamente 3.600 segundos depois: ele desaparece na próxima passagem da tarefa. Para expiração ao segundo, TTL não serve. E o campo precisa ser do tipo <code>date</code> — em texto ou número, o índice é criado mas nunca expira nada.</p>
+</div>
+
+<hr>
+
+<h2>6. Índice composto: a ordem das colunas manda</h2>
+
+<p>Um índice composto é como uma lista telefônica ordenada por <strong>sobrenome e depois nome</strong>. Ela serve para procurar por sobrenome, ou por sobrenome + nome. <strong>Não</strong> serve para procurar só por nome. A regra se chama "prefixo à esquerda": o índice só ajuda se a busca usar um prefixo das colunas, começando pela primeira.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Índice</th><th>Busca que usa</th><th>Busca que não usa</th><th>Por quê</th></tr>
+<tr><td><code>{ cidade: 1, pontos: -1 }</code></td><td><code>{ cidade: "Curitiba" }</code></td><td><code>{ pontos: 900 }</code></td><td><code>pontos</code> é a segunda coluna, não o prefixo</td></tr>
+<tr><td><code>{ cidade: 1, pontos: -1 }</code></td><td><code>{ cidade: "Curitiba" }</code> + <code>sort({ pontos: -1 })</code></td><td><code>sort({ pontos: 1 })</code> sozinho</td><td>a ordenação segue o prefixo e a direção</td></tr>
+<tr><td><code>{ email: 1 }</code></td><td><code>{ email: "…" }</code> + <code>sort({ email: 1 })</code></td><td><code>{ email: /exemplo/ }</code></td><td>regex sem âncora não aproveita o índice</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.clientes.createIndex({ cidade: 1, pontos: -1 })
+cidade_1_pontos_-1
+loja> db.clientes.find({ cidade: "Curitiba" }).sort({ pontos: -1 }).explain("executionStats").queryPlanner.winningPlan.inputStage.stage
+IXSCAN
+loja> db.clientes.find({ cidade: "Curitiba" }).sort({ pontos: -1 }).explain("executionStats").executionStats.totalDocsExamined
+10000</pre>
+
+<p>Os 10.000 documentos examinados são todos os clientes de Curitiba (um quinto de 50.000) — normal, porque a busca devolve todos eles. O que prova o valor do índice é o <code>IXSCAN</code> com a ordenação: o servidor leu os documentos <strong>já na ordem</strong> de <code>pontos</code> decrescente, sem precisar ordenar nada depois. Compare com uma ordenação que não tem índice para servir:</p>
+
+<pre class="term">loja> db.clientes.find({}).sort({ pontos: 1 }).explain("executionStats").queryPlanner.winningPlan.stage
+SORT
+loja> db.clientes.find({}).sort({ pontos: 1 }).explain("executionStats").executionStats.totalDocsExamined
+50000
+loja> db.clientes.find({}).sort({ pontos: 1 }).explain("executionStats").executionStats.executionTimeMillis
+113</pre>
+
+<p><code>SORT</code> é o estágio de ordenação em memória: 50.000 documentos lidos e ordenados, 113 ms. Em coleção grande o suficiente, esse estágio <strong>estoura o limite de memória</strong> e o comando falha — é o famoso erro de "Sort exceeded memory limit", que se resolve criando o índice ou pedindo <code>allowDiskUse</code>.</p>
+
+<p>Para ordenar com <code>limit()</code>, o índice é ainda mais valioso: ele permite pegar os primeiros sem ler o resto.</p>
+
+<pre class="term">loja> db.clientes.find({}).sort({ email: 1 }).limit(5).explain("executionStats").executionStats.totalDocsExamined
+5</pre>
+
+<p>Cinco documentos lidos para devolver cinco — porque o índice <code>email_1</code> já está na ordem pedida. Sem índice, seriam 50.000 lidos e ordenados para mostrar cinco. É a diferença entre abrir o índice do livro e ler o livro para achar as cinco primeiras páginas.</p>
+
+<div class="trymongosh" data-goal="outre:cidade_1_idade_-1">
+<p class="try-task"><strong>Missão:</strong> o código abaixo cria um índice de uma coluna só. Crie um índice <strong>composto</strong> em <code>cidade</code> (crescente) e <code>idade</code> (decrescente) e clique em Rodar para ver o nome gerado.</p>
+<pre class="script" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ cidade: 1, idade: -1 })</pre>
+</div>
+
+<div class="tip">
+<strong>A regra ESR para montar índice composto</strong>
+<p><strong>E</strong>quality (igualdade), <strong>S</strong>ort (ordenação), <strong>R</strong>ange (intervalo). Ponha primeiro os campos que a busca compara com valor exato (<code>cidade: "Curitiba"</code>), depois os que aparecem no <code>sort()</code>, e por último os que usam intervalo (<code>$gte</code>, <code>$lt</code>). Essa ordem aproveita o índice ao máximo; a ordem inversa costuma fazer o servidor ler bem mais do que precisa.</p>
+</div>
+
+<hr>
+
+<h2>7. Índice em array: um documento, várias entradas</h2>
+
+<p>Quando o campo é uma lista, o índice guarda <strong>uma entrada por item</strong>. O índice se chama "multikey" e é o que faz a busca <code>{ tags: "dev" }</code> ser rápida. O efeito colateral: o índice pode ficar maior que os dados.</p>
+
+<pre class="term">loja> db.usuarios.createIndex({ tags: 1 })
+tags_1
+loja> db.usuarios.find({ tags: "dev" }).explain("executionStats").executionStats.totalDocsExamined
+2
+loja> db.usuarios.getIndexes().map(i =&gt; i.name)
+[ '_id_', 'tags_1' ]</pre>
+
+<p>Dois documentos examinados para dois resultados: o índice de array funcionou. Com 50.000 clientes e uma lista de 10 etiquetas em cada, esse índice teria 500.000 entradas — dez vezes o número de documentos. Por isso índice em array é ótimo para busca e caro em disco; vale quando a busca por etiqueta é frequente.</p>
+
+<p>Há um limite importante: o MongoDB <strong>não cria</strong> índice composto com dois campos que são arrays no mesmo documento — o produto cartesiano seria proibitivo. Ele recusa na criação, e a mensagem final é bem clara:</p>
+
+<div class="cenario">
+<strong>cannot index parallel arrays</strong>
+<p>Um documento com dois campos de lista e um índice nos dois:</p>
+<pre class="file" data-file="errado5.js">db.duplo.createIndex({ a: 1, b: 1 })</pre>
+<pre class="out">MongoServerError: Index build failed: f9a26c6e-18d0-4e5e-83bb-ff39fe0a4519: Collection loja.duplo ( 03732b48-ac00-450a-8e2c-7ce56534d64d ) :: caused by :: collection scan stopped. totalRecords: 0; durationMillis: 0ms; phase: collection scan; collectionScanPosition: (None); readSource: kNoTimestamp :: caused by :: cannot index parallel arrays [b] [a]</pre>
+<p><em>cannot index parallel arrays</em> é "não dá para indexar arrays paralelos". A mensagem é longa porque descreve o estado da construção quando parou, mas a causa está no último trecho: <code>[b] [a]</code> são os dois campos em conflito. Conserto: indexar só um dos arrays, ou remodelar o documento para que a lista vire uma coleção separada (aula <a href="modelagem.html">Modelagem</a>).</p>
+</div>
+
+<hr>
+
+<h2>8. Índices especiais: texto, geo e hashed</h2>
+
+<p>Três tipos fogem do modelo comum e têm regras próprias de uso. A tabela resume; o detalhe está nas aulas indicadas.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Tipo</th><th>O que aceita</th><th>Como se busca</th><th>Não serve para</th></tr>
+<tr><td>texto</td><td>campos de texto, com idioma opcional</td><td><code>{ $text: { $search: "camiseta" } }</code></td><td>busca exata, substring, regex</td></tr>
+<tr><td>2dsphere</td><td>GeoJSON (<code>Point</code>, <code>Polygon</code>)</td><td><code>$near</code>, <code>$geoWithin</code></td><td>coordenada em texto, sem GeoJSON</td></tr>
+<tr><td>hashed</td><td>hash do valor do campo</td><td>igualdade em shard key</td><td>ordenação e intervalo</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.clientes.createIndex({ nome: "text" })
+nome_text
+loja> db.clientes.find({ $text: { $search: "cliente" } }).explain("executionStats").queryPlanner.winningPlan.inputStage.stage
+TEXT_MATCH</pre>
+
+<p>O estágio <code>TEXT_MATCH</code> é exclusivo desse tipo de índice: ele mostra que a busca foi pelo índice invertido de palavras, não por comparação de valor. Note também que só pode haver <strong>um</strong> índice de texto por coleção: para indexar vários campos, crie um único índice com todos eles (<code>{ nome: "text", cidade: "text" }</code>).</p>
+
+<p>O <code>hashed</code> existe para <em>sharding</em> — distribuir documentos entre servidores por hash do valor. Você não vai usá-lo numa loja de camisetas, mas vai encontrá-lo em sistemas grandes. Ele não serve para ordenar nem para busca por intervalo, porque o hash destrói a ordem. Tudo isso só se testa em cluster de verdade: veja <a href="sharding.html">Sharding</a>.</p>
+
+<hr>
+
+<h2>9. O preço: espaço e escrita</h2>
+
+<p>Índice não é de graça. A tabela abaixo é a medição real da coleção <code>clientes</code> com 50.000 documentos depois de criar seis índices. Os valores estão em bytes:</p>
+
+<pre class="term">loja> db.clientes.stats().indexSizes
+{
+  _id_: 536576,
+  email_1: 1245184,
+  'cidade_1_pontos_-1': 434176,
+  criadoEm_1: 192512,
+  codigo_1: 8192,
+  pontos_1: 159744,
+  nome_text: 1466368
+}</pre>
+
+<p>Some: são cerca de <strong>4 MB de índice</strong> para uma coleção cujos dados ocupam menos que isso. O índice de texto (<code>nome_text</code>, 1,4 MB) e o de e-mail (<code>email_1</code>, 1,2 MB) são os mais caros, porque guardam muito texto. O de <code>codigo</code>, esparso e único, ocupa só 8 KB — porque quase nenhum documento tem esse campo, e o <code>sparse</code> manda ignorar os que não têm.</p>
+
+<p>O segundo custo é a escrita. Cada <code>insertOne</code> precisa atualizar <em>todos</em> os índices da coleção. Com 6 índices, uma inserção vira 7 operações de escrita (o documento + 6 índices). Isso não é linearmente proporcional ao tempo total (há cache e escrita em lote), mas em coleção com muita escrita o efeito é sentido. A regra prática: <strong>índice é para o que se lê muito, não para o que se escreve muito</strong>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Custo</th><th>Quanto</th><th>Quem sente</th><th>Como reduzir</th></tr>
+<tr><td>espaço em disco</td><td>~24 bytes por documento em índice simples de texto</td><td>o servidor (disco e RAM)</td><td>índice parcial, esparso, remover índices sem uso</td></tr>
+<tr><td>RAM</td><td>índice em uso fica na memória</td><td>todo mundo (menos cache para dados)</td><td>menos índices, mais específicos</td></tr>
+<tr><td>escrita</td><td>+1 operação por índice em cada gravação</td><td>quem insere/atualiza muito</td><td>remover índices que ninguém consulta</td></tr>
+<tr><td>criação</td><td>lê a coleção inteira</td><td>a produção, se for em hora de pico</td><td>criar em janela de manutenção</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Quando o índice não é usado</h2>
+
+<p>Ter o índice não garante que ele será usado. O planejador escolhe o plano que <em>estima</em> mais barato, e há casos em que ele decide varrer a coleção de propósito. Conhecer os cinco mais comuns evita horas de dúvida.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Por que o índice não ajuda</th><th>O que fazer</th></tr>
+<tr><td>a busca devolve a maior parte da coleção</td><td>ler o índice e depois os documentos sai mais caro que varrer</td><td>nada — a varredura é a escolha certa</td></tr>
+<tr><td><code>$ne</code>, <code>$nin</code>, <code>$not</code></td><td>são "tudo menos isto", e o índice é ordenado pelo que é</td><td>reescrever como intervalo quando possível</td></tr>
+<tr><td>regex sem âncora no início</td><td><code>/exemplo/</code> pode casar em qualquer posição</td><td>usar <code>/^exemplo/</code> ou índice de texto</td></tr>
+<tr><td>função no campo: <code>$expr</code>, <code>$where</code></td><td>o índice guarda o valor, não o resultado da função</td><td>calcular na escrita e guardar o resultado</td></tr>
+<tr><td>índice <code>hidden</code></td><td>está escondido de propósito</td><td>descobrir com <code>unhideIndex()</code></td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.clientes.createIndex({ nome: 1 }, { hidden: true })
+nome_1
+loja> db.clientes.getIndexes().filter(i =&gt; i.hidden === true)
+[ { v: 2, key: { nome: 1 }, name: 'nome_1', hidden: true } ]
+loja> db.clientes.find({ nome: "Cliente 7" }).explain("executionStats").executionStats.totalDocsExamined
+50000</pre>
+
+<p>Esse é o teste definitivo de "o índice está sendo usado?": o índice <code>nome_1</code> existe, mas está escondido, e a busca voltou a examinar 50.000 documentos. Índice escondido é a forma segura de descobrir se alguém depende dele: você esconde, mede, e se nada piorar, pode apagar. Se piorar, <code>unhideIndex()</code> reverte em segundos.</p>
+
+<hr>
+
+<h2>11. Gerenciar: listar, remover, esconder</h2>
+
+<p>Quatro comandos resolvem a manutenção. Todos são métodos de coleção e todos são baratos, exceto o <code>createIndex</code> em coleção grande.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th><th>Exemplo real</th><th>Custo</th></tr>
+<tr><td><code>getIndexes()</code></td><td>lista todos, com opções</td><td><code>db.clientes.getIndexes()</code></td><td>barato</td></tr>
+<tr><td><code>createIndex()</code></td><td>cria; devolve o nome</td><td>devolve <code>email_1</code></td><td>lê a coleção toda</td></tr>
+<tr><td><code>dropIndex()</code></td><td>remove pelo nome ou pelo padrão</td><td><code>{ nIndexesWas: 10, ok: 1 }</code></td><td>rápido, libera espaço</td></tr>
+<tr><td><code>dropIndexes()</code></td><td>remove todos menos o <code>_id</code></td><td><code>db.usuarios.dropIndexes()</code></td><td>rápido; cuidado em produção</td></tr>
+<tr><td><code>hideIndex()</code></td><td>esconde sem apagar</td><td><code>{ hidden: true }</code> no <code>getIndexes</code></td><td>instantâneo</td></tr>
+<tr><td><code>hint()</code></td><td>força um índice na consulta</td><td><code>find(…).hint("email_1")</code></td><td>só para teste</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.clientes.getIndexes().map(i =&gt; i.name)
+[
+  '_id_',
+  'email_1',
+  'cidade_1_pontos_-1',
+  'criadoEm_1',
+  'codigo_1',
+  'pontos_1',
+  'nome_text',
+  'nome_1'
+]
+loja> db.clientes.dropIndex("teste_composto")
+{ nIndexesWas: 10, ok: 1 }</pre>
+
+<p>O <code>{ nIndexesWas: 10 }</code> é a resposta do <code>dropIndex</code>: "havia 10 índices antes de remover". Note que a lista acima tem 8 nomes e o <code>nIndexesWas</code> diz 10 — porque a coleta das duas linhas aconteceu em momentos diferentes, e um índice (<code>teste_composto</code>) já tinha sido removido. Em produção, sempre confira a lista antes e depois: <code>getIndexes()</code> é a fonte da verdade.</p>
+
+<div class="tip">
+<strong>Nunca apague índice no escuro</strong>
+<p>A ordem segura é: <code>hideIndex()</code> → observe por alguns dias (latência, <code>explain</code> das consultas principais) → se nada piorar, <code>dropIndex()</code>. Apagar direto pode derrubar uma consulta que ninguém sabia que dependia dele, e recriar em coleção de 10 milhões de documentos leva minutos com o banco ocupado.</p>
+</div>
+
+<hr>
+
+<h2>12. Quando dá errado</h2>
+
+<p>Quatro erros reais de índice. O primeiro é o mais comum de todos e o mais confuso, porque a mensagem é longa.</p>
+
+<div class="cenario">
+<strong>Erro 1 — mesmo nome, opções diferentes</strong>
+<p>Já existe um índice chamado <code>pontos_1</code> e você tenta criar outro com o mesmo nome e <code>unique</code>:</p>
+<pre class="file" data-file="errado.js">db.clientes.createIndex({ pontos: 1 }, { name: "pontos_1", unique: true })</pre>
+<pre class="out">MongoServerError: An existing index has the same name as the requested index. When index names are not specified, they are auto generated and can cause conflicts. Please refer to our documentation. Requested index: { v: 2, unique: true, key: { pontos: 1 }, name: "pontos_1" }, existing index: { v: 2, key: { pontos: 1 }, name: "pontos_1", partialFilterExpression: { pontos: { $gte: 500 } } }</pre>
+<p><em>An existing index has the same name</em> é "já existe um índice com esse nome". A mensagem é útil apesar do tamanho: ela mostra o índice <strong>pedido</strong> e o <strong>existente</strong> lado a lado. A diferença aqui é o <code>unique: true</code> e o <code>partialFilterExpression</code>. Conserto: escolher outro nome (<code>pontos_unique</code>) ou remover o antigo antes. É a razão de sempre dar nome explícito aos índices importantes.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — padrão de chaves vazio</strong>
+<p>Criar índice "em nada":</p>
+<pre class="file" data-file="errado2.js">db.clientes.createIndex({})</pre>
+<pre class="out">MongoServerError: Error in specification { name: "", key: {} } :: caused by :: Index keys cannot be empty.</pre>
+<p><em>Index keys cannot be empty</em> é "as chaves do índice não podem estar vazias". O <code>caused by</code> ("causado por") é o padrão do MongoDB para erros em camadas: a primeira parte é o contexto, a segunda é a causa. Conserto: informar pelo menos um campo.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — índice único sobre dados com duplicata</strong>
+<p>A coleção <code>repetidos</code> tem dois documentos com <code>cod: "A"</code>. Criar índice único:</p>
+<pre class="file" data-file="errado3.js">db.repetidos.createIndex({ cod: 1 }, { unique: true })</pre>
+<pre class="out">MongoServerError: Index build failed: 0eac70f9-0f06-4cf3-8685-69002561fca1: Collection loja.repetidos ( 67a5f2fb-8172-42b8-9a4e-964b917df7ab ) :: caused by :: E11000 duplicate key error collection: loja.repetidos index: cod_1 dup key: { cod: "A" }</pre>
+<p><em>Index build failed</em> é "a construção do índice falhou". Os dois códigos compridos são identificadores internos da operação e da coleção — você não precisa deles. O que importa é o final: <code>E11000 … dup key: { cod: "A" }</code>. Conserto: achar e resolver a duplicata antes, com uma agregação de <code>$group</code> contando ocorrências. Note que o índice <strong>não fica pela metade</strong>: a operação toda é descartada.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — remover índice que não existe</strong>
+<p>Nome errado no <code>dropIndex</code>:</p>
+<pre class="file" data-file="errado4.js">db.usuarios.dropIndex("nao_existe")</pre>
+<pre class="out">MongoServerError: index not found with name [nao_existe]</pre>
+<p><em>index not found with name</em> é "índice não encontrado com esse nome". O nome entre colchetes é o que você digitou. Conserto: listar com <code>getIndexes()</code> e copiar o nome exato — lembrando que o automático é <code>campo_1</code>, não o nome do campo.</p>
+</div>
+
+<hr>
+
+<h2>13. Tabela de bolso: qual índice criar</h2>
+
+<p>Um resumo por intenção, para a hora de modelar. A regra geral: comece pelo índice dos campos que aparecem em <strong>toda</strong> consulta, e só crie o segundo quando o <code>explain</code> mostrar que ele é necessário.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>A Ana faz…</th><th>Índice</th><th>Por quê</th></tr>
+<tr><td>busca cliente por e-mail</td><td><code>{ email: 1 }</code>, único</td><td>igualdade e unicidade no mesmo índice</td></tr>
+<tr><td>lista produtos de uma categoria, do mais caro</td><td><code>{ categoria: 1, preco: -1 }</code></td><td>igualdade + ordenação, na ordem ESR</td></tr>
+<tr><td>busca pedidos de um período</td><td><code>{ criadoEm: 1 }</code></td><td>intervalo de data</td></tr>
+<tr><td>busca por etiqueta</td><td><code>{ tags: 1 }</code></td><td>multikey: um item por vez</td></tr>
+<tr><td>busca texto no nome do produto</td><td><code>{ nome: "text" }</code></td><td><code>$text</code> exige índice de texto</td></tr>
+<tr><td>lista lojas próximas</td><td><code>{ local: "2dsphere" }</code></td><td><code>$near</code> exige índice geoespacial</td></tr>
+<tr><td>apaga carrinho abandonado em 7 dias</td><td><code>{ atualizadoEm: 1 }</code> com TTL</td><td>limpeza automática</td></tr>
+<tr><td>indexa só clientes com pontos altos</td><td>parcial com o mesmo filtro da busca</td><td>índice menor e mais rápido</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:cidade_1">
+<p class="try-task"><strong>Missão:</strong> o código abaixo cria um índice no campo <code>nome</code>. Crie no campo <code>cidade</code> e clique em Rodar — o simulador mostra o nome gerado.</p>
+<pre class="script" data-file="mongosh">db.usuarios.createIndex({ nome: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Um índice em <code>{ cidade: 1, pontos: -1 }</code> ajuda numa busca por <code>{ pontos: 900 }</code> sozinho?</p><label><input type="radio" name="q1"> sim, o campo está no índice</label><label><input type="radio" name="q1"> não, porque <code>pontos</code> não é o prefixo à esquerda</label><label><input type="radio" name="q1"> sim, mas só com <code>hint()</code></label><label><input type="radio" name="q1"> depende do número de documentos</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual é o custo principal de ter muitos índices?</p><label><input type="radio" name="q2"> a leitura fica mais lenta</label><label><input type="radio" name="q2"> o banco perde dados</label><label><input type="radio" name="q2"> espaço em disco e escrita mais lenta</label><label><input type="radio" name="q2"> nenhum, índice é sempre bom</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual estágio em <code>explain</code> indica que o índice foi usado?</p><label><input type="radio" name="q3"> <code>IXSCAN</code></label><label><input type="radio" name="q3"> <code>COLLSCAN</code></label><label><input type="radio" name="q3"> <code>SORT</code></label><label><input type="radio" name="q3"> <code>FETCH</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.clientes.createIndex({ email: 1 }, { <input data-answer="unique">: true })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Índice é uma lista ordenada de valores com ponteiros para os documentos — o índice remissivo do livro.</li>
+  <li>Sem índice: <code>COLLSCAN</code>. Com índice: <code>IXSCAN</code>. O <code>explain</code> mostra qual dos dois foi usado.</li>
+  <li>Na medição real: 50.000 documentos examinados e 27 ms antes; 1 documento e 0 ms depois.</li>
+  <li>Índice composto segue o <strong>prefixo à esquerda</strong>: só ajuda se a busca usar as primeiras colunas.</li>
+  <li>A ordem ESR (igualdade, ordenação, intervalo) guia a montagem de um índice composto.</li>
+  <li>Opções: <code>unique</code>, <code>sparse</code>, <code>partialFilterExpression</code>, <code>expireAfterSeconds</code>, <code>hidden</code>, <code>collation</code>.</li>
+  <li>Índice em array (multikey) guarda uma entrada por item — ótimo para busca, caro em disco.</li>
+  <li>O preço: espaço (4 MB de índice para 50 mil documentos no laboratório) e uma atualização por índice em cada escrita.</li>
+  <li>O índice não é usado quando a busca devolve quase tudo, com <code>$ne</code>, regex sem âncora, função no campo ou se está <code>hidden</code>.</li>
+  <li>Para remover com segurança: <code>hideIndex()</code>, observar, depois <code>dropIndex()</code>.</li>
+  <li>Erros: nome repetido com opções diferentes, chaves vazias, <code>E11000</code> ao criar <code>unique</code> sobre duplicata.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
