@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB use — criando seu primeiro banco de dados | Guia MongoDB</title>
+<meta name="description" content="O comando use do MongoDB para quem nunca usou banco: como entrar num banco, por que ele só nasce no primeiro documento, as regras de nome, o show dbs e o dropDatabase.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">use</span>: seu primeiro banco</h1>
+
+<p class="intro">A <strong>Ana</strong> já sabe abrir o <code>mongosh</code> e ler o prompt. Agora ela quer um lugar só dela: um banco com o nome da lojinha, separado do <code>test</code> onde o shell a jogou. Na planilha antiga, criar um arquivo novo era clicar em <em>Novo</em> e escolher um nome. No MongoDB é diferente — e a diferença assusta: você digita <code>use loja</code>, o shell responde <code>switched to db loja</code>, e o banco <em>não existe</em>. Ele vai nascer depois, no primeiro documento que você guardar. Nesta aula você cria o banco da loja de verdade, entende por que o MongoDB espera, aprende as regras de nome e vê como apagar um banco inteiro — com o cuidado que isso exige.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um <strong>banco de dados</strong> dentro do MongoDB e onde ele fica na hierarquia servidor → banco → coleção → documento.</li>
+  <li>O comando <code>use</code> parte por parte, e o que acontece quando falta o nome.</li>
+  <li>Por que <code>use</code> <strong>não cria</strong> nada e o banco só aparece no <code>show dbs</code> depois da primeira gravação.</li>
+  <li>Como o banco atual vale para <strong>todos</strong> os comandos seguintes e por que isso evita 90% dos erros.</li>
+  <li>As regras de nome: minúsculas e maiúsculas contam, espaço não entra, aspas não entram.</li>
+  <li>Como trocar de banco no meio do trabalho sem fechar o shell.</li>
+  <li>Como apagar um banco com <code>dropDatabase()</code> — e por que a lista do <code>show dbs</code> demora um pouco para se atualizar.</li>
+  <li>Os três tropeços reais: <code>use</code> sem nome, <code>use "loja"</code> com aspas e <code>use minha loja</code> que corta o nome pela metade.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>). Se o seu servidor tem outros bancos além dos que aparecem aqui, não se preocupe: o que importa é o <code>loja</code>. As caixas "Experimente" rodam um simulador do <code>mongosh</code> no navegador, com o banco da lojinha.</p>
+
+<hr>
+
+<h2>1. A ideia: a etiqueta só é colada quando a gaveta é usada</h2>
+
+<p>Imagine o arquivo de aço da loja, daqueles com várias gavetas. O fabricante entrega o armário vazio, e a Ana decide como usar: a gaveta de cima para as fichas de clientes, a do meio para as notas de compra, a de baixo para os pedidos. Cada gaveta recebe uma <strong>etiqueta</strong> com o nome do que guarda. Se ela separar uma gaveta para "fornecedores" e nunca puser nada dentro, a etiqueta fica lá, mas a gaveta é um espaço vazio — e, num armário compartilhado, ninguém precisa reservar espaço à toa.</p>
+
+<p>O MongoDB trabalha assim. Um <strong>banco de dados</strong> é o armário: um espaço com nome que agrupa gavetas. O <code>use loja</code> é a Ana apontando o dedo para uma gaveta e dizendo "é esta aqui que eu vou usar". O MongoDB anota o apontamento, muda o prompt e espera. A etiqueta só é colada de verdade — o banco só passa a existir — quando a primeira ficha é guardada dentro dele. Essa preguiça tem nome técnico (<em>criação sob demanda</em>) e é uma decisão de projeto, não um defeito.</p>
+
+<p>Por que a preguiça é boa? Por dois motivos bem práticos. Primeiro, porque economiza: um servidor com 300 nomes de banco digitados por engano não gasta disco nem memória com 300 bancos vazios. Segundo, porque o <code>use</code> fica leve: ele pode ser usado em script sem medo, e o banco só aparece quando há dado. O preço é que você precisa saber disso — quem não sabe digita <code>use loja</code>, não vê o banco no <code>show dbs</code> e conclui, errado, que o comando falhou.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No arquivo da loja</th><th>No MongoDB</th></tr>
+<tr><td>O armário de aço inteiro</td><td>O servidor <code>mongod</code></td></tr>
+<tr><td>Cada gaveta com etiqueta</td><td>Um banco de dados (<code>loja</code>, <code>test</code>, <code>admin</code>)</td></tr>
+<tr><td>As pastas suspensas dentro da gaveta</td><td>As coleções (<code>usuarios</code>, <code>produtos</code>, <code>pedidos</code>)</td></tr>
+<tr><td>Uma ficha de papel</td><td>Um documento (o objeto com os campos)</td></tr>
+<tr><td>Apontar o dedo: "vou usar esta gaveta"</td><td><code>use loja</code></td></tr>
+<tr><td>Colar a etiqueta (só quando há algo dentro)</td><td>A primeira gravação cria o banco</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. A hierarquia: banco, coleção, documento</h2>
+
+<p>Antes de digitar, vale fixar a ordem das caixas. Um servidor <code>mongod</code> guarda vários <strong>bancos</strong>. Cada banco guarda várias <strong>coleções</strong>. Cada coleção guarda vários <strong>documentos</strong>, que são as fichas — objetos com campos e valores, parecidos com o que você vê numa planilha, mas sem colunas fixas.</p>
+
+<p>A diferença em relação à planilha é que o banco e a coleção são <strong>pastas</strong>, e o documento é o <strong>conteúdo</strong>. Na planilha, você cria o arquivo, define as colunas e só então digita. No MongoDB, você aponta para a pasta (o banco), aponta para a subpasta (a coleção) e entrega a ficha; as pastas aparecem sozinhas no caminho. É por isso que a aula da coleção (<a href="primeira-colecao.html">A Primeira Coleção</a>) e a do documento (<a href="primeiro-documento.html">O Primeiro Documento</a>) vêm logo depois desta: são três camadas da mesma ideia.</p>
+
+<p>Quando o shell abre, ele escolhe o banco <code>test</code> — um banco de testes que vem junto com o MongoDB. É lá que tudo cai se você não disser para onde ir. O <code>test</code> não é especial: é um banco comum, com um nome curto, criado para rascunho. A Ana não quer as fichas da loja misturadas com rascunho de ninguém.</p>
+
+<hr>
+
+<h2>3. O comando <code>use</code>, parte por parte</h2>
+
+<p>O comando tem duas palavras, e nenhuma delas é JavaScript. O <code>use</code> é um atalho do próprio <code>mongosh</code> — como o <code>show</code> e o <code>exit</code> da aula anterior. Por isso ele não tem parênteses nem ponto e vírgula.</p>
+
+<pre class="file" data-file="mongosh">use loja</pre>
+
+<dl class="anatomy">
+  <dt>use</dt><dd>o <strong>comando</strong>: "passe a usar o banco tal". Tudo em minúsculas; <code>Use</code> ou <code>USE</code> não são reconhecidos como comando do shell.</dd>
+  <dt>(o espaço)</dt><dd>o <strong>separador</strong> entre o comando e o nome. É ele que diz onde termina uma palavra e começa a outra. Sem ele, o shell lê <code>useloja</code> e não acha comando nenhum.</dd>
+  <dt>loja</dt><dd>o <strong>nome do banco</strong>, sem aspas e sem acento. É esse texto, exatamente como está escrito, que vira a etiqueta da gaveta. <code>Loja</code> com L maiúsculo seria <strong>outro</strong> banco.</dd>
+  <dt>(o Enter)</dt><dd>executa. O <code>use</code> não tem nada para confirmar depois: ele já muda o ponteiro e responde <code>switched to db loja</code>.</dd>
+</dl>
+
+<pre class="term">test> use loja
+switched to db loja
+loja> </pre>
+
+<p><code>switched to db loja</code> quer dizer "mudei para o banco <code>loja</code>". Note que o prompt mudou de <code>test&gt;</code> para <code>loja&gt;</code>: a partir de agora, <strong>todo</strong> comando que usar <code>db</code> vai falar com o banco <code>loja</code>. Não existe "banco global": o shell tem um banco atual por vez, como uma pessoa tem um só dedo apontando.</p>
+
+<div class="warning">
+<strong>O banco atual não é uma configuração que fica salva</strong>
+<p>O <code>use</code> vale para a <strong>sessão</strong> do shell. Feche o <code>mongosh</code> e abra de novo: o prompt volta a ser <code>test&gt;</code>. O banco <code>loja</code> continua lá, com todos os dados, mas o seu dedo aponta de novo para o <code>test</code>. Por isso a aula anterior insiste em abrir com <code>mongosh loja</code>: é a forma de já começar no lugar certo.</p>
+</div>
+
+<div class="trymongosh" data-goal="cmd:^use\s+papelaria outre:switched to db papelaria\s+papelaria semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo só mostra onde você está (no banco <code>loja</code>). Troque para o banco <code>papelaria</code> e, na linha seguinte, confirme com <code>db</code>.</p>
+<pre class="script" data-file="mongosh">db</pre>
+<pre class="solucao" data-file="mongosh">use papelaria
+db</pre>
+</div>
+
+<hr>
+
+<h2>4. <code>use</code> não cria nada: a criação é preguiçosa</h2>
+
+<p>Aqui está o ponto que mais confunde. A Ana entra no banco <code>papelaria</code>, um nome novo, que nunca existiu. O shell responde <code>switched to db papelaria</code>, sem um piscar de olhos. Se ela pedir a lista de bancos, o <code>papelaria</code> <strong>não está lá</strong>:</p>
+
+<pre class="term">loja> use papelaria
+switched to db papelaria
+papelaria> show dbs
+admin    40.00 KiB
+aulas   248.00 KiB
+config  224.00 KiB
+local    40.00 KiB
+loja     24.00 KiB</pre>
+
+<p>Repare: o <code>papelaria</code> não aparece, e nenhuma mensagem de erro foi dada. Isso não é bug. O <code>show dbs</code> lista os bancos que <strong>têm dados</strong> — e o <code>papelaria</code>, até este instante, é só um ponteiro na memória do shell. Os outros nomes da lista são bancos internos do MongoDB (<code>admin</code>, <code>config</code>, <code>local</code>) e bancos de outros testes que já existiam no servidor.</p>
+
+<p>Dá para provar que o banco está "vazio por dentro" sem erro nenhum: qualquer consulta responde com zero, porque não há coleção nem documento. O MongoDB não reclama de consultar uma coleção que não existe; ele devolve uma lista vazia ou a contagem zero:</p>
+
+<pre class="term">papelaria> db.usuarios.countDocuments()
+0
+papelaria> show collections
+papelaria> </pre>
+
+<p><code>show collections</code> não imprime linha nenhuma: não há coleção dentro do banco novo. E, de novo, nenhum erro. A regra é geral: <strong>ler nunca cria nada</strong>. Consultar, contar, listar e mostrar são operações de leitura — o banco continua do jeito que estava.</p>
+
+<hr>
+
+<h2>5. O primeiro documento faz o banco nascer</h2>
+
+<p>Agora a Ana guarda uma ficha. O comando <code>insertOne()</code> (inserir um) tem aula própria (<a href="insertOne.html">insertOne()</a>), mas o efeito colateral interessa aqui: no instante em que o primeiro documento entra, o MongoDB cria a coleção <code>teste</code> e o banco <code>papelaria</code>, nessa ordem, e grava a ficha.</p>
+
+<pre class="term">papelaria> db.teste.insertOne({ nome: "Ana", cidade: "São Paulo" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076757987fddc99c89b03d')
+}
+papelaria> show dbs
+admin       40.00 KiB
+aulas      248.00 KiB
+config     224.00 KiB
+local       40.00 KiB
+loja        24.00 KiB
+papelaria    8.00 KiB</pre>
+
+<p>Lá está ele, com 8.00 KiB — o tamanho mínimo de um banco que acabou de nascer (os arquivos internos que o MongoDB reserva). A resposta do <code>insertOne</code> também merece leitura: <code>acknowledged: true</code> significa "o servidor confirmou que gravou"; <code>insertedId</code> é o identificador que o MongoDB deu para a ficha, porque a Ana não escolheu um. Esse <code>ObjectId</code> é o assunto da aula <a href="_id.html">O Campo _id</a>.</p>
+
+<p>Então a ordem dos acontecimentos é sempre esta: <code>use</code> aponta, a leitura não cria, a <strong>gravação</strong> cria. Guarde a regra numa frase: <em>"banco vazio não aparece no show dbs; banco com um documento aparece"</em>. Se você vir o seu banco na lista, é porque alguém — você — já gravou algo nele.</p>
+
+<div class="trymongosh" data-goal="cmd:insertOne outre:rascunho\s+\d+\.\d+ KiB semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo entra no banco <code>rascunho</code> e lista os bancos — e o <code>rascunho</code> não aparece, porque está vazio. Guarde <strong>uma ficha</strong> nele (na coleção que quiser) e liste os bancos de novo.</p>
+<pre class="script" data-file="mongosh">use rascunho
+show dbs</pre>
+<pre class="solucao" data-file="mongosh">use rascunho
+db.teste.insertOne({ nome: "Ana" })
+show dbs</pre>
+</div>
+
+<hr>
+
+<h2>6. O banco atual manda em todos os comandos</h2>
+
+<p>O ponteiro do <code>use</code> não vale só para o prompt: vale para cada comando que começa com <code>db</code>. O <code>db</code> sozinho mostra o nome; com um ponto e o nome de uma coleção, vira a porta de entrada para os documentos daquela coleção. É sempre o mesmo banco — o atual.</p>
+
+<pre class="term">loja> db
+loja
+loja> db.getName()
+loja
+loja> use papelaria
+switched to db papelaria
+papelaria> db
+papelaria</pre>
+
+<p><code>db.getName()</code> faz o mesmo que <code>db</code> sozinho, mas em forma de função: devolve o nome como texto e pode ser usado dentro de uma conta ou de uma mensagem. Na prática, você vai digitar <code>db</code> e pronto. O importante é o seguinte: quando um comando der resultado estranho — "não achou nada", "contagem zero", "criei sem querer" — a primeira pergunta é <strong>qual era o prompt</strong>.</p>
+
+<p>Um exemplo do dia a dia. A Ana quer ver os pedidos:</p>
+
+<pre class="term">papelaria> db.pedidos.find()
+papelaria> </pre>
+
+<p>Silêncio. Nenhum erro, nenhum documento. Ela poderia achar que perdeu os pedidos da loja. Mas o prompt diz <code>papelaria&gt;</code>: ela pediu os pedidos <em>do banco papelaria</em>, que nunca teve pedido nenhum. Os pedidos da loja estão em <code>loja</code>:</p>
+
+<pre class="term">papelaria> use loja
+switched to db loja
+loja> db.pedidos.countDocuments()
+2</pre>
+
+<p>Mesmo comando, banco diferente, resultado diferente. Esse é o tipo de erro que não aparece na tela em vermelho e por isso é mais perigoso que os erros de sintaxe.</p>
+
+<hr>
+
+<h2>7. Regras de nome: o que pode e o que não pode</h2>
+
+<p>O nome do banco é uma etiqueta, e etiqueta tem regra. As principais:</p>
+
+<ul>
+  <li><strong>Maiúscula e minúscula são nomes diferentes.</strong> <code>loja</code>, <code>Loja</code> e <code>LOJA</code> são três bancos distintos. Escolha um padrão e não mude no meio do projeto.</li>
+  <li><strong>Sem espaço.</strong> Se você digitar <code>use minha loja</code>, o shell usa só a primeira palavra: <code>minha</code>. O resto é ignorado sem aviso (seção 10).</li>
+  <li><strong>Sem aspas.</strong> O nome vai cru, como um apelido: <code>use loja</code>, não <code>use "loja"</code>.</li>
+  <li><strong>Evite acentos e símbolos.</strong> Letras sem acento, números e o sublinhado (<code>_</code>) são seguros. O ponto, a barra e o cifrão têm significado especial em outras partes do MongoDB e dão dor de cabeça.</li>
+  <li><strong>Até 63 caracteres</strong>, na prática. Nomes curtos e descritivos ganham de nomes compridos.</li>
+</ul>
+
+<pre class="term">loja> use Loja
+switched to db Loja
+Loja> db
+Loja
+Loja> use loja
+switched to db loja
+loja> </pre>
+
+<p>Duas linhas acima, dois bancos. O <code>Loja</code> que a Ana criou sem querer é um banco separado, vazio, com a mesma ideia no nome. Se ela guardar fichas nos dois, vai ter dois arquivos pela metade. É por isso que a maioria dos projetos usa nomes minúsculos, curtos e sem acento: <code>loja</code>, <code>estoque</code>, <code>blog</code>, <code>api_producao</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Nome</th><th>Serve?</th><th>Por quê</th></tr>
+<tr><td><code>loja</code></td><td>sim</td><td>curto, minúsculo, sem símbolo</td></tr>
+<tr><td><code>Loja</code></td><td>sim, mas é outro banco</td><td>maiúscula cria um banco diferente de <code>loja</code></td></tr>
+<tr><td><code>minha loja</code></td><td>não</td><td>o espaço corta o nome: o shell usa <code>minha</code></td></tr>
+<tr><td><code>"loja"</code></td><td>não</td><td>aspas fazem parte do nome e o shell recusa</td></tr>
+<tr><td><code>loja.2024</code></td><td>evite</td><td>o ponto é separador interno do MongoDB</td></tr>
+<tr><td><code>loja_producao</code></td><td>sim</td><td>sublinhado é aceito e ajuda a separar palavras</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>8. Trocando de banco no meio do trabalho</h2>
+
+<p>Você não precisa fechar o shell para mudar de banco: <code>use</code> quantas vezes quiser. O vaivém é comum — conferir a loja, mexer no rascunho, voltar. O que muda é só o ponteiro; as conexões, os dados e o histórico do terminal ficam.</p>
+
+<pre class="term">loja> use papelaria
+switched to db papelaria
+papelaria> db.teste.countDocuments()
+1
+papelaria> use loja
+switched to db loja
+loja> db.usuarios.countDocuments()
+3</pre>
+
+<p>Repare que as contagens são diferentes: cada banco tem as suas coleções. O <code>papelaria</code> tem uma ficha de teste; o <code>loja</code> tem os três usuários da lojinha. Nada se misturou. É essa separação que faz um banco de dados valer a pena: o ambiente de teste e o da loja de verdade convivem no mesmo servidor sem se atropelar — desde que você saiba em qual está.</p>
+
+<hr>
+
+<h2>9. Apagando um banco: <code>dropDatabase()</code></h2>
+
+<p>Existe também o comando que apaga o banco atual <strong>inteiro</strong>: coleções, documentos, tudo. O nome é <code>dropDatabase</code> ("derrubar o banco"), e ele é uma função, com parênteses vazios — não recebe nome nenhum, porque age sobre o banco do prompt. É o comando mais perigoso desta aula.</p>
+
+<pre class="file" data-file="mongosh">db.dropDatabase()</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco atual</strong> — o que está no prompt. O <code>dropDatabase()</code> não aceita um nome como argumento: para apagar outro banco, você primeiro muda para ele com <code>use</code>.</dd>
+  <dt>.dropDatabase</dt><dd>o <strong>método</strong> que apaga o banco e todo o seu conteúdo. Não existe "lixeira": o que foi apagado não volta.</dd>
+  <dt>()</dt><dd>os parênteses <strong>executam</strong> a operação. Vazios: nenhuma opção extra. Escrever <code>db.dropDatabase</code> sem os parênteses só mostra que a função existe — e não apaga nada.</dd>
+</dl>
+
+<pre class="term">papelaria> db.dropDatabase()
+{ ok: 1, dropped: 'papelaria' }
+papelaria> show dbs
+admin    40.00 KiB
+aulas   248.00 KiB
+config  224.00 KiB
+local    40.00 KiB
+loja     24.00 KiB
+papelaria</pre>
+
+<p>A resposta é curta e definitiva: <code>ok: 1</code> ("deu certo") e <code>dropped: 'papelaria'</code> ("apagado: papelaria"). Mas olhe a lista do <code>show dbs</code>: o <code>papelaria</code> ainda aparece, agora sem tamanho na frente. Isso não é o banco ressuscitando — é a lista de bancos guardada em cache pelo shell, que só se atualiza de tempos em tempos. Numa sessão nova, o nome não aparece mais:</p>
+
+<pre class="term">$ mongosh --quiet --eval 'show dbs'
+admin    40.00 KiB
+aulas   248.00 KiB
+config  224.00 KiB
+local    40.00 KiB
+loja     24.00 KiB</pre>
+
+<div class="warning">
+<strong>Antes de dar Enter, leia o prompt</strong>
+<p><code>db.dropDatabase()</code> não pergunta "tem certeza?". Ele não pede senha, não cria backup e não dá para desfazer. Se o prompt estiver em <code>loja&gt;</code>, é a loja que vai embora. Em produção, esse comando é disparado por engano com mais frequência do que se admite — daí a regra: confira o prompt, e faça backup (aula <a href="backup-atlas.html">Backup no Atlas</a>) antes de qualquer limpeza.</p>
+</div>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>Os três casos abaixo foram copiados do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0. Dois deles mostram uma mensagem em inglês; o terceiro é o pior, porque não mostra mensagem nenhuma.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>use</code> sem o nome do banco</strong>
+<p>Sem o argumento, o shell não tem para onde apontar:</p>
+<pre class="term">$ mongosh --quiet loja
+loja> use
+Uncaught MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Mongo.use)</pre>
+<p><code>Missing required argument at position 0</code> é "falta um argumento obrigatório na posição 0" — a primeira posição depois do comando. O parêntese final <code>(Mongo.use)</code> diz de qual comando o shell está falando. A correção é escrever o nome: <code>use loja</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o nome entre aspas</strong>
+<p>Quem vem de JavaScript põe aspas por hábito. O shell interpreta as aspas como parte do nome e recusa:</p>
+<pre class="term">$ mongosh --quiet loja
+loja> use "loja"
+Uncaught MongoshInvalidInputError: [COMMON-10001] Invalid database name: "loja"</pre>
+<p><code>Invalid database name</code> — "nome de banco inválido". No <code>use</code>, o nome é uma palavra crua, do mesmo tipo que o nome de uma pasta no terminal: <code>use loja</code>, sem aspas. Aspas só entram quando você escreve JavaScript, como em <code>db.getSiblingDB("loja")</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>use minha loja</code>: o nome cortado pela metade, sem aviso</strong>
+<p>Este não gera erro. Gera um banco errado:</p>
+<pre class="term">$ mongosh --quiet loja
+loja> use minha loja
+switched to db minha
+minha> db
+minha</pre>
+<p>A mensagem de sucesso é a mesma de sempre, e o prompt até mudou — mas para <code>minha</code>, não para <code>minha loja</code>. O <code>use</code> usa o primeiro argumento e ignora o resto. Se a Ana não olhar o prompt, vai gravar as fichas no banco errado e só descobrir depois. A lição vale para todo o guia: <strong>leia o prompt depois de cada <code>use</code></strong>.</p>
+</div>
+
+<hr>
+
+<h2>11. Formas diferentes de escolher o banco</h2>
+
+<p>Existem três jeitos de chegar ao mesmo banco, e cada um serve a um momento. Saber os três evita susto ao ler código dos outros.</p>
+
+<pre class="file" data-file="formas.js">// 1) na abertura do shell (vale a sessão inteira)
+mongosh loja
+
+// 2) dentro do shell (é o que esta aula ensinou)
+use loja
+
+// 3) dentro de um script, sem mudar o banco atual
+db.getSiblingDB("loja")</pre>
+
+<pre class="term">loja> db.getSiblingDB("papelaria")
+papelaria
+loja> db
+loja</pre>
+
+<p>A terceira forma é a mais estranha e a mais útil em script. <code>db.getSiblingDB("papelaria")</code> devolve um "ponteiro" para outro banco — o shell imprime <code>papelaria</code> — mas <strong>não muda o banco atual</strong>: o <code>db</code> logo depois continua <code>loja</code>. Isso permite consultar dois bancos na mesma linha, sem ficar trocando de um para o outro.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Muda o banco atual?</th><th>Quando usar</th></tr>
+<tr><td><code>mongosh loja</code></td><td>sim, desde a abertura</td><td>o dia a dia num terminal dedicado</td></tr>
+<tr><td><code>use loja</code></td><td>sim, até fechar o shell</td><td>trocar no meio do trabalho</td></tr>
+<tr><td><code>db.getSiblingDB("loja")</code></td><td>não</td><td>script que olha dois bancos; código que não deve depender do prompt</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:dropDatabase outre:dropped: 'rascunho'">
+<p class="try-task"><strong>Missão final:</strong> o código abaixo apaga o banco <strong>loja</strong> — não faça isso! Entre no banco <code>rascunho</code> e apague <em>ele</em>, deixando a loja em paz.</p>
+<pre class="script" data-file="mongosh">db.dropDatabase()</pre>
+<pre class="solucao" data-file="mongosh">use rascunho
+db.dropDatabase()</pre>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th></tr>
+<tr><td><code>use nome</code></td><td>troca o banco atual (não cria nada)</td></tr>
+<tr><td><code>db</code></td><td>mostra o nome do banco atual</td></tr>
+<tr><td><code>db.getName()</code></td><td>o mesmo nome, em forma de função</td></tr>
+<tr><td><code>show dbs</code></td><td>lista os bancos que têm dados</td></tr>
+<tr><td><code>show collections</code></td><td>lista as coleções do banco atual</td></tr>
+<tr><td><code>db.getSiblingDB("nome")</code></td><td>aponta para outro banco sem trocar o atual</td></tr>
+<tr><td><code>db.dropDatabase()</code></td><td>apaga o banco atual inteiro (sem volta)</td></tr>
+<tr><td><code>mongosh nome</code></td><td>abre o shell já nesse banco</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Você digita <code>use papelaria</code> e o <code>show dbs</code> não mostra o <code>papelaria</code>. O que aconteceu?</p><label><input type="radio" name="q1"> o comando falhou e o banco não foi criado</label><label><input type="radio" name="q1"> está tudo certo: o banco só aparece na lista depois do primeiro documento gravado</label><label><input type="radio" name="q1"> o banco foi criado, mas está com o nome errado</label><label><input type="radio" name="q1"> é preciso reiniciar o servidor para o banco aparecer</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O prompt está <code>papelaria&gt;</code> e você digita <code>db.pedidos.countDocuments()</code>, recebendo <code>0</code>. Por quê?</p><label><input type="radio" name="q2"> a coleção <code>pedidos</code> foi apagada do servidor</label><label><input type="radio" name="q2"> o comando está errado: o certo é <code>db.pedidos.count()</code></label><label><input type="radio" name="q2"> você está contando os pedidos do banco <code>papelaria</code>, que não tem nenhum</label><label><input type="radio" name="q2"> o MongoDB não conta documentos em bancos vazios</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. O que <code>use minha loja</code> faz?</p><label><input type="radio" name="q3"> cria o banco <code>minha loja</code>, com espaço no nome</label><label><input type="radio" name="q3"> dá erro de nome inválido</label><label><input type="radio" name="q3"> apaga o banco <code>minha</code> e cria <code>loja</code></label><label><input type="radio" name="q3"> muda para o banco <code>minha</code> e ignora a segunda palavra</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code"><input data-answer="use"> loja        <!-- troca o banco atual para loja --></div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Um banco é a gaveta com etiqueta; dentro dele ficam as coleções, e dentro delas os documentos.</li>
+  <li><code>use loja</code> troca o banco atual e muda o prompt — e <strong>não</strong> cria o banco.</li>
+  <li>O banco nasce na primeira <strong>gravação</strong>; até lá, ele não aparece no <code>show dbs</code>.</li>
+  <li>Ler nunca cria nada: <code>find()</code>, <code>countDocuments()</code> e <code>show collections</code> em banco vazio devolvem vazio ou zero, sem erro.</li>
+  <li>O banco atual vale para todos os comandos da sessão; fechar o shell volta para o <code>test</code>.</li>
+  <li>Nome de banco diferencia maiúsculas, não aceita espaço nem aspas; <code>use minha loja</code> usa só <code>minha</code>.</li>
+  <li><code>db.dropDatabase()</code> apaga o banco do prompt, sem confirmação e sem volta; a lista do <code>show dbs</code> demora a se atualizar.</li>
+  <li><code>db.getSiblingDB("nome")</code> aponta para outro banco sem trocar o atual — útil em script.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
