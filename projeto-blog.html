@@ -1,0 +1,553 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projeto 4: blog com comentários no MongoDB | Guia MongoDB</title>
+<meta name="description" content="Blog com comentários no MongoDB em três versões: comentários embutidos no post, coleção separada com paginação e contador com $inc, mais $lookup e os erros reais do caminho.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto <span class="hl">Blog com Comentários</span></h1>
+
+<p class="intro">A <strong>Ana</strong> escreve no blog da lojinha: "Como escolher a camiseta certa", "Dicas de lavagem", "Por que o algodão encolhe". As leitoras comentam, ela responde, e a coisa cresce. No começo, guardar os comentários dentro do post parecia a ideia mais óbvia do mundo — e era, até o post mais visitado chegar a 400 comentários e a página começar a carregar devagar. Este projeto mostra as duas decisões, na ordem em que a vida real as apresenta: <strong>v1</strong> com comentários embutidos, <strong>v2</strong> com os comentários numa coleção própria, <strong>v3</strong> com contador, junção e respostas. Você vai ver o custo de cada escolha, com a saída real de cada comando.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que comentário dentro do post funciona no começo e atrapalha depois.</li>
+  <li>Como escrever um comentário embutido com <code>$push</code>, sem apagar os anteriores.</li>
+  <li>Quando vale a pena separar em coleção e como referenciar o post pelo <code>_id</code>.</li>
+  <li>A ler comentários com <code>sort()</code>, <code>skip()</code> e <code>limit()</code> — a paginação de verdade.</li>
+  <li>Por que a ordem das chamadas <code>sort → skip → limit</code> não é livre.</li>
+  <li>O índice composto <code>{ postId: 1, criadoEm: -1 }</code> e o que ele resolve.</li>
+  <li>A manter um <strong>contador</strong> com <code>$inc</code> e a divergência que ele cria.</li>
+  <li>A juntar post e comentários com <code>$lookup</code>, e o custo de uma junção sem índice.</li>
+  <li>A modelar respostas com <code>parentId</code> em vez de aninhar sem fim.</li>
+  <li>Os erros reais: <code>postId</code> como texto, <code>skip</code> negativo e <code>limit(0)</code> que não limita.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong>, na máquina fictícia da Ana (<code>ana@notebook</code>), banco <code>loja</code>, coleções <code>posts</code> e <code>comentarios</code>. Os <code>ObjectId</code> que aparecem aqui são reais e servem para você comparar: quando o tipo não casa, o resultado vem vazio, e é isso que a seção 12 mostra.</p>
+
+<hr>
+
+<h2>1. A ideia antes do código: o mural e os bilhetes</h2>
+
+<p>Imagine o mural de avisos da loja. O texto da Ana fica no centro, pregado com percevejo. Em volta, as clientes pregam bilhetes: "adorei", "tem tamanho G?", "chegou rápido". No começo, todos os bilhetes cabem no mesmo mural, e quem passa lê tudo de uma vez. Depois de um ano, o mural fica tão cheio que ninguém acha mais o aviso original — e trocar um bilhete de lugar exige mexer no mural inteiro.</p>
+
+<p>No MongoDB é a mesma coisa. Na <strong>v1</strong>, os bilhetes ficam dentro do documento do post, num array <code>comentarios</code>. Ler o post traz tudo de uma vez: uma consulta, zero junção. Na <strong>v2</strong>, cada bilhete vira um documento na coleção <code>comentarios</code>, apontando para o post com <code>postId</code>. Ler o post exige duas consultas (ou uma junção); em troca, a lista pode ser paginada, moderada e editada sem tocar no post.</p>
+
+<p>O critério é o mesmo do projeto anterior: <strong>o que cresce sem parar não mora dentro do pai</strong>. Um post tem 3, 30 ou 300 comentários; não há teto. O documento do MongoDB tem teto de 16 MB — e um array que cresce obriga o servidor a reescrever o documento inteiro a cada novo item. Embutir vale quando a lista é pequena e sempre lida junto (as duas tags do post, o endereço do contato). Comentário é o exemplo clássico do que não se embute.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No mural da loja</th><th>No MongoDB — v1 embutida</th><th>No MongoDB — v2 separada</th></tr>
+<tr><td>o aviso central</td><td>documento de <code>posts</code></td><td>documento de <code>posts</code></td></tr>
+<tr><td>os bilhetes em volta</td><td>array <code>comentarios</code> no post</td><td>documentos de <code>comentarios</code></td></tr>
+<tr><td>a linha que liga bilhete e aviso</td><td>não existe: está dentro</td><td><code>postId</code> com o <code>_id</code> do post</td></tr>
+<tr><td>ler o aviso com os bilhetes</td><td>uma consulta</td><td>duas consultas ou <code>$lookup</code></td></tr>
+<tr><td>mostrar só a primeira página de bilhetes</td><td>difícil: vem tudo</td><td><code>sort</code> + <code>skip</code> + <code>limit</code></td></tr>
+<tr><td>trocar um bilhete de lugar</td><td>reescreve o post inteiro</td><td>reescreve um documento pequeno</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que o blog precisa guardar</h2>
+
+<p>O post tem <code>slug</code> (o endereço legível, <code>como-escolher-camiseta</code>), <code>titulo</code>, <code>autor</code>, <code>status</code> (<code>"rascunho"</code> ou <code>"publicado"</code>), <code>tags</code>, <code>criadoEm</code> e, na v3, <code>totalComentarios</code>. O comentário tem <code>postId</code>, <code>autor</code>, <code>texto</code>, <code>criadoEm</code>, <code>aprovado</code> e, quando é resposta, <code>parentId</code>.</p>
+
+<p><strong>Por que <code>slug</code> e não só o <code>_id</code>?</strong> Porque o endereço precisa ser legível e estável: <code>/blog/como-escolher-camiseta</code> diz algo ao leitor e ao buscador. O custo é que o slug muda quando o título muda — e endereço que muda quebra link compartilhado. A defesa é o índice único no slug e a disciplina de não mexer nele depois de publicado.</p>
+
+<p><strong>Por que <code>aprovado</code>?</strong> Porque comentário em blog atrai spam. O campo permite guardar tudo e mostrar só o aprovado, sem apagar nada. O custo é que <strong>toda</strong> consulta da vitrine precisa lembrar do filtro <code>{ aprovado: true }</code>; esquecer uma é suficiente para o spam aparecer. Uma alternativa é gravar spam numa coleção separada (ou apagar), decidindo no momento da chegada.</p>
+
+<p><strong>Por que <code>parentId</code> e não um array de respostas dentro do comentário?</strong> Porque conversa em blog é uma árvore rasa: comentário e resposta, raramente resposta de resposta. Com <code>parentId</code>, todos os comentários têm o mesmo desenho, a consulta é uma só (<code>find({ postId })</code>) e a montagem da árvore fica na aplicação. Aninhar respostas dentro de respostas funciona no papel e vira um pesadelo de consulta na prática.</p>
+
+<hr>
+
+<h2>3. Versão 1: o post com os comentários dentro</h2>
+
+<p>A v1 é o mural único. O documento do post carrega o array <code>comentarios</code>, e cada item é um documento pequeno com autor, texto e data. É a estrutura mais simples de ler — e a que você vai querer abandonar quando o blog crescer.</p>
+
+<pre class="file" data-file="v1.js">db.posts.insertOne({
+  slug: "como-escolher-camiseta",
+  titulo: "Como escolher a camiseta certa",
+  autor: "Ana",
+  status: "publicado",
+  tags: ["dicas", "camiseta"],
+  criadoEm: ISODate("2024-06-01T09:00:00Z"),
+  comentarios: [
+    { autor: "Bruno", texto: "Gostei das dicas de tecido.",
+      criadoEm: ISODate("2024-06-01T10:12:00Z") },
+    { autor: "Carla", texto: "Qual o tamanho para 1,70 m?",
+      criadoEm: ISODate("2024-06-02T08:30:00Z") }
+  ]
+})</pre>
+
+<p>Ler é uma consulta só, e a projeção deixa a tela limpa:</p>
+
+<pre class="term">loja&gt; db.posts.findOne({ slug: "como-escolher-camiseta" }, { comentarios: 1, _id: 0 })
+{
+  comentarios: [
+    {
+      autor: 'Bruno',
+      texto: 'Gostei das dicas de tecido.',
+      criadoEm: ISODate('2024-06-01T10:12:00.000Z')
+    },
+    {
+      autor: 'Carla',
+      texto: 'Qual o tamanho para 1,70 m?',
+      criadoEm: ISODate('2024-06-02T08:30:00.000Z')
+    }
+  ]
+}</pre>
+
+<p>Repare que os comentários vêm na ordem em que foram gravados. Isso é ordem de lista, e não "os mais recentes primeiro" — para inverter, seria preciso ordenar o array no <code>aggregate()</code> com <code>$sortArray</code>, ou ordenar na aplicação. Na v2 isso deixa de ser problema, porque a ordenação passa a ser da consulta.</p>
+
+<hr>
+
+<h2>4. Versão 1: comentar com <code>$push</code></h2>
+
+<p>Comentar é acrescentar ao fim do array. O operador é o <code>$push</code>, o mesmo dos projetos anteriores. O erro de sempre é usar <code>$set</code>: ele troca o array inteiro e apaga a conversa que já existia.</p>
+
+<pre class="file" data-file="comentar.js">db.posts.updateOne(
+  { slug: "como-escolher-camiseta" },
+  { $push: { comentarios: {
+      autor: "Diego",
+      texto: "Chegou rápido, obrigado!",
+      criadoEm: ISODate("2024-06-05T19:40:00Z")
+  } } }
+)</pre>
+
+<dl class="anatomy">
+  <dt>db.posts</dt><dd>a coleção dos posts. O comentário entra nela porque, na v1, ele mora dentro do post.</dd>
+  <dt>.updateOne(</dt><dd>muda um documento — o primeiro que casar. Se dois posts tiverem o mesmo slug, só um recebe o comentário; por isso o índice único no slug importa.</dd>
+  <dt>{ slug: … }</dt><dd>o filtro pelo endereço legível. Poderia ser <code>_id</code>, mas o slug é o que a aplicação tem à mão quando a leitora está na página.</dd>
+  <dt>{ $push: { comentarios: { … } } }</dt><dd>acrescenta o documento ao fim da lista. O item tem de ter o mesmo desenho dos anteriores: <code>autor</code>, <code>texto</code>, <code>criadoEm</code>.</dd>
+  <dt>)</dt><dd>fecha a chamada. A resposta traz <code>matchedCount</code> e <code>modifiedCount</code> — se o post não existir, os dois vêm zero.</dd>
+</dl>
+
+<pre class="term">loja&gt; db.posts.updateOne({ slug: "como-escolher-camiseta" }, { $push: { comentarios: { autor: "Diego", texto: "Chegou rápido, obrigado!", criadoEm: ISODate("2024-06-05T19:40:00Z") } } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.posts.findOne({ slug: "como-escolher-camiseta" }, { comentarios: 1, _id: 0 })
+{
+  comentarios: [
+    {
+      autor: 'Bruno',
+      texto: 'Gostei das dicas de tecido.',
+      criadoEm: ISODate('2024-06-01T10:12:00.000Z')
+    },
+    {
+      autor: 'Carla',
+      texto: 'Qual o tamanho para 1,70 m?',
+      criadoEm: ISODate('2024-06-02T08:30:00.000Z')
+    },
+    {
+      autor: 'Diego',
+      texto: 'Chegou rápido, obrigado!',
+      criadoEm: ISODate('2024-06-05T19:40:00.000Z')
+    }
+  ]
+}</pre>
+
+<div class="trymongosh" data-goal="cmd:\$push out:'Muito útil!' semerro">
+<p class="try-task"><strong>Missão:</strong> o post já tem o comentário do Bruno. Acrescente o da Carla <strong>sem perder o do Bruno</strong> e mostre os comentários.</p>
+<pre class="script" data-file="mongosh">db.posts.deleteMany({});
+db.posts.insertOne({ slug: "dicas-de-lavagem", titulo: "Dicas de lavagem", comentarios: [ { autor: "Bruno", texto: "Muito útil!" } ] });
+db.posts.updateOne({ slug: "dicas-de-lavagem" }, { $set: { comentarios: [ { autor: "Carla", texto: "Vou testar." } ] } });
+db.posts.findOne({ slug: "dicas-de-lavagem" }, { comentarios: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.posts.deleteMany({});
+db.posts.insertOne({ slug: "dicas-de-lavagem", titulo: "Dicas de lavagem", comentarios: [ { autor: "Bruno", texto: "Muito útil!" } ] });
+db.posts.updateOne({ slug: "dicas-de-lavagem" }, { $push: { comentarios: { autor: "Carla", texto: "Vou testar." } } });
+db.posts.findOne({ slug: "dicas-de-lavagem" }, { comentarios: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>5. Por que a v1 não escala (e o que fazer antes de doer)</h2>
+
+<p>Com três comentários, a v1 é perfeita. Com trezentos, aparecem quatro problemas, e nenhum deles é "o banco é lento": são problemas de <strong>forma</strong>.</p>
+
+<p><strong>Primeiro, o limite de 16 MB.</strong> Um documento pode ter no máximo 16 megabytes. Comentário de 300 caracteres, cabe muita coisa — mas o limite existe, e um post com imagem embutida em base64 chega lá rápido. <strong>Segundo, a paginação.</strong> A tela mostra 20 comentários por página; a v1 traz os 400 e a aplicação corta. Funciona, mas você pagou a leitura de 400 documentos para mostrar 20. <strong>Terceiro, a escrita.</strong> Cada <code>$push</code> reescreve o documento inteiro no disco; com o post grande, cada comentário custa mais caro. <strong>Quarto, a moderação.</strong> Aprovar um comentário exige mexer no array, e atualizações concorrentes no mesmo documento disputam o mesmo registro.</p>
+
+<p>A decisão não é religiosa: é de tamanho e de uso. Se o blog tem 20 posts e 5 comentários cada, embutir é mais simples e mais rápido — e você não deve migrar só porque leu que "não escala". Migre quando a lista passar de algumas centenas, quando precisar paginar, ou quando a moderação exigir consulta por <code>aprovado</code> sem carregar o post.</p>
+
+<hr>
+
+<h2>6. Versão 2: os comentários ganham coleção própria</h2>
+
+<p>A v2 separa: <code>posts</code> guarda o texto, <code>comentarios</code> guarda os bilhetes. Cada comentário leva o <code>postId</code> com o <code>_id</code> do post — um <code>ObjectId</code>, e não o slug. Guardar o <code>_id</code> é mais estável (o slug pode mudar) e mais compacto (12 bytes contra o texto do slug).</p>
+
+<pre class="file" data-file="v2.js">const post = db.posts.findOne({ slug: "como-escolher-camiseta" })
+
+db.comentarios.insertMany([
+  { postId: post._id, autor: "Bruno",
+    texto: "Gostei das dicas de tecido.", aprovado: true,
+    criadoEm: ISODate("2024-06-01T10:12:00Z") },
+  { postId: post._id, autor: "Carla",
+    texto: "Qual o tamanho para 1,70 m?", aprovado: true,
+    criadoEm: ISODate("2024-06-02T08:30:00Z") },
+  { postId: post._id, autor: "Diego",
+    texto: "Chegou rápido, obrigado!", aprovado: true,
+    criadoEm: ISODate("2024-06-05T19:40:00Z") },
+  { postId: post._id, autor: "Elisa",
+    texto: "Tem na cor verde?", aprovado: false,
+    criadoEm: ISODate("2024-06-06T07:05:00Z") }
+])</pre>
+
+<p>A primeira linha guarda o post numa variável do shell — um recurso que economiza muita digitação e evita erro de copiar e colar <code>ObjectId</code>. O <code>mongosh</code> aceita JavaScript de verdade: <code>const</code>, funções, <code>for</code>. O resultado da busca aparece na tela logo depois:</p>
+
+<pre class="term">loja&gt; const post = db.posts.findOne({ slug: "como-escolher-camiseta" })
+loja&gt; post._id
+ObjectId('6b076eaa5c7c672c3089b03d')
+loja&gt; db.comentarios.insertMany([
+...   { postId: post._id, autor: "Bruno", texto: "Gostei das dicas de tecido.", criadoEm: ISODate("2024-06-01T10:12:00Z"), aprovado: true },
+...   { postId: post._id, autor: "Carla", texto: "Qual o tamanho para 1,70 m?", criadoEm: ISODate("2024-06-02T08:30:00Z"), aprovado: true },
+...   { postId: post._id, autor: "Diego", texto: "Chegou rápido, obrigado!", criadoEm: ISODate("2024-06-05T19:40:00Z"), aprovado: true },
+...   { postId: post._id, autor: "Elisa", texto: "Tem na cor verde?", criadoEm: ISODate("2024-06-06T07:05:00Z"), aprovado: false }
+... ])
+{
+  acknowledged: true,
+  insertedIds: {
+    '0': ObjectId('6b076eb0115aa5f8f289b03d'),
+    '1': ObjectId('6b076eb0115aa5f8f289b03e'),
+    '2': ObjectId('6b076eb0115aa5f8f289b03f'),
+    '3': ObjectId('6b076eb0115aa5f8f289b040')
+  }
+}</pre>
+
+<p>A "junção" agora é responsabilidade da aplicação ou do <code>aggregate()</code>. Não é de graça: uma consulta a mais, ou uma etapa a mais. Em troca, cada comentário é um documento pequeno, paginável e moderável de forma independente — e o post nunca chega perto dos 16 MB por causa de conversa.</p>
+
+<hr>
+
+<h2>7. Versão 2: ler comentários com ordenação e paginação</h2>
+
+<p>A página do post mostra os comentários aprovados, do mais novo para o mais velho, vinte por vez. Isso é <code>sort()</code>, <code>skip()</code> e <code>limit()</code> encadeados no cursor. A ordem das chamadas não é decorativa: o servidor aplica <strong>primeiro a ordenação, depois o corte</strong>. Se você inverter, corta na ordem natural e depois ordena o pedaço — resultado errado, sem erro nenhum.</p>
+
+<pre class="file" data-file="ler.js">db.comentarios.find(
+  { postId: post._id, aprovado: true },
+  { texto: 1, criadoEm: 1, _id: 0 }
+).sort({ criadoEm: -1 }).skip(0).limit(2)</pre>
+
+<dl class="anatomy">
+  <dt>db.comentarios</dt><dd>a coleção separada. Toda leitura da página começa por ela, e não pelo post.</dd>
+  <dt>.find({ postId, aprovado: true })</dt><dd>o filtro com duas condições (um <strong>E</strong>): do post certo e aprovados. O <code>postId</code> precisa ser <code>ObjectId</code>, não texto.</dd>
+  <dt>{ texto: 1, criadoEm: 1, _id: 0 }</dt><dd>a projeção: só o que a tela mostra. Incluí <code>criadoEm</code> porque é o campo da ordenação — e porque a data aparece no comentário.</dd>
+  <dt>.sort({ criadoEm: -1 })</dt><dd>ordenção decrescente: o mais novo primeiro. <code>-1</code> é decrescente, <code>1</code> é crescente.</dd>
+  <dt>.skip(0)</dt><dd>quantos pular. Na primeira página, zero; na segunda, 2 (o tamanho da página). Negativo dá erro.</dd>
+  <dt>.limit(2)</dt><dd>quantos trazer. <code>limit(0)</code> <strong>não</strong> significa "nenhum": significa "sem limite".</dd>
+</dl>
+
+<pre class="term">loja&gt; db.comentarios.find({ postId: post._id, aprovado: true }, { texto: 1, criadoEm: 1, _id: 0 }).sort({ criadoEm: -1 })
+[
+  {
+    texto: 'Chegou rápido, obrigado!',
+    criadoEm: ISODate('2024-06-05T19:40:00.000Z')
+  },
+  {
+    texto: 'Qual o tamanho para 1,70 m?',
+    criadoEm: ISODate('2024-06-02T08:30:00.000Z')
+  },
+  {
+    texto: 'Gostei das dicas de tecido.',
+    criadoEm: ISODate('2024-06-01T10:12:00.000Z')
+  }
+]
+loja&gt; db.comentarios.find({ postId: post._id, aprovado: true }, { texto: 1, _id: 0 }).sort({ criadoEm: -1 }).limit(2)
+[
+  { texto: 'Chegou rápido, obrigado!' },
+  { texto: 'Qual o tamanho para 1,70 m?' }
+]
+loja&gt; db.comentarios.find({ postId: post._id, aprovado: true }, { texto: 1, _id: 0 }).sort({ criadoEm: -1 }).skip(2).limit(2)
+[ { texto: 'Gostei das dicas de tecido.' } ]
+loja&gt; db.comentarios.countDocuments({ postId: post._id, aprovado: true })
+3</pre>
+
+<p>Três comentários aprovados; a Elisa ficou de fora porque está <code>aprovado: false</code>. A primeira página traz dois, a segunda traz um — e o <code>countDocuments()</code> é o que permite a aplicação desenhar "página 1 de 2". Repare que <code>skip(2)</code> com <code>limit(2)</code> devolveu só um: o cursor não inventa documento para completar a página.</p>
+
+<div class="trymongosh" data-goal="cmd:sort out:'Tem na cor verde?' semerro">
+<p class="try-task"><strong>Missão:</strong> a consulta abaixo pega os dois primeiros comentários na ordem em que foram gravados — os mais <strong>antigos</strong>. Faça vir os dois mais <strong>recentes</strong> (a saída tem de começar por "Tem na cor verde?").</p>
+<pre class="script" data-file="mongosh">db.comentarios.deleteMany({});
+db.comentarios.insertMany([
+  { postId: 1, autor: "Bruno", texto: "Gostei das dicas de tecido.", criadoEm: ISODate("2024-06-01T10:12:00Z"), aprovado: true },
+  { postId: 1, autor: "Carla", texto: "Qual o tamanho para 1,70 m?", criadoEm: ISODate("2024-06-02T08:30:00Z"), aprovado: true },
+  { postId: 1, autor: "Diego", texto: "Chegou rápido, obrigado!", criadoEm: ISODate("2024-06-05T19:40:00Z"), aprovado: true },
+  { postId: 1, autor: "Elisa", texto: "Tem na cor verde?", criadoEm: ISODate("2024-06-06T07:05:00Z"), aprovado: true }
+]);
+db.comentarios.find({ postId: 1, aprovado: true }, { texto: 1, criadoEm: 1, _id: 0 }).limit(2)</pre>
+<pre class="solucao" data-file="mongosh">db.comentarios.deleteMany({});
+db.comentarios.insertMany([
+  { postId: 1, autor: "Bruno", texto: "Gostei das dicas de tecido.", criadoEm: ISODate("2024-06-01T10:12:00Z"), aprovado: true },
+  { postId: 1, autor: "Carla", texto: "Qual o tamanho para 1,70 m?", criadoEm: ISODate("2024-06-02T08:30:00Z"), aprovado: true },
+  { postId: 1, autor: "Diego", texto: "Chegou rápido, obrigado!", criadoEm: ISODate("2024-06-05T19:40:00Z"), aprovado: true },
+  { postId: 1, autor: "Elisa", texto: "Tem na cor verde?", criadoEm: ISODate("2024-06-06T07:05:00Z"), aprovado: true }
+]);
+db.comentarios.find({ postId: 1, aprovado: true }, { texto: 1, criadoEm: 1, _id: 0 }).sort({ criadoEm: -1 }).limit(2)</pre>
+</div>
+
+<hr>
+
+<h2>8. Versão 2: o índice composto da página de comentários</h2>
+
+<p>A consulta da seção 7 tem sempre o mesmo desenho: filtra por <code>postId</code> (e <code>aprovado</code>), ordena por <code>criadoEm</code>. O índice que serve a ela tem de seguir esse desenho, e a <strong>ordem dos campos importa</strong>: primeiro o campo de igualdade, depois o de ordenação.</p>
+
+<pre class="file" data-file="indice.js">db.comentarios.createIndex({ postId: 1, criadoEm: -1 })</pre>
+
+<pre class="term">loja&gt; db.comentarios.createIndex({ postId: 1, criadoEm: -1 })
+postId_1_criadoEm_-1</pre>
+
+<p>O nome devolvido é a assinatura do índice: campo, sentido, campo, sentido. Com ele, o servidor acha os comentários do post e já os encontra na ordem pedida — sem varredura e sem ordenação em memória. O custo é o de sempre: espaço em disco e escrita um pouco mais lenta. Se você inverter para <code>{ criadoEm: 1, postId: 1 }</code>, o índice continua existindo e continua ocupando espaço, mas <strong>não serve</strong> para esta consulta: o primeiro campo não é o da igualdade.</p>
+
+<p>Sobre o campo <code>aprovado</code>: ele não entrou no índice porque tem só dois valores. O índice reduz de milhões para dezenas (os comentários daquele post); filtrar dois valores dentro dessas dezenas é barato. Índice em campo de baixa variedade, sozinho, quase nunca ajuda — o que ajuda é a combinação com o campo seletivo.</p>
+
+<hr>
+
+<h2>9. Versão 3: o contador no post, com <code>$inc</code></h2>
+
+<p>A listagem do blog mostra "12 comentários" ao lado de cada título. Contar na hora, para cada post da lista, seria uma consulta por post. A solução é guardar o número <strong>no documento do post</strong> e incrementá-lo a cada comentário novo — um cache, como o total do carrinho.</p>
+
+<pre class="file" data-file="contador.js">db.posts.updateOne(
+  { slug: "como-escolher-camiseta" },
+  { $inc: { totalComentarios: 1 } }
+)</pre>
+
+<pre class="term">loja&gt; db.posts.updateOne({ slug: "como-escolher-camiseta" }, { $inc: { totalComentarios: 1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.posts.findOne({ slug: "como-escolher-camiseta" }, { totalComentarios: 1, _id: 0 })
+{ totalComentarios: 1 }</pre>
+
+<p>O contador diz 1, mas a coleção tem 4 comentários. Não é bug: o campo <code>totalComentarios</code> só passou a existir agora, e os quatro comentários antigos foram gravados antes dele. <strong>Todo contador começa errado</strong> e só fica certo depois de uma contagem de reconciliação:</p>
+
+<pre class="file" data-file="recontar.js">const total = db.comentarios.countDocuments({
+  postId: ObjectId("6b076eaa5c7c672c3089b03d"),
+  aprovado: true
+})
+db.posts.updateOne(
+  { slug: "como-escolher-camiseta" },
+  { $set: { totalComentarios: total } }
+)</pre>
+
+<p>Esse é o preço de desnormalizar: você troca uma contagem por um campo que pode divergir. Em troca, a listagem do blog fica com uma consulta só. Se o número precisa ser exato <em>sempre</em> — um financeiro, por exemplo —, não guarde; conte. Para "12 comentários" numa vitrine, o cache vale, desde que exista a rotina de reconciliação.</p>
+
+<div class="trymongosh" data-goal="cmd:\$inc out:totalComentarios: 3 semerro">
+<p class="try-task"><strong>Missão:</strong> o post tem <code>totalComentarios: 2</code> e chegou um comentário novo. Faça o contador ir para <strong>3</strong> sem reescrever o número na mão.</p>
+<pre class="script" data-file="mongosh">db.posts.deleteMany({});
+db.posts.insertOne({ slug: "dicas-de-lavagem", titulo: "Dicas de lavagem", totalComentarios: 2 });
+db.posts.updateOne({ slug: "dicas-de-lavagem" }, { $set: { totalComentarios: 2 } });
+db.posts.findOne({ slug: "dicas-de-lavagem" }, { totalComentarios: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.posts.deleteMany({});
+db.posts.insertOne({ slug: "dicas-de-lavagem", titulo: "Dicas de lavagem", totalComentarios: 2 });
+db.posts.updateOne({ slug: "dicas-de-lavagem" }, { $inc: { totalComentarios: 1 } });
+db.posts.findOne({ slug: "dicas-de-lavagem" }, { totalComentarios: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>10. Versão 3: juntar post e comentários com <code>$lookup</code></h2>
+
+<p>Quando a página precisa do post <strong>e</strong> dos comentários numa resposta só, a ferramenta é o <code>$lookup</code>. Ele faz o papel do <code>JOIN</code> do SQL: pega o valor de um campo local, procura no campo estrangeiro da outra coleção e devolve os documentos encontrados numa lista.</p>
+
+<pre class="file" data-file="lookup.js">db.posts.aggregate([
+  { $match: { slug: "como-escolher-camiseta" } },
+  { $lookup: { from: "comentarios",
+               localField: "_id",
+               foreignField: "postId",
+               as: "lista" } },
+  { $project: { _id: 0, titulo: 1, totalComentarios: 1,
+                comentarios: { $size: "$lista" } } }
+])</pre>
+
+<pre class="term">loja&gt; db.posts.aggregate([ { $match: { slug: "como-escolher-camiseta" } }, { $lookup: { from: "comentarios", localField: "_id", foreignField: "postId", as: "lista" } }, { $project: { _id: 0, titulo: 1, totalComentarios: 1, comentarios: { $size: "$lista" } } } ])
+[
+  {
+    titulo: 'Como escolher a camiseta certa',
+    totalComentarios: 1,
+    comentarios: 4
+  }
+]</pre>
+
+<p>A saída mostra a divergência do contador lado a lado com a contagem real: <code>totalComentarios: 1</code> contra <code>comentarios: 4</code>. Esse é o tipo de coisa que só aparece quando você compara as duas fontes — e é por isso que a rotina de reconciliação da seção 9 não é opcional.</p>
+
+<p>O custo do <code>$lookup</code> não é pequeno: para cada post, ele faz uma consulta na outra coleção. Com índice no campo estrangeiro (<code>postId</code>), cada uma é rápida; sem índice, é varredura. E o resultado vem numa lista, mesmo quando só um comentário casou. Numa listagem de 50 posts, são 50 junções — muitas vezes vale mais fazer duas consultas simples na aplicação (uma para os posts, outra para os comentários daqueles ids) do que uma agregação com 50 junções.</p>
+
+<hr>
+
+<h2>11. Versão 3: respostas, rascunho e o slug único</h2>
+
+<p>Responder a um comentário é criar outro comentário com <code>parentId</code> apontando para o primeiro. Nada de aninhar resposta dentro de resposta dentro de resposta: a árvore fica plana, com dois níveis, e a aplicação monta os grupos.</p>
+
+<pre class="file" data-file="resposta.js">db.comentarios.insertOne({
+  postId: ObjectId("6b076eaa5c7c672c3089b03d"),
+  parentId: ObjectId("6b076eb0115aa5f8f289b03d"),
+  autor: "Ana",
+  texto: "Temos sim, Elisa!",
+  criadoEm: ISODate("2024-06-06T09:00:00Z"),
+  aprovado: true
+})</pre>
+
+<pre class="term">loja&gt; db.comentarios.insertOne({ postId: ObjectId("6b076eaa5c7c672c3089b03d"), parentId: ObjectId("6b076eb0115aa5f8f289b03d"), autor: "Ana", texto: "Temos sim, Elisa!", criadoEm: ISODate("2024-06-06T09:00:00Z"), aprovado: true })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076ee0df3dc7a41d89b03d')
+}
+loja&gt; db.comentarios.find({ parentId: ObjectId("6b076eb0115aa5f8f289b03d") }, { autor: 1, texto: 1, _id: 0 })
+[ { autor: 'Ana', texto: 'Temos sim, Elisa!' } ]</pre>
+
+<p>Buscar as respostas de um comentário é um <code>find</code> simples. Buscar as conversas de primeiro nível é <code>{ parentId: { $exists: false } }</code>. O custo: a aplicação precisa de duas consultas (raízes e respostas) e da montagem em memória; em troca, nenhum documento cresce com a conversa.</p>
+
+<p>Para o blog, falta o que separa rascunho de publicado. O campo <code>status</code> já existe; a consulta da vitrine filtra por ele e por tag, e o índice único no slug impede dois posts no mesmo endereço:</p>
+
+<pre class="term">loja&gt; db.posts.createIndex({ slug: 1 }, { unique: true })
+slug_1
+loja&gt; db.posts.find({ status: "publicado", tags: "dicas" }, { titulo: 1, slug: 1, _id: 0 })
+[
+  {
+    slug: 'como-escolher-camiseta',
+    titulo: 'Como escolher a camiseta certa'
+  }
+]</pre>
+
+<p>Repare que o filtro por <code>tags</code> usa igualdade simples: como <code>tags</code> é lista, ele casa se <strong>algum</strong> item for <code>"dicas"</code>. O post aparece uma vez só, mesmo que tivesse a tag repetida — o filtro não multiplica documentos; quem multiplica é o <code>$unwind</code>.</p>
+
+<hr>
+
+<h2>12. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — <code>postId</code> como texto não acha nada</strong>
+<p>O <code>_id</code> é do tipo <code>ObjectId</code>. Se você filtrar com o mesmo valor entre aspas, o MongoDB compara tipos diferentes e não reclama: devolve lista vazia.</p>
+<pre class="file" data-file="errado1.js">db.comentarios.find({ postId: "6b076eaa5c7c672c3089b03d" }, { texto: 1, _id: 0 })</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>E com o tipo certo:</p>
+<pre class="file" data-file="certo1.js">db.comentarios.find({ postId: ObjectId("6b076eaa5c7c672c3089b03d") }, { texto: 1, _id: 0 }).limit(1)</pre>
+<pre class="out">[ { texto: 'Tem na cor verde?' } ]</pre>
+<p>É o erro silencioso mais caro deste projeto: nada na tela diz "tipo errado". Quando uma consulta por id não devolve nada, confira o tipo antes de concluir que o dado sumiu. A função <code>ObjectId("…")</code> existe justamente para converter o texto que veio da URL ou do formulário.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>skip</code> negativo</strong>
+<p>Paginar com número de página vindo da URL tem um risco: página 0 vira <code>skip(-20)</code>.</p>
+<pre class="file" data-file="errado2.js">db.comentarios.find({}).sort({ criadoEm: -1 }).skip(-2)</pre>
+<pre class="out">Uncaught MongoServerError[BadValue]: BSON field 'skip' value must be &gt;= 0, actual value '-2'</pre>
+<p>"BSON field 'skip' value must be &gt;= 0" = "o campo skip tem de ser maior ou igual a zero". A correção é na aplicação: <code>Math.max(0, (pagina - 1) * 20)</code>. Deixar o servidor recusar é melhor que paginar torto em silêncio, mas o erro só aparece quando alguém digita a página errada — por isso vale validar antes.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>limit(0)</code> não limita nada</strong>
+<p>Quem espera "zero resultados" se surpreende: no MongoDB, <code>limit(0)</code> quer dizer <strong>sem limite</strong>.</p>
+<pre class="file" data-file="errado3.js">db.comentarios.find({ aprovado: true }, { texto: 1, _id: 0 }).limit(0)</pre>
+<pre class="out">[
+  { texto: 'Gostei das dicas de tecido.' },
+  { texto: 'Qual o tamanho para 1,70 m?' },
+  { texto: 'Chegou rápido, obrigado!' }
+]</pre>
+<p>Nenhum erro, nenhum aviso: a consulta devolve tudo. Se a intenção era "não traga nada", use <code>limit(1)</code> com um filtro impossível, ou trate o caso na aplicação. E se o número vem de um formulário, valide antes de repassar: <code>0</code>, <code>undefined</code> e <code>null</code> têm significados diferentes.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — o contador que ninguém reconcilia</strong>
+<p>Não é mensagem de erro: é número errado na tela. O contador diz 1 e existem 4 comentários (seção 10). O sintoma aparece quando a listagem e a página do post discordam — e o usuário acredita na listagem.</p>
+<pre class="file" data-file="reconciliar.js">db.posts.updateOne(
+  { slug: "como-escolher-camiseta" },
+  { $set: { totalComentarios: db.comentarios.countDocuments({
+      postId: ObjectId("6b076eaa5c7c672c3089b03d"), aprovado: true }) } }
+)</pre>
+<p>Rode a reconciliação depois de importar dados antigos, depois de apagar comentário em massa e de tempos em tempos num trabalho agendado. Contador sem reconciliação é dívida, não atalho.</p>
+</div>
+
+<hr>
+
+<h2>13. Qual versão usar</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Versão</th><th>O que ganha</th><th>O que custa</th><th>Use quando</th></tr>
+<tr><td><strong>v1</strong> — comentários embutidos</td><td>uma consulta lê tudo; nada de junção</td><td>sem paginação, documento cresce, escrita mais cara</td><td>poucos comentários por post, leitura sempre completa</td></tr>
+<tr><td><strong>v2</strong> — coleção separada</td><td>paginação, moderação e edição independentes</td><td>duas consultas ou <code>$lookup</code>; índice obrigatório</td><td>blog de verdade, com moderação</td></tr>
+<tr><td><strong>v3</strong> — contador + <code>$lookup</code> + respostas</td><td>listagem rápida, árvore de conversa, junção sob demanda</td><td>contador pode divergir; junção custa por documento</td><td>blog com volume e resposta da autora</td></tr>
+</table>
+</div>
+
+<p>O sinal de que chegou a hora de migrar da v1 para a v2 não é o número de posts: é a <strong>primeira vez que você precisa mostrar os comentários sem carregar o post</strong> — moderação, contagem, "últimos comentários do blog". A partir daí, a coleção separada deixa de ser otimização e passa a ser requisito.</p>
+
+<hr>
+
+<h2>14. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Para que serve no blog</th><th>Cuidado</th></tr>
+<tr><td><code>insertOne({ slug, titulo, …, comentarios: […] })</code></td><td>publicar post com comentários embutidos</td><td>só para listas pequenas</td></tr>
+<tr><td><code>$push: { comentarios: {…} }</code></td><td>comentar na v1</td><td><code>$set</code> apaga a conversa</td></tr>
+<tr><td><code>insertOne({ postId, …, aprovado: true })</code></td><td>comentar na v2</td><td><code>postId</code> tem de ser <code>ObjectId</code></td></tr>
+<tr><td><code>.sort({ criadoEm: -1 }).skip(n).limit(m)</code></td><td>paginar comentários</td><td>ordem: ordenar, pular, cortar; <code>skip</code> negativo dá erro</td></tr>
+<tr><td><code>limit(0)</code></td><td>—</td><td>significa "sem limite", não "nenhum"</td></tr>
+<tr><td><code>countDocuments(filtro)</code></td><td>total de páginas e contador</td><td>não use <code>count()</code>, obsoleto</td></tr>
+<tr><td><code>createIndex({ postId: 1, criadoEm: -1 })</code></td><td>página de comentários do post</td><td>igualdade primeiro, ordenação depois</td></tr>
+<tr><td><code>createIndex({ slug: 1 }, { unique: true })</code></td><td>um post por endereço</td><td>falha se já houver slug repetido</td></tr>
+<tr><td><code>$inc: { totalComentarios: 1 }</code></td><td>contador na listagem</td><td>diverge de dados antigos; reconcilie</td></tr>
+<tr><td><code>$lookup</code></td><td>post + comentários numa resposta</td><td>custa uma consulta por documento; índice no campo estrangeiro</td></tr>
+<tr><td><code>{ parentId: { $exists: false } }</code></td><td>só comentários de primeiro nível</td><td>respostas precisam de segunda consulta</td></tr>
+<tr><td><code>{ status: "publicado", tags: "dicas" }</code></td><td>vitrine do blog</td><td>esquecer <code>status</code> mostra rascunho</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Quando vale a pena tirar os comentários de dentro do post e criar a coleção <code>comentarios</code>?</p><label><input type="radio" name="q1"> sempre, desde o primeiro post</label><label><input type="radio" name="q1"> nunca, porque junção é sempre mais lenta</label><label><input type="radio" name="q1"> quando a lista cresce, precisa paginar ou mostrar comentários sem carregar o post</label><label><input type="radio" name="q1"> só quando o post passa de 16 KB</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Qual é a ordem correta das chamadas para a segunda página de comentários, do mais novo para o mais velho?</p><label><input type="radio" name="q1"> <code>.skip(20).limit(20).sort({ criadoEm: -1 })</code></label><label><input type="radio" name="q1"> <code>.sort({ criadoEm: -1 }).skip(20).limit(20)</code></label><label><input type="radio" name="q1"> <code>.limit(20).sort({ criadoEm: -1 }).skip(20)</code></label><label><input type="radio" name="q1"> <code>.sort({ criadoEm: -1 }).limit(20).skip(20)</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. <code>db.comentarios.find({ postId: "6b076eaa5c7c672c3089b03d" })</code> devolve lista vazia. Por quê?</p><label><input type="radio" name="q1"> porque o valor é texto e o campo guarda <code>ObjectId</code></label><label><input type="radio" name="q1"> porque falta um índice no campo</label><label><input type="radio" name="q1"> porque <code>find</code> não aceita filtro por id</label><label><input type="radio" name="q1"> porque a coleção está bloqueada</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.comentarios.createIndex({ postId: 1, criadoEm: <input data-answer="-1"> })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Comentário embutido (<strong>v1</strong>) é simples e rápido no começo; deixa de servir quando a lista cresce ou precisa paginar.</li>
+  <li><code>$push</code> acrescenta ao array; <code>$set</code> troca o array e apaga a conversa.</li>
+  <li>Na <strong>v2</strong>, cada comentário é um documento com <code>postId</code> do tipo <code>ObjectId</code> — texto no filtro devolve vazio, sem erro.</li>
+  <li>Paginação é <code>.sort().skip(n).limit(m)</code>, nessa ordem; <code>skip</code> negativo dá erro e <code>limit(0)</code> não limita.</li>
+  <li>O índice da página de comentários é composto: <code>{ postId: 1, criadoEm: -1 }</code>, igualdade antes da ordenação.</li>
+  <li>Contador com <code>$inc</code> acelera a listagem e <strong>diverge</strong> de dados antigos; reconcilie com <code>countDocuments()</code>.</li>
+  <li><code>$lookup</code> junta post e comentários, devolve lista e custa uma consulta por documento.</li>
+  <li>Respostas usam <code>parentId</code> (árvore plana de dois níveis), não aninhamento infinito.</li>
+  <li><code>status</code> separa rascunho de publicado; <code>slug</code> com índice único garante um post por endereço.</li>
+  <li>Erro silencioso é o pior: tipo errado, filtro esquecido e contador sem reconciliação não avisam nada.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
