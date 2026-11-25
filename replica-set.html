@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Replica set no MongoDB — três cópias, um primário | Guia MongoDB</title>
-<meta name="description" content="Replica set do MongoDB na prática: rs.initiate, rs.status, rs.conf, o oplog, write concern (w:1, majority, w:0), read preference e como adicionar ou remover membros, com saídas reais.">
+<meta name="description" content="Replica set do MongoDB na prática: rs.initiate, rs.status, rs.conf, o oplog, write concern, read preference e como adicionar ou remover membros, com saídas reais.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="assets/style.css">
 <script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
@@ -153,14 +153,14 @@
 printjson({
   set: s.set,
   term: s.term,
-  membros: s.members.map(m => ({ name: m.name, stateStr: m.stateStr, health: m.health }))
+  membros: s.members.map(m =&gt; ({ name: m.name, stateStr: m.stateStr, health: m.health }))
 })</pre>
 
 <pre class="term">loja> const s = rs.status();
 loja> printjson({
 ...   set: s.set,
 ...   term: s.term,
-...   membros: s.members.map(m => ({ name: m.name, stateStr: m.stateStr, health: m.health }))
+...   membros: s.members.map(m =&gt; ({ name: m.name, stateStr: m.stateStr, health: m.health }))
 ... })
 {
   set: 'rs0',
@@ -207,14 +207,14 @@ loja> printjson({ setName: h.setName, isWritablePrimary: h.isWritablePrimary, pr
 <pre class="file" data-file="conf.js">const c = rs.conf();
 printjson({
   _id: c._id,
-  membros: c.members.map(m => ({ _id: m._id, host: m.host, priority: m.priority, votes: m.votes })),
+  membros: c.members.map(m =&gt; ({ _id: m._id, host: m.host, priority: m.priority, votes: m.votes })),
   settings: c.settings
 })</pre>
 
 <pre class="term">loja> const c = rs.conf();
 loja> printjson({
 ...   _id: c._id,
-...   membros: c.members.map(m => ({ _id: m._id, host: m.host, priority: m.priority, votes: m.votes })),
+...   membros: c.members.map(m =&gt; ({ _id: m._id, host: m.host, priority: m.priority, votes: m.votes })),
 ...   settings: c.settings
 ... })
 {
@@ -381,11 +381,17 @@ MongoServerError: not primary</pre>
 <p>Quanto cada secundário está atrás do primário? A resposta vem de <code>optimeDate</code>, no <code>rs.status()</code>, e o MongoDB também tem um resumo pronto:</p>
 
 <pre class="file" data-file="lag.js">const s = rs.status();
-printjson(s.members.map(m => ({ name: m.name, stateStr: m.stateStr, optimeDate: m.optimeDate })))</pre>
+printjson(s.members.map(m =&gt; ({ name: m.name, stateStr: m.stateStr, optimeDate: m.optimeDate })))</pre>
 
 <p>Comparar o <code>optimeDate</code> de cada membro com o do primário dá o atraso em segundos. Um ou dois segundos é normal e saudável. Minutos indicam secundário sobrecarregado, rede ruim ou disco lento — e aí a leitura em secundário começa a devolver dados visivelmente velhos.</p>
 
 <p>O comando pronto do shell é <code>rs.printSecondaryReplicationInfo()</code>, que imprime o atraso de cada um. A saída dele usa o fuso do servidor, por isso não a reproduzimos aqui: prefira sempre o campo <code>optimeDate</code>, que vem em formato neutro e compara melhor entre máquinas.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'pendente',\s*n: 1\b">
+<p class="try-task"><strong>Missão:</strong> os três membros do conjunto têm os <em>mesmos</em> documentos. Confira o que qualquer um deles responderia: agrupe <code>pedidos</code> por <code>status</code> e conte com <code>$sum: 1</code>.</p>
+<pre class="script" data-file="mongosh">db.pedidos.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.aggregate([ { $group: { _id: "$status", n: { $sum: 1 } } } ])</pre>
+</div>
 
 <hr>
 
