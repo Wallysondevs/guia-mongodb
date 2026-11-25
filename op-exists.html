@@ -42,7 +42,7 @@
 
 <h2>1. A ideia: a ficha em branco e a linha que não foi impressa</h2>
 
-<p>No fichário da lojinha, cada cliente tem uma ficha de papel com linhas impressas: nome, idade, cidade, etiquetas, vip. Quando o campo "vip" foi inventado, as fichas antigas não foram reimpressas — o atendente pegou a caneta e escreveu <code>true</code> só na ficha de quem era vip. Nas outras, a linha <strong>simplesmente não existe no papel</strong>. Não está vazia: não está lá.</p>
+<p>No fichário da lojinha, cada cliente tem uma ficha de papel com linhas impressas: nome, idade, cidade, etiquetas, vip. Quando o campo "vip" foi inventado, as fichas antigas não foram reimpressas — o atendente pegou a caneta e escreveu <code>true</code> só na ficha de quem era vip. Nas outras, a linha <strong>não existe no papel</strong>. Não está vazia: não está lá.</p>
 
 <p>Um documento do MongoDB funciona assim. Ele é uma lista de pares <code>campo: valor</code>, e nada obriga dois documentos da mesma gaveta a terem os mesmos campos. Quando você insere o Bruno sem a chave <code>vip</code>, o banco guarda exatamente o que você mandou — não completa o resto com vazio, não grava <code>null</code> por conta própria. É por isso que a pergunta "quem é vip?" e a pergunta "quem <em>tem</em> o campo vip?" dão resultados diferentes, e é por isso que a segunda precisa de um operador dedicado.</p>
 
@@ -73,7 +73,7 @@
 <pre class="file" data-file="tem-vip.js">db.usuarios.find({ vip: { $exists: true } })</pre>
 
 <dl class="anatomy">
-  <dt>vip</dt><dd>o nome do campo que está sendo verificado, escrito exatamente como foi gravado. Um erro de letra aqui não dá mensagem de erro: simplesmente nenhum documento tem o campo (seção 9).</dd>
+  <dt>vip</dt><dd>o nome do campo que está sendo verificado, escrito exatamente como foi gravado. Um erro de letra aqui não dá mensagem de erro: nenhum documento tem o campo (seção 9).</dd>
   <dt>: &#123; … &#125;</dt><dd>o dois-pontos e as chaves abrem o <strong>objeto de operadores</strong> daquele campo. É o mesmo lugar onde você escreveria <code>{ vip: { $eq: true } }</code>. Sem as chaves, o valor seria comparado com o literal "objeto", e não é isso que queremos.</dd>
   <dt>$exists</dt><dd>o operador. Ele não olha o conteúdo do campo: olha só se o campo está lá.</dd>
   <dt>true</dt><dd>o argumento: "o campo tem de estar presente". Sem aspas, porque é o valor booleano. Com aspas, viraria o texto "true" — que também funciona, mas por acidente (seção 6).</dd>

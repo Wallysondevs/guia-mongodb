@@ -231,7 +231,7 @@ loja> db.usuarios.find({ nome: { $regex: "ana", $options: "i" } }, { _id: 0, nom
 
 <h2>6. Regex só olha texto</h2>
 
-<p>Este é um comportamento que economiza meia hora de dúvida. O <code>$regex</code> compara <strong>texto com padrão de texto</strong>. Se o campo guarda número, data ou booleano, a regex não converte nada: simplesmente não casa.</p>
+<p>Este é um comportamento que economiza meia hora de dúvida. O <code>$regex</code> compara <strong>texto com padrão de texto</strong>. Se o campo guarda número, data ou booleano, a regex não converte nada: o valor não casa.</p>
 
 <pre class="term">loja> db.usuarios.find({ idade: { $regex: "^2" } }, { _id: 0, nome: 1, idade: 1 })
 (linha em branco — nenhum documento)</pre>

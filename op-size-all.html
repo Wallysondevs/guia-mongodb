@@ -76,7 +76,7 @@
   <dt>tags</dt><dd>o campo que guarda o array de etiquetas. O <code>$size</code> exige que o valor seja array; num campo de texto ou número, ele nunca casa.</dd>
   <dt>: &#123; … &#125;</dt><dd>as chaves do objeto de operadores do campo, no mesmo lugar onde ficaria <code>{ tags: { $all: […] } }</code>.</dd>
   <dt>$size</dt><dd>o operador de contagem. Ele olha o tamanho do array, não o conteúdo dos itens.</dd>
-  <dt>2</dt><dd>o número procurado, <strong>sem aspas</strong>. É contagem exata: uma etiqueta não passa, três também não. Escrever <code>"2"</code> entre aspas é erro (seção 8).</dd>
+  <dt>2</dt><dd>o número procurado, <strong>sem aspas</strong>. É contagem exata: uma etiqueta não passa, três também não. Escrever <code>"2"</code> entre aspas é erro (seção 7).</dd>
 </dl>
 
 <pre class="term">$ mongosh
@@ -147,7 +147,7 @@ MongoServerError: Failed to parse $size. Expected a non-negative number in: $siz
   <dt>tags</dt><dd>o campo com o array de etiquetas. Como no <code>$size</code>, precisa ser array de verdade.</dd>
   <dt>: &#123; … &#125;</dt><dd>as chaves do objeto de operadores do campo.</dd>
   <dt>$all</dt><dd>o operador. Ele não é uma igualdade com a lista: ele confere item por item, procurando cada valor pedido.</dd>
-  <dt>[ … ]</dt><dd>os colchetes são <strong>obrigatórios</strong>. Cada item da lista é um valor a ser encontrado. Sem colchetes, o MongoDB recusa (seção 8).</dd>
+  <dt>[ … ]</dt><dd>os colchetes são <strong>obrigatórios</strong>. Cada item da lista é um valor a ser encontrado. Sem colchetes, o MongoDB recusa (seção 7).</dd>
   <dt>"dev", "leitura"</dt><dd>os dois valores exigidos. Todos precisam aparecer: se faltar um, o documento fica de fora.</dd>
 </dl>
 
@@ -304,7 +304,28 @@ db.usuarios.find({ tags: /^dev/ })</pre>
 
 <hr>
 
-<h2>9. Referência rápida de <code>$size</code> e <code>$all</code></h2>
+<h2>9. Contar sem listar: <code>countDocuments()</code></h2>
+
+<p>Em quase todo relatório, a pergunta final não é "quais são", é "quantos são". Listar 300 documentos para depois contar na tela é desperdício de rede e de paciência. O <code>countDocuments()</code> aceita o mesmo filtro do <code>find()</code> e devolve só o número (aula <a href="count.html">countDocuments()</a>), e ele funciona com <code>$size</code> e <code>$all</code> do mesmo jeito:</p>
+
+<pre class="file" data-file="contar.js">db.usuarios.countDocuments({ tags: { $size: 2 } })
+db.usuarios.countDocuments({ tags: { $all: ["dev"] } })
+db.usuarios.countDocuments({ tags: { $in: ["dev", "design"] } })</pre>
+
+<pre class="term">loja> db.usuarios.countDocuments({ tags: { $size: 2 } })
+2
+loja> db.usuarios.countDocuments({ tags: { $all: ["dev"] } })
+2
+loja> db.usuarios.countDocuments({ tags: { $in: ["dev", "design"] } })
+3</pre>
+
+<p>Três números, três perguntas. Dois clientes têm exatamente duas etiquetas; dois têm a etiqueta <code>dev</code>; três têm <code>dev</code> ou <code>design</code>. A Ana aparece nas três contagens, e isso não é erro: cada filtro pergunta uma coisa diferente. Quando um número parecer alto demais, troque o <code>countDocuments()</code> por um <code>find()</code> com o mesmo filtro e uma projeção curta para ver <em>quem</em> está sendo contado — é o jeito mais rápido de achar a condição que ficou frouxa.</p>
+
+<p>Uma nota de desempenho que vale desde já: o <code>countDocuments()</code> com filtro precisa examinar os documentos; sem filtro, ele usa metadados e é instantâneo. Para contagens frequentes com a mesma pergunta, um campo numérico mantido pela aplicação (como <code>qtd_tags</code>) responde em uma leitura de índice, sem contar nada. É a mesma troca de espaço por velocidade que aparece na seção anterior.</p>
+
+<hr>
+
+<h2>10. Referência rápida de <code>$size</code> e <code>$all</code></h2>
 
 <div class="table-wrap">
 <table class="ref">

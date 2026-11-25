@@ -46,7 +46,7 @@
 
 <p>Essa troca de forma é o coração da aula. Negar uma condição é fácil: pega a condição e escreve "não" na frente. Negar <strong>várias</strong> condições de uma vez obriga a virar a frase do avesso: o "nenhuma dessas" do dia a dia é, no fundo, um "e" de "nãos". O MongoDB dá um operador para cada caso: <code>$not</code> para o "não" de uma condição de campo e <code>$nor</code> para o "nenhuma dessas" de uma lista.</p>
 
-<p>Repare que nenhum dos dois <em>altera</em> nada. Eles só mudam a pergunta. O banco continua percorrendo as fichas uma a uma: para cada documento, ele testa a condição, olha o resultado (verdadeiro ou falso) e inverte no fim. O que muda é a quantidade de trabalho: uma negação quase nunca consegue usar um índice, então ela costuma ler mais documentos que a busca direta. Guarde essa ideia de custo — ela volta na seção 9.</p>
+<p>Repare que nenhum dos dois <em>altera</em> nada. Eles só mudam a pergunta. O banco continua percorrendo as fichas uma a uma: para cada documento, ele testa a condição, olha o resultado (verdadeiro ou falso) e inverte no fim. O que muda é a quantidade de trabalho: uma negação quase nunca consegue usar um índice, então ela costuma ler mais documentos que a busca direta. Guarde essa ideia de custo — ela volta na seção 10.</p>
 
 <div class="table-wrap">
 <table class="ref">
@@ -97,7 +97,7 @@ loja> db.usuarios.find({ cidade: { $not: { $eq: "São Paulo" } } })
 
 <p>Sobrou o Bruno. A Ana e a Carla, que são de São Paulo, foram testadas e reprovadas — o teste deu verdadeiro, o <code>$not</code> inverteu para falso e o documento ficou de fora. Note que o Bruno aparece <strong>inteiro</strong>: a negação decide quem entra na lista, não quais campos são mostrados. Todos os campos continuam ali.</p>
 
-<p>Uma armadilha de leitura: o <code>$not</code> está dentro do objeto do campo <code>cidade</code>, e não no nível de cima do filtro. Se você escrever <code>{ $not: { cidade: "São Paulo" } }</code>, o MongoDB recusa com uma mensagem específica (seção 7) — porque no nível de cima só cabem operadores lógicos de lista, como <code>$and</code>, <code>$or</code> e <code>$nor</code>. O <code>$not</code> não é um deles.</p>
+<p>Uma armadilha de leitura: o <code>$not</code> está dentro do objeto do campo <code>cidade</code>, e não no nível de cima do filtro. Se você escrever <code>{ $not: { cidade: "São Paulo" } }</code>, o MongoDB recusa com uma mensagem específica (seção 8) — porque no nível de cima só cabem operadores lógicos de lista, como <code>$and</code>, <code>$or</code> e <code>$nor</code>. O <code>$not</code> não é um deles.</p>
 
 <div class="trymongosh" data-goal="cmd:\$not outre:^\s*\[\s*\{\s*_id: 2,">
 <p class="try-task"><strong>Missão:</strong> o código abaixo traz os clientes <strong>de</strong> São Paulo. Use o <code>$not</code> para trazer quem <strong>não</strong> é de São Paulo — deve sobrar só o Bruno — e clique em Rodar.</p>
@@ -207,7 +207,7 @@ loja> db.usuarios.find({ vip: { $ne: true } }, { _id: 0, nome: 1 })
 
 <dl class="anatomy">
   <dt>$nor</dt><dd>o operador de nível de cima. Ele fica na mesma altura de <code>cidade</code> e <code>vip</code> ficariam, e o nome começa com <code>$</code> justamente para o MongoDB saber que ali não é um campo da ficha.</dd>
-  <dt>[ … ]</dt><dd>os <strong>colchetes</strong> delimitam a lista de filtros. Cada item da lista é um filtro completo, do mesmo tipo que você passaria sozinho para o <code>find()</code>. Sem os colchetes, o MongoDB recusa (seção 7).</dd>
+  <dt>[ … ]</dt><dd>os <strong>colchetes</strong> delimitam a lista de filtros. Cada item da lista é um filtro completo, do mesmo tipo que você passaria sozinho para o <code>find()</code>. Sem os colchetes, o MongoDB recusa (seção 8).</dd>
   <dt>{ cidade: "São Paulo" }</dt><dd>a primeira condição a ser negada: "é de São Paulo".</dd>
   <dt>,</dt><dd>a vírgula separa as condições dentro da lista. Ela não significa "e" nem "ou": dentro do <code>$nor</code>, todas são candidatas a exclusão.</dd>
   <dt>{ vip: true }</dt><dd>a segunda condição: "é vip". O documento que casar com <em>qualquer uma</em> das duas fica de fora.</dd>
@@ -230,7 +230,40 @@ loja> db.usuarios.find({ vip: { $ne: true } }, { _id: 0, nome: 1 })
 
 <hr>
 
-<h2>6. <code>$nor</code> com três condições e a regra de De Morgan</h2>
+<h2>6. Negar dentro de listas</h2>
+
+<p>Os filtros desta aula até aqui falavam de campos com um valor só. Em lista de etiquetas ou de itens de pedido, a negação tem uma sutileza a mais: "não tem a etiqueta dev" pode significar duas coisas parecidas, e é importante saber qual você está pedindo.</p>
+
+<pre class="file" data-file="listas.js">db.usuarios.find({ tags: { $ne: "dev" } })
+db.usuarios.find({ tags: { $not: { $elemMatch: { $eq: "dev" } } } })
+db.pedidos.find({ itens: { $not: { $elemMatch: { qtd: { $gt: 1 } } } } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $ne: "dev" } }, { _id: 0, nome: 1, tags: 1 })
+[ { nome: 'Carla', tags: [ 'design' ] } ]
+loja> db.usuarios.find({ tags: { $not: { $elemMatch: { $eq: "dev" } } } }, { _id: 0, nome: 1 })
+[ { nome: 'Carla' } ]
+loja> db.pedidos.find({ itens: { $not: { $elemMatch: { qtd: { $gt: 1 } } } } }, { _id: 0, cliente: 1 })
+[ { cliente: 'Ana' } ]</pre>
+
+<p>A primeira linha é a que mais confunde: <code>{ tags: { $ne: "dev" } }</code> <strong>não</strong> quer dizer "o valor do campo é diferente de dev" — o campo é uma lista, não tem "um valor". Ele quer dizer "nenhum item da lista é igual a dev". A Ana tem <code>dev</code> na lista, o Bruno também; só a Carla sobra. A segunda linha diz o mesmo com mais peças, e é útil quando a condição é composta, como você já viu na aula <a href="op-elemMatch.html">$elemMatch</a>.</p>
+
+<p>A terceira linha é a tradução literal para pedidos: "nenhum item tem quantidade acima de 1". A Ana passa (o item dela tem 1), o Bruno não. Repare que o <code>$not</code> aqui está do lado de fora do <code>$elemMatch</code>, e não dentro: do lado de fora, ele nega a conclusão "existe um item assim"; dentro, ele negaria a condição de cada item, o que é outra pergunta.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>O que realmente pergunta</th><th>Quem sobra</th></tr>
+<tr><td><code>{ tags: { $ne: "dev" } }</code></td><td>nenhum item é dev</td><td>Carla</td></tr>
+<tr><td><code>{ tags: { $nin: ["dev", "musica"] } }</code></td><td>nenhum item é dev nem musica</td><td>Carla</td></tr>
+<tr><td><code>{ tags: { $not: { $size: 2 } } }</code></td><td>a lista não tem exatamente 2 itens</td><td>Carla</td></tr>
+<tr><td><code>{ itens: { $not: { $elemMatch: { qtd: { $gt: 1 } } } } }</code></td><td>nenhum item tem quantidade acima de 1</td><td>o pedido da Ana</td></tr>
+</table>
+</div>
+
+<p>Um cuidado final: quando a lista está vazia (<code>tags: []</code>), <code>$ne</code> e <code>$nin</code> aprovam, porque "nenhum item é dev" é verdade quando não há item nenhum. Se a sua regra é "tem etiquetas e nenhuma delas é dev", junte a negação com <code>{ tags: { $exists: true, $ne: [] } }</code> — o <code>$ne: []</code> compara com a lista vazia e deixa de fora quem não tem etiqueta nenhuma. Contar itens exige <code>$expr</code> com <code>$size</code> (aula <a href="op-size-all.html">$size e $all</a>), porque o <code>$size</code> sozinho não aceita faixa.</p>
+
+<hr>
+
+<h2>7. <code>$nor</code> com três condições e a regra de De Morgan</h2>
 
 <p>O <code>$nor</code> aceita quantas condições você quiser. Três, quatro, dez. A Ana, num dia de faxina na lista, quis excluir três grupos: os de São Paulo, os com 30 anos ou mais e os que têm a etiqueta <code>design</code>.</p>
 
@@ -271,7 +304,7 @@ loja> db.usuarios.countDocuments({ $nor: [ { cidade: "São Paulo" }, { idade: { 
 
 <hr>
 
-<h2>7. Quando dá errado</h2>
+<h2>8. Quando dá errado</h2>
 
 <p>As três mensagens abaixo foram copiadas do <code>mongosh</code> rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala. Cada uma nasce de um erro de <em>forma</em>: o operador está no lugar errado, ou o valor não tem o formato que ele exige.</p>
 
@@ -308,7 +341,7 @@ db.usuarios.find({ $nor: [ { cidade: "São Paulo" } ] })</pre>
 
 <hr>
 
-<h2>8. Formas diferentes de negar a mesma coisa</h2>
+<h2>9. Formas diferentes de negar a mesma coisa</h2>
 
 <p>Existe mais de um caminho para quase toda negação, e escolher o errado custa legibilidade (e às vezes velocidade). Compare as quatro formas de tirar a Ana e a Carla da lista:</p>
 
@@ -338,7 +371,7 @@ db.usuarios.find({ $nor: [ { cidade: "São Paulo" }, { vip: true } ] })</pre>
 
 <hr>
 
-<h2>9. Referência rápida de <code>$not</code> e <code>$nor</code></h2>
+<h2>10. Referência rápida de <code>$not</code> e <code>$nor</code></h2>
 
 <div class="table-wrap">
 <table class="ref">
