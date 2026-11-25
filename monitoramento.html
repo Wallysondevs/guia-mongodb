@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — monitoramento com mongostat, mongotop e serverStatus | Guia MongoDB</title>
+<meta name="description" content="Monitorar MongoDB no dia a dia: mongostat coluna por coluna, mongotop por coleção, serverStatus, currentOp, db.stats e a permissão clusterMonitor que as ferramentas exigem.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">monitoramento</span></h1>
+
+<p class="intro">A <strong>Ana</strong> recebeu a reclamação clássica: “o site da loja está lento”. Ela abriu o gerenciador de tarefas do notebook, viu o processador em 12% e não soube o que fazer. Lentidão de banco raramente aparece no processador: aparece em conexões esgotadas, em consulta que varre coleção inteira, em disco esperando. Nesta aula você aprende a olhar os quatro lugares certos — <code>mongostat</code>, <code>mongotop</code>, <code>serverStatus</code> e <code>currentOp</code> — com as saídas reais desta máquina, e a interpretar cada número sem decoreba.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que vale medir num banco e com que frequência olhar cada coisa.</li>
+  <li>Como ler o <code>mongostat</code> coluna por coluna.</li>
+  <li>Como o <code>mongotop</code> mostra qual coleção está consumindo tempo.</li>
+  <li>O que <code>db.serverStatus()</code> responde sobre conexões, memória e tempo no ar.</li>
+  <li>Como usar <code>db.currentOp()</code> para ver o que está rodando agora.</li>
+  <li>O que <code>db.stats()</code> diz sobre tamanho de dados e índices.</li>
+  <li>Por que as ferramentas exigem o papel <code>clusterMonitor</code> — e o que acontece sem ele.</li>
+  <li>Os erros reais de quem tenta monitorar sem permissão ou no servidor errado.</li>
+  <li>Quais números merecem um alerta e quais são só ruído.</li>
+  <li>O caminho do “está lento” até a causa provável.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, com as ferramentas <code>mongostat</code> e <code>mongotop</code> da mesma instalação, no fuso <code>America/Sao_Paulo</code>. O servidor de testes usa a porta <code>27032</code>; nos exemplos escrevemos <code>27017</code>, a porta padrão. As caixas “Experimente” rodam no simulador do <code>mongosh</code>, que tem <code>db.stats()</code> e as consultas comuns — mas não tem as ferramentas externas nem <code>serverStatus</code>.</p>
+
+<hr>
+
+<h2>1. A ideia: o painel do carro</h2>
+
+<p>Ninguém dirige olhando o motor. Olha-se o painel: velocidade, combustível, temperatura, rotação. Cada ponteiro responde uma pergunta diferente, e nenhum deles diz “o carro está bom” — é o conjunto, comparado com o que é normal para aquele carro, que avisa.</p>
+
+<p>Monitorar MongoDB é montar esse painel. O <code>mongostat</code> é o velocímetro e o conta-giros (quantas operações por segundo, quanto de rede). O <code>mongotop</code> é o computador de bordo que diz onde o tempo foi gasto. O <code>db.serverStatus()</code> é o termômetro e o nível de combustível (conexões, memória, tempo no ar). O <code>db.currentOp()</code> é a câmera do que está acontecendo agora.</p>
+
+<p>Nenhum deles substitui o outro, e todos os quatro têm a mesma fraqueza: mostram o <strong>agora</strong>. Sem uma linha de base — “na terça às 15h costuma dar 40 consultas por segundo” —, número nenhum significa nada. Por isso a primeira tarefa de monitoramento não é instalar ferramenta: é olhar durante uma semana boa e anotar o normal.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No painel do carro</th><th>No MongoDB</th><th>Ferramenta</th></tr>
+<tr><td>Velocidade e rotação</td><td>Operações por segundo, filas</td><td><code>mongostat</code></td></tr>
+<tr><td>Onde foi o combustível</td><td>Tempo por coleção</td><td><code>mongotop</code></td></tr>
+<tr><td>Temperatura e nível</td><td>Conexões, memória, uptime</td><td><code>db.serverStatus()</code></td></tr>
+<tr><td>Câmera do retrovisor</td><td>Operação em execução agora</td><td><code>db.currentOp()</code></td></tr>
+<tr><td>Peso do carro</td><td>Tamanho de dados e índices</td><td><code>db.stats()</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que medir, e com que frequência</h2>
+
+<p>Monitoramento sem pergunta vira painel bonito que ninguém olha. Comece pelas perguntas da Ana: “o site está lento?”, “o disco vai encher?”, “quantas pessoas estão conectadas?”. Cada pergunta tem uma medida e uma frequência.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Medida</th><th>Frequência</th><th>Onde ver</th></tr>
+<tr><td>O banco está respondendo?</td><td>Latência de um <code>ping</code></td><td>1 minuto</td><td>Monitor externo</td></tr>
+<tr><td>Está mais lento que o normal?</td><td>Operações/s e tempo de consulta</td><td>1 minuto</td><td><code>mongostat</code></td></tr>
+<tr><td>Qual coleção pesa?</td><td>Tempo de leitura/escrita por coleção</td><td>5 minutos</td><td><code>mongotop</code></td></tr>
+<tr><td>Vou ficar sem conexão?</td><td><code>current</code> × <code>available</code></td><td>1 minuto</td><td><code>serverStatus().connections</code></td></tr>
+<tr><td>Vou ficar sem disco?</td><td><code>dataSize</code>, <code>storageSize</code>, <code>fsTotalSize</code></td><td>1 hora</td><td><code>db.stats()</code></td></tr>
+<tr><td>Alguém está travando o banco?</td><td>Operações longas</td><td>sob demanda</td><td><code>currentOp</code></td></tr>
+<tr><td>O que aconteceu ontem?</td><td>Eventos e erros</td><td>contínuo</td><td>Log (aula <a href="logs.html">Lendo os Logs</a>)</td></tr>
+</table>
+</div>
+
+<p>Uma armadilha comum: medir tudo o tempo todo. Cada consulta de monitoramento também consome servidor, e um painel que abre 200 conexões por minuto atrapalha mais que ajuda. Comece com as quatro primeiras linhas da tabela e cresça só quando houver pergunta sem resposta.</p>
+
+<hr>
+
+<h2>3. <code>mongostat</code>: a foto por segundo</h2>
+
+<p>O <code>mongostat</code> é um programa separado do <code>mongosh</code> — vem no pacote de ferramentas do MongoDB. Ele se conecta, pergunta as estatísticas uma vez por segundo e imprime uma linha por vez, até você parar com Ctrl+C.</p>
+
+<pre class="file" data-file="terminal">mongostat --port 27017</pre>
+
+<dl class="anatomy">
+  <dt>mongostat</dt><dd>a ferramenta de estatística resumida. Não altera nada; só lê contadores do servidor.</dd>
+  <dt>--port 27017</dt><dd>a porta do servidor. Equivalentemente, aceita a string completa: <code>mongostat "mongodb://usuario:senha@host:porta/?authSource=admin"</code>.</dd>
+  <dt>--rowcount N</dt><dd>imprime N linhas e sai. Sem isso, roda até Ctrl+C — útil no terminal, ruim em script.</dd>
+  <dt>--discover</dt><dd>em <em>replica set</em> ou <em>sharded cluster</em>, descobre todos os membros e mostra uma linha por nó. Em servidor único, não muda nada.</dd>
+  <dt>--json</dt><dd>imprime em JSON, para ser lido por programa em vez de pessoa.</dd>
+</dl>
+
+<p>Saída real, com um pouco de carga de leitura e escrita rodando em paralelo:</p>
+
+<pre class="term">$ mongostat --port 27017 --rowcount 3
+insert query update delete getmore command dirty used flushes vsize  res qrw arw net_in net_out conn                time
+    *0     2     *0     *0       0     8|0  0.0% 0.0%       0 3.54G 145M 0|0 0|0  2.61k   89.7k    4 Nov 25 20:19:43.123
+    *0     2     *0     *0       0    13|0  0.0% 0.0%       0 3.54G 145M 0|0 0|0  4.72k   91.8k    3 Nov 25 20:19:44.129
+     1     3     *0     *0       0    15|0  0.0% 0.0%       0 3.54G 145M 0|0 0|0  5.14k   93.3k    3 Nov 25 20:19:45.124</pre>
+
+<p>Doze colunas. O asterisco (<code>*</code>) significa “valor aproximado” ou “amostra atrasada” — não é erro. As duas primeiras linhas têm <code>*0</code> em <code>insert</code> porque a escrita só chegou na terceira amostra. Vamos por partes:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Coluna</th><th>O que é</th><th>Como ler</th></tr>
+<tr><td><code>insert</code></td><td>Inserções por segundo</td><td>Picos em importação; zero em dia normal de loja</td></tr>
+<tr><td><code>query</code></td><td>Consultas por segundo</td><td>O número que mais cresce com tráfego de site</td></tr>
+<tr><td><code>update</code></td><td>Atualizações por segundo</td><td>Alto em carrinho e estoque</td></tr>
+<tr><td><code>delete</code></td><td>Remoções por segundo</td><td>Deve ser baixo; alto pode ser TTL ou bug</td></tr>
+<tr><td><code>getmore</code></td><td>Continuação de cursor</td><td>Alto quando alguém lê muitos documentos por vez</td></tr>
+<tr><td><code>command</code></td><td>Comandos por segundo (<code>N|M</code>)</td><td><code>N</code> comandos locais, <code>M</code> comandos em réplica/shard</td></tr>
+<tr><td><code>dirty</code></td><td>% do cache do WiredTiger com dado não gravado</td><td>Acima de 20% pede atenção; 5% é normal</td></tr>
+<tr><td><code>used</code></td><td>% do cache em uso</td><td>Alto não é problema; cache serve para isso</td></tr>
+<tr><td><code>flushes</code></td><td>Idas ao disco por segundo</td><td>Contínuo e alto indica pressão de escrita</td></tr>
+<tr><td><code>vsize</code>, <code>res</code></td><td>Memória virtual e residente do processo</td><td>Comparar com a RAM da máquina</td></tr>
+<tr><td><code>qrw</code>, <code>arw</code></td><td>Filas de leitura/escrita (queued/active)</td><td>Diferente de <code>0|0</code> = servidor engasgando</td></tr>
+<tr><td><code>net_in</code>, <code>net_out</code></td><td>Bytes por segundo</td><td>Salto grande pede investigação</td></tr>
+<tr><td><code>conn</code></td><td>Conexões abertas</td><td>Deve ser estável; subida contínua é vazamento</td></tr>
+</table>
+</div>
+
+<p>A leitura de conjunto para a Ana: <code>query</code> subindo, <code>qrw</code> saindo de zero e <code>dirty</code> acima de 20% significam que o servidor está recebendo mais trabalho do que consegue processar. O próximo passo não é “comprar máquina”: é ver <em>qual</em> consulta — e é aí que entra a próxima ferramenta.</p>
+
+<hr>
+
+<h2>4. <code>mongotop</code>: onde o tempo foi gasto</h2>
+
+<p>O <code>mongotop</code> agrupa o tempo por <strong>coleção</strong> (o campo <code>ns</code>, de <em>namespace</em>). Se o dinheiro não fecha, você olha o extrato; se o tempo não fecha, você olha o <code>mongotop</code>.</p>
+
+<pre class="file" data-file="terminal">mongotop --port 27017 2</pre>
+
+<pre class="term">$ mongotop --port 27017 2
+2026-11-25T20:18:57.666-0300	connected to: mongodb://localhost:27017/
+
+                    ns    total    read    write    2026-11-25T20:18:59Z
+        admin.atlascli      0ms     0ms      0ms
+    admin.system.users      0ms     0ms      0ms
+  admin.system.version      0ms     0ms      0ms
+config.system.sessions      0ms     0ms      0ms
+   config.transactions      0ms     0ms      0ms
+  local.system.replset      0ms     0ms      0ms
+          loja.pedidos      0ms     0ms      0ms
+         loja.produtos      0ms     0ms      0ms
+         loja.usuarios      0ms     0ms      0ms</pre>
+
+<dl class="anatomy">
+  <dt>mongotop</dt><dd>a ferramenta de tempo por coleção. Também vem no pacote de ferramentas, ao lado do <code>mongostat</code>.</dd>
+  <dt>--port 27017</dt><dd>a porta do servidor. Aceita string de conexão completa, com usuário e senha.</dd>
+  <dt>2</dt><dd>o intervalo, em segundos, entre uma medição e outra. Sem número, o padrão é 1 s.</dd>
+  <dt>ns</dt><dd>banco.coleção. Bancos <code>admin</code> e <code>config</code> aparecem porque têm coleções internas — é normal.</dd>
+  <dt>total</dt><dd>soma de leitura e escrita no intervalo. É a primeira coluna a olhar.</dd>
+  <dt>read</dt><dd>tempo gasto em leitura. <code>total</code> alto com <code>read</code> alto aponta consulta cara.</dd>
+  <dt>write</dt><dd>tempo gasto em escrita. Pode indicar índice demais, disco lento ou documento enorme.</dd>
+</dl>
+
+<p>Nesta amostra, tudo zero: a loja está parada. Com movimento, a linha de <code>loja.usuarios</code> começa a acumular, e a comparação com <code>loja.pedidos</code> responde “onde está o gargalo”. O custo da ferramenta é uma conexão e uma consulta por intervalo — baixo, mas não é zero.</p>
+
+<div class="tip">
+<strong>Zero não é erro</strong>
+<p><code>0ms</code> em todas as linhas significa “não houve operação nesse intervalo”, não “a ferramenta quebrou”. Se você roda <code>mongotop</code> numa loja sem movimento, é isso que aparece. O teste é abrir outra aba, rodar uma <code>find</code> e ver o número mudar.</p>
+</div>
+
+<hr>
+
+<h2>5. <code>db.serverStatus()</code>: o termômetro</h2>
+
+<p>O <code>serverStatus</code> devolve um documento enorme, com dezenas de seções. Você não lê tudo; escolhe os campos. Três deles resolvem a maior parte das dúvidas:</p>
+
+<pre class="file" data-file="mongosh">var s = db.serverStatus()
+({ uptime: s.uptime, mem: s.mem, connections: s.connections.current })</pre>
+
+<pre class="term">admin> var s = db.serverStatus()
+admin> ({ uptime: s.uptime, mem: s.mem, connections: s.connections.current })
+{
+  uptime: 1075,
+  mem: {
+    bits: 64,
+    resident: 156,
+    virtual: 3630,
+    supported: true,
+    secureAllocByteCount: 0,
+    secureAllocBytesInPages: 4096
+  },
+  connections: 5
+}</pre>
+
+<dl class="anatomy">
+  <dt>db.serverStatus()</dt><dd>um comando de diagnóstico que devolve contadores desde a última inicialização. Não muda nada no servidor.</dd>
+  <dt>uptime</dt><dd>segundos no ar. <code>1075</code> são cerca de 18 minutos. Número que reinicia sozinho é sinal de queda — cruze com o log.</dd>
+  <dt>mem.resident</dt><dd>memória residente, em MB, que o processo ocupa de fato. É o número que importa para o sistema operacional.</dd>
+  <dt>mem.virtual</dt><dd>memória virtual, em MB. Sempre maior que a residente; sozinha, não diz muito.</dd>
+  <dt>connections</dt><dd>quantas conexões estão abertas agora. O documento completo traz também <code>available</code>, <code>totalCreated</code> e <code>active</code>.</dd>
+</dl>
+
+<p>Vale ver o bloco de conexões completo, porque é ali que aparece o limite:</p>
+
+<pre class="term">admin> db.serverStatus().connections
+{
+  current: 5,
+  available: 814,
+  totalCreated: 56,
+  rejected: 0,
+  active: 1,
+  threaded: 5,
+  exhaustIsMaster: Long('0'),
+  exhaustHello: Long('0'),
+  awaitingTopologyChanges: Long('0'),
+  loadBalanced: Long('0')
+}</pre>
+
+<p><code>current: 5</code> com <code>available: 814</code> é folga confortável. Quando <code>available</code> chega perto de zero, novas conexões são recusadas e a aplicação começa a dar erro — mesmo com o banco “funcionando”. <code>rejected</code> maior que zero é o alarme: alguém já foi recusado.</p>
+
+<p>E os contadores de operação, úteis para comparar com o <code>mongostat</code>:</p>
+
+<pre class="term">admin> db.serverStatus().opcounters
+{
+  insert: Long('9'),
+  query: Long('15'),
+  update: Long('16'),
+  delete: Long('0'),
+  getmore: Long('0'),
+  command: Long('118')
+}</pre>
+
+<p>São totais acumulados desde o início, não por segundo. A diferença entre duas leituras seguidas, dividida pelo intervalo, é o que aparece no <code>mongostat</code>.</p>
+
+<hr>
+
+<h2>6. <code>db.currentOp()</code>: a câmera do agora</h2>
+
+<p>Quando o banco está travado <em>neste momento</em>, a pergunta é “o que está rodando?”. <code>currentOp</code> lista as operações em execução, incluindo as internas do próprio servidor:</p>
+
+<pre class="file" data-file="mongosh">db.currentOp({ active: true }).inprog
+  .map(o =&gt; ({ opid: o.opid, op: o.op, ns: o.ns, secs_running: o.secs_running, desc: o.desc }))
+  .slice(0, 4)</pre>
+
+<pre class="term">admin> db.currentOp({ active: true }).inprog
+...   .map(o =&gt; ({ opid: o.opid, op: o.op, ns: o.ns, secs_running: o.secs_running, desc: o.desc }))
+...   .slice(0, 4)
+[
+  {
+    opid: 789505,
+    op: 'command',
+    ns: 'admin.$cmd.aggregate',
+    secs_running: Long('0'),
+    desc: 'conn739'
+  },
+  { opid: 4113, op: 'none', ns: '', secs_running: undefined, desc: 'Checkpointer' },
+  { opid: 3072, op: 'none', ns: '', secs_running: undefined, desc: 'JournalFlusher' }
+]</pre>
+
+<dl class="anatomy">
+  <dt>db.currentOp({ active: true })</dt><dd>o objeto é o filtro. <code>active: true</code> mostra só o que está executando, e não o que está ocioso esperando.</dd>
+  <dt>.inprog</dt><dd>a lista de operações em andamento. Cada item é um documento com os campos abaixo.</dd>
+  <dt>opid</dt><dd>o identificador da operação. É o número que você passa para <code>db.killOp(opid)</code> se precisar interromper.</dd>
+  <dt>op</dt><dd>o tipo: <code>query</code>, <code>update</code>, <code>command</code>, <code>none</code>. <code>none</code> costuma ser thread interna.</dd>
+  <dt>ns</dt><dd>banco.coleção onde a operação acontece. Vazio em threads internas.</dd>
+  <dt>secs_running</dt><dd>há quantos segundos roda. Operação com 300 s pede atenção; com 3 s, paciência.</dd>
+  <dt>desc</dt><dd>descrição curta: <code>conn739</code> é a conexão 739; <code>Checkpointer</code> e <code>JournalFlusher</code> são tarefas do WiredTiger.</dd>
+</dl>
+
+<div class="warning">
+<strong>Cuidado com <code>killOp</code></strong>
+<p>Matar operação é remédio, não rotina. Uma escrita interrompida no meio pode deixar trabalho de recuperação; um índice sendo criado, pela metade. Antes de matar, entenda o que roda: se for backup, deixe terminar; se for consulta sem índice de um relatório, mate e corrija o índice.</p>
+</div>
+
+<hr>
+
+<h2>7. <code>db.stats()</code>: o peso do banco</h2>
+
+<p>Para saber se o disco vai encher, o resumo do banco resolve. O comando é por banco, não por servidor:</p>
+
+<pre class="term">loja> db.stats()
+{
+  db: 'loja',
+  collections: Long('3'),
+  views: Long('0'),
+  objects: Long('8'),
+  avgObjSize: 96.375,
+  dataSize: 771,
+  storageSize: 61440,
+  indexes: Long('3'),
+  indexSize: 61440,
+  totalSize: 122880,
+  scaleFactor: Long('1'),
+  fsUsedSize: 23094378496,
+  fsTotalSize: 50884108288,
+  ok: 1
+}</pre>
+
+<p><code>dataSize</code> é o tamanho dos documentos; <code>storageSize</code>, o que o disco realmente ocupa (a compressão do WiredTiger faz diferença); <code>indexSize</code>, o custo dos índices. <code>fsUsedSize</code> e <code>fsTotalSize</code> são do sistema de arquivos inteiro. Neste exemplo o banco é minúsculo e o disco tem 23 GB usados de 50 GB — o alerta viria de <code>fsUsedSize</code>, não de <code>dataSize</code>.</p>
+
+<p>O <code>scaleFactor</code> permite pedir o resultado em outra unidade: <code>db.stats(1024 * 1024)</code> devolve em MB. Sem isso, você divide de cabeça — e erra.</p>
+
+<hr>
+
+<h2>8. As ferramentas exigem permissão: <code>clusterMonitor</code></h2>
+
+<p>Este é o erro que mais aparece em quem acabou de ligar a autenticação: o <code>mongostat</code> deixa de funcionar. Ele precisa ler <code>serverStatus</code>, e isso é privilégio de monitoramento.</p>
+
+<pre class="term">$ mongostat --port 27017 --rowcount 1
+2026-11-25T20:31:27.216-0300	Failed: (Unauthorized) Command serverStatus requires authentication</pre>
+
+<p><em>“Command serverStatus requires authentication”</em>: a ferramenta não mandou credencial. Passando a string completa, ela autentica — e ainda pode faltar papel:</p>
+
+<pre class="term">$ mongostat "mongodb://ana_admin:SenhaForte123@127.0.0.1:27017/?authSource=admin" --rowcount 1
+2026-11-25T20:31:28.262-0300	Failed: (Unauthorized) not authorized on admin to execute command { serverStatus: 1, recordStats: 0, lsid: { id: UUID("8933cc62-3c74-4550-b72c-f6c2a1c4f5b8") }, $db: "admin" }</pre>
+
+<p>Aqui a conta existe, a senha está certa, e ela <strong>não tem</strong> <code>clusterMonitor</code>. O conserto é dar o papel — e nada além dele:</p>
+
+<pre class="term">admin> db.getSiblingDB("loja").grantRolesToUser("ana_app", [ { role: "clusterMonitor", db: "admin" } ])
+{ ok: 1 }
+
+$ mongostat "mongodb://ana_app:outraSenha1@127.0.0.1:27017/?authSource=loja" --rowcount 2
+insert query update delete getmore command dirty used flushes vsize  res qrw arw net_in net_out conn                time
+    *0    *0     *0     *0       0     0|0  0.0% 0.0%       0 3.55G 151M 0|0 0|0   111b   84.1k    3 Nov 25 20:31:45.260
+    *0    *0     *0     *0       0     0|0  0.0% 0.0%       0 3.55G 151M 0|0 0|0   111b   84.3k    3 Nov 25 20:31:46.260</pre>
+
+<p>Duas lições. A primeira: monitoramento é um <strong>papel</strong>, não um acesso implícito — dê <code>clusterMonitor</code> à conta da ferramenta, não <code>root</code>. A segunda: com <code>revokeRolesFromUser</code> você tira o papel na hora, e o <code>mongostat</code> volta a falhar. Isso é bom: permissão de monitoramento é temporária quando a pessoa é temporária.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Ferramenta</th><th>Comando que ela roda</th><th>Papel mínimo</th></tr>
+<tr><td><code>mongostat</code></td><td><code>serverStatus</code></td><td><code>clusterMonitor</code></td></tr>
+<tr><td><code>mongotop</code></td><td><code>serverStatus</code>, <code>top</code></td><td><code>clusterMonitor</code></td></tr>
+<tr><td><code>db.currentOp()</code></td><td><code>currentOp</code></td><td><code>clusterMonitor</code> (ou <code>inprog</code>)</td></tr>
+<tr><td><code>db.stats()</code></td><td><code>dbStats</code></td><td><code>read</code> no banco</td></tr>
+<tr><td><code>db.serverStatus()</code></td><td><code>serverStatus</code></td><td><code>clusterMonitor</code> (sem ele, vem reduzido)</td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>Curiosidade útil</strong>
+<p>Sem o papel, <code>db.serverStatus()</code> não dá erro: devolve um documento <strong>reduzido</strong>. Numa conta de aplicação, vieram 48 campos em vez das dezenas de seções completas. Se um campo que você espera “não existe”, pode ser falta de <code>clusterMonitor</code>, não bug do MongoDB.</p>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — <code>Failed: (Unauthorized) Command serverStatus requires authentication</code></strong>
+<p>O caso mais comum depois de ligar o <code>--auth</code>: o monitoramento que funcionava para de funcionar.</p>
+<pre class="out">2026-11-25T20:31:27.216-0300	Failed: (Unauthorized) Command serverStatus requires authentication</pre>
+<p>A ferramenta não tem credencial. Corrija passando a string completa com usuário, senha e <code>authSource</code>. Se ela continuar falhando com <code>not authorized</code>, o problema é papel: dê <code>clusterMonitor</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>not authorized on admin to execute command { serverStatus: 1 … }</code></strong>
+<p>A credencial está certa, mas a conta só administra usuários:</p>
+<pre class="out">Failed: (Unauthorized) not authorized on admin to execute command { serverStatus: 1, recordStats: 0, lsid: { id: UUID("8933cc62-3c74-4550-b72c-f6c2a1c4f5b8") }, $db: "admin" }</pre>
+<p>Monitore com uma conta própria, criada para isso, com <code>clusterMonitor</code>. Não use a conta de administração de usuários nem a da aplicação: se a ferramenta de monitoramento vazar, o estrago é proporcional ao papel que ela tem.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o painel aponta para o servidor errado</strong>
+<p>Você vê números estranhos: <code>conn</code> sempre 3, <code>query</code> sempre zero, mesmo com o site em movimento. Antes de suspeitar do banco, confira para onde a ferramenta olha:</p>
+<pre class="out">MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27999</pre>
+<p>Essa mensagem é do cliente quando não há nada na porta. Se a porta estiver certa, mas o servidor for outro (uma instância de teste na 27018, por exemplo), os números são reais e irrelevantes. O teste definitivo: rode <code>db.version()</code> e <code>db.serverStatus().uptime</code> no mesmo endereço que a ferramenta usa. Uptime diferente do esperado = servidor diferente.</p>
+</div>
+
+<hr>
+
+<h2>10. O que vale um alerta</h2>
+
+<p>Alarme que toca toda hora é alarme desligado. Estes são os que pagam o incômodo:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sinal</th><th>Limite sugerido</th><th>Por quê</th></tr>
+<tr><td><code>connections.rejected</code> &gt; 0</td><td>qualquer valor</td><td>Alguém já foi recusado; a aplicação vai falhar</td></tr>
+<tr><td><code>available</code> &lt; 10% do total</td><td>80% de uso</td><td>Esgotamento de conexões é queda iminente</td></tr>
+<tr><td><code>dirty</code> &gt; 20% por vários minutos</td><td>20%</td><td>Escrita mais rápida que o disco</td></tr>
+<tr><td><code>qrw</code> ou <code>arw</code> diferente de <code>0|0</code></td><td>por 1 minuto</td><td>Servidor engasgando, latência subindo</td></tr>
+<tr><td><code>fsUsedSize</code> / <code>fsTotalSize</code> &gt; 80%</td><td>80%</td><td>Disco cheio para o banco inteiro</td></tr>
+<tr><td><code>uptime</code> reiniciou sem deploy</td><td>qualquer</td><td>Queda inesperada; investigar o log</td></tr>
+<tr><td>Operação com <code>secs_running</code> &gt; 120</td><td>120 s</td><td>Consulta travada segurando recurso</td></tr>
+</table>
+</div>
+
+<p>O caminho do sintoma à causa, na prática da Ana:</p>
+
+<ol>
+  <li>“O site está lento” → <code>mongostat</code>: <code>qrw</code> diferente de zero? <code>dirty</code> alto?</li>
+  <li>Se o problema é tempo → <code>mongotop</code>: qual coleção acumula?</li>
+  <li>Se é uma coleção só → <code>currentOp</code>: qual operação está rodando? qual filtro?</li>
+  <li>Se a operação varre muitos documentos → <code>explain()</code> (nível 3, grupo Desempenho) e índice.</li>
+  <li>Se o problema é conexão → <code>serverStatus().connections</code>: a aplicação está abrindo pool demais?</li>
+  <li>Se nada disso → disco e log. <code>db.stats()</code> e a aula <a href="logs.html">Lendo os Logs</a>.</li>
+</ol>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que mostra</th><th>Custo</th></tr>
+<tr><td><code>mongostat --port 27017</code></td><td>Operações por segundo, filas, memória, rede</td><td>Uma leitura por segundo</td></tr>
+<tr><td><code>mongostat --rowcount 3</code></td><td>Três linhas e sai</td><td>Baixo, bom para script</td></tr>
+<tr><td><code>mongotop --port 27017 5</code></td><td>Tempo por coleção a cada 5 s</td><td>Uma leitura por intervalo</td></tr>
+<tr><td><code>db.serverStatus().connections</code></td><td>Conexões abertas e disponíveis</td><td>Baixo</td></tr>
+<tr><td><code>db.serverStatus().opcounters</code></td><td>Totais de operação desde o boot</td><td>Baixo</td></tr>
+<tr><td><code>db.currentOp({ active: true })</code></td><td>Operações em execução agora</td><td>Médio; lista pode ser grande</td></tr>
+<tr><td><code>db.stats()</code></td><td>Tamanho de dados, índices e disco</td><td>Baixo em banco pequeno</td></tr>
+<tr><td><code>db.killOp(opid)</code></td><td>Interrompe uma operação</td><td>Risco de trabalho pela metade</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sintoma no painel</th><th>Leitura</th><th>Primeira ação</th></tr>
+<tr><td><code>qrw</code> alto</td><td>Leituras esperando</td><td><code>currentOp</code> e <code>explain</code></td></tr>
+<tr><td><code>arw</code> alto</td><td>Escritas esperando</td><td>Disco e índices demais</td></tr>
+<tr><td><code>dirty</code> alto</td><td>Cache não gravado</td><td>Disco lento ou escrita em excesso</td></tr>
+<tr><td><code>conn</code> subindo sem parar</td><td>Vazamento de conexão</td><td>Revisar pool da aplicação</td></tr>
+<tr><td><code>rejected</code> &gt; 0</td><td>Limite atingido</td><td>Aumentar limite ou corrigir pool</td></tr>
+<tr><td><code>fsUsedSize</code> perto do total</td><td>Disco cheio</td><td>Limpar, arquivar, aumentar disco</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:stats\(\);;outre:storageSize">
+<p class="try-task"><strong>Missão:</strong> o simulador tem <code>db.stats()</code>. Peça o resumo do banco e encontre o campo <code>storageSize</code> — é ele que diz quanto o disco está ocupado.</p>
+<pre class="script" data-file="mongosh">db.version()</pre>
+<pre class="solucao" data-file="mongosh">db.stats()</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\{\s*categoria;;semerro">
+<p class="try-task"><strong>Missão final:</strong> o relatório de estoque quer saber quantos produtos da categoria <code>casa</code> existem. Conte com filtro — sem filtro, o número não responde nada.</p>
+<pre class="script" data-file="mongosh">db.produtos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.countDocuments({ categoria: "casa" })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O <code>mongostat</code> mostra <code>qrw</code> diferente de <code>0|0</code>. O que isso indica?</p><label><input type="radio" name="q1"> o banco está sem índices</label><label><input type="radio" name="q1"> há operações esperando na fila</label><label><input type="radio" name="q1"> a senha está errada</label><label><input type="radio" name="q1"> o disco está cheio</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual papel uma conta precisa para o <code>mongostat</code> funcionar?</p><label><input type="radio" name="q2"> <code>readWrite</code></label><label><input type="radio" name="q2"> <code>userAdminAnyDatabase</code></label><label><input type="radio" name="q2"> <code>clusterMonitor</code></label><label><input type="radio" name="q2"> <code>dbAdmin</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Para que serve o <code>db.currentOp({ active: true })</code>?</p><label><input type="radio" name="q3"> ver as operações em execução naquele instante</label><label><input type="radio" name="q3"> listar os usuários do banco</label><label><input type="radio" name="q3"> apagar operações antigas</label><label><input type="radio" name="q3"> medir o tamanho dos índices</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.<input data-answer="currentOp">({ active: true })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Monitorar é comparar com o normal: sem linha de base, número nenhum significa nada.</li>
+  <li><code>mongostat</code> mostra operações por segundo, filas (<code>qrw</code>/<code>arw</code>), cache (<code>dirty</code>), memória, rede e conexões.</li>
+  <li><code>mongotop</code> mostra tempo por coleção — a resposta para “qual coleção pesa”.</li>
+  <li><code>db.serverStatus().connections</code> é o termômetro de conexões: <code>current</code>, <code>available</code> e <code>rejected</code>.</li>
+  <li><code>db.currentOp({ active: true })</code> mostra o que roda agora, com <code>opid</code>, <code>ns</code> e <code>secs_running</code>.</li>
+  <li><code>db.stats()</code> separa <code>dataSize</code>, <code>storageSize</code> e <code>indexSize</code>; o disco do sistema aparece em <code>fsUsedSize</code>/<code>fsTotalSize</code>.</li>
+  <li><code>mongostat</code> e <code>mongotop</code> exigem <code>clusterMonitor</code>. Sem credencial, o erro é <em>requires authentication</em>; com credencial e sem papel, <em>not authorized</em>.</li>
+  <li>Sem <code>clusterMonitor</code>, <code>serverStatus</code> devolve um documento reduzido — campo faltando pode ser permissão.</li>
+  <li>Alerta bom é raro: conexões recusadas, fila diferente de zero, disco acima de 80%, uptime reiniciando sem deploy.</li>
+  <li>O caminho do “está lento” é: <code>mongostat</code> → <code>mongotop</code> → <code>currentOp</code> → <code>explain</code> → índice.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

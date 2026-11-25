@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — lendo os logs: JSON, campos, jq, verbosidade e rotação | Guia MongoDB</title>
+<meta name="description" content="Ler o log do MongoDB de verdade: onde fica o arquivo, o que significa cada campo do JSON, como filtrar com jq, getLog, setLogLevel, rotação e os erros mais comuns.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">lendo os logs</span></h1>
+
+<p class="intro">O site da <strong>Ana</strong> caiu às 3h da manhã e voltou sozinho às 3h12. Ninguém estava acordado, o banco está de pé agora e o problema “não existe mais”. O único lugar onde aquela noite ficou registrada é o <strong>log</strong> do servidor: um arquivo com uma linha JSON para cada coisa que o <code>mongod</code> fez. Nesta aula você aprende a abrir esse arquivo, entender cada campo, filtrar o que interessa e mudar o nível de detalhe quando precisar investigar mais fundo — com as linhas reais desta máquina.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Onde o <code>mongod</code> grava o log e como escolher o arquivo na configuração.</li>
+  <li>O formato JSON e o significado de cada campo: <code>t</code>, <code>s</code>, <code>c</code>, <code>id</code>, <code>ctx</code>, <code>msg</code>, <code>attr</code>.</li>
+  <li>O que são os níveis <code>I</code>, <code>W</code>, <code>E</code> e <code>F</code>.</li>
+  <li>As categorias que você vai procurar com mais frequência.</li>
+  <li>Como filtrar o log com <code>jq</code> e contar ocorrências por mensagem.</li>
+  <li>Como ler o log de dentro do <code>mongosh</code>, com <code>getLog</code>.</li>
+  <li>Aumentar e diminuir a verbosidade sem reiniciar o servidor.</li>
+  <li>Rotação: o que acontece quando o log chega a 1 GB.</li>
+  <li>Os erros reais de caminho inválido, log cheio de ruído e profiler ligado.</li>
+  <li>Um roteiro para investigar “caiu de madrugada” só com o log.</li>
+</ul>
+</div>
+
+<p>Todas as linhas desta aula saíram do log de um <strong>MongoDB 8.0.4</strong> de verdade, sem edição — só o caminho das pastas foi trocado pelo da máquina fictícia da Ana (<code>/home/ana</code>). O servidor de testes usa a porta <code>27032</code>; nos exemplos escrevemos <code>27017</code>. As caixas “Experimente” rodam no simulador do <code>mongosh</code>: nelas você treina o filtro que faz no log, sobre uma coleção de eventos com a mesma forma.</p>
+
+<hr>
+
+<h2>1. A ideia: a caixa-preta do avião</h2>
+
+<p>Todo avião tem uma caixa-preta que grava tudo: velocidade, altitude, comandos do piloto, ruídos. Ninguém olha a caixa-preta em voo normal. Ela existe para o dia em que algo dá errado e alguém precisa reconstruir o que aconteceu, segundo por segundo.</p>
+
+<p>O log do MongoDB é essa caixa-preta. Ele grava a inicialização, cada conexão aceita, cada autenticação, cada consulta que passou do limite de tempo, cada erro. Em dia normal, ninguém lê. No dia do incidente, é a única testemunha — porque o banco não “lembra” do que aconteceu: ele só sabe do agora.</p>
+
+<p>Duas consequências práticas. A primeira: o log precisa estar configurado <strong>antes</strong> do incidente. Servidor que grava em <code>/dev/null</code> não tem caixa-preta. A segunda: o log cresce. Um servidor com movimento pode gerar centenas de MB por dia, e é por isso que existe rotação — assunto da seção 8.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na caixa-preta</th><th>No log do MongoDB</th></tr>
+<tr><td>Data e hora de cada evento</td><td>Campo <code>t</code> com <code>$date</code></td></tr>
+<tr><td>Tipo de registro (voo, motor, alarme)</td><td>Campo <code>c</code> (categoria: <code>NETWORK</code>, <code>ACCESS</code>…)</td></tr>
+<tr><td>Gravidade (info, aviso, falha)</td><td>Campo <code>s</code>: <code>I</code>, <code>W</code>, <code>E</code>, <code>F</code></td></tr>
+<tr><td>A mensagem em si</td><td>Campo <code>msg</code></td></tr>
+<tr><td>Os detalhes numéricos</td><td>Campo <code>attr</code></td></tr>
+<tr><td>O código do evento no manual</td><td>Campo <code>id</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Onde fica o log e como escolher o arquivo</h2>
+
+<p>Sem configuração, o <code>mongod</code> escreve no terminal (stdout). Isso serve para teste, não para servidor: quando o terminal fecha, o log vai embora. Em servidor, o destino é um arquivo:</p>
+
+<pre class="file" data-file="terminal">mongod --dbpath /home/ana/mongo-data --port 27017 \
+  --logpath /home/ana/mongo-data/mongod.log --logappend</pre>
+
+<dl class="anatomy">
+  <dt>--logpath</dt><dd>o caminho do arquivo. Precisa existir a pasta; o arquivo, o <code>mongod</code> cria.</dd>
+  <dt>--logappend</dt><dd>continua o arquivo em vez de recomeçar. Sem isso, cada reinício apaga o log anterior — e você perde justamente o que aconteceu antes da queda.</dd>
+  <dt>--logRotate</dt><dd><code>rename</code> (padrão) ou <code>reopen</code>. Com <code>reopen</code>, o MongoDB fecha o arquivo e o sistema de log cuida da rotação; <code>rename</code> renomeia sozinho.</dd>
+  <dt>--syslog</dt><dd>manda para o syslog do sistema em vez de arquivo. Útil quando já existe coleta centralizada.</dd>
+  <dt>--quiet</dt><dd>reduz o ruído de inicialização. Não substitui ajuste de verbosidade.</dd>
+</dl>
+
+<p>No arquivo de configuração, o mesmo pedido fica assim:</p>
+
+<pre class="file" data-file="mongod.conf">systemLog:
+  destination: file
+  path: /home/ana/mongo-data/mongod.log
+  logAppend: true
+  logRotate: rename
+  verbosity: 0</pre>
+
+<p><code>verbosity: 0</code> é o nível padrão (só o essencial). Valores maiores aumentam o detalhe e o tamanho do arquivo — a seção 7 mostra como mudar isso sem reiniciar.</p>
+
+<hr>
+
+<h2>3. O formato: uma linha JSON por evento</h2>
+
+<p>Cada linha do log é um objeto JSON independente. Esta é uma linha real, de uma conexão aceita:</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T23:13:27.337+00:00"},"s":"I",  "c":"NETWORK",  "id":22943,   "ctx":"listener","msg":"Connection accepted","attr":{"remote":"127.0.0.1:37414","uuid":{"uuid":{"$uuid":"b831d818-bd41-44ab-9f4e-94fb1b47a1af"}},"connectionId":1,"connectionCount":1}}</pre>
+
+<dl class="anatomy">
+  <dt>{"t":{…}}</dt><dd>o começo de toda linha: um objeto com o campo <code>t</code>, que traz <code>$date</code> em ISO 8601. O formato com <code>$date</code> é o jeito do BSON de dizer “isto é uma data”, e não texto.</dd>
+  <dt>"s":"I"</dt><dd>a severidade: <code>I</code> de <em>info</em>. As outras são <code>W</code> (aviso), <code>E</code> (erro) e <code>F</code> (falha fatal). É o primeiro filtro de qualquer investigação.</dd>
+  <dt>"c":"NETWORK"</dt><dd>a categoria (o “assunto”): rede, acesso, comando, controle, índice, armazenamento. Serve para separar mundos que não se misturam.</dd>
+  <dt>"id":22943</dt><dd>o identificador estável da mensagem, igual em qualquer servidor e em qualquer idioma. Buscar o número na documentação é mais confiável do que buscar o texto.</dd>
+  <dt>"ctx":"listener"</dt><dd>o contexto: qual parte do servidor emitiu. <code>listener</code> é o que aceita conexões; <code>conn1</code>, <code>conn2</code> são conexões específicas; <code>initandlisten</code> é a inicialização.</dd>
+  <dt>"msg":"Connection accepted"</dt><dd>a mensagem em inglês. É o texto que você lê e traduz; ele não muda com o idioma do sistema.</dd>
+  <dt>"attr":{…}</dt><dd>os detalhes do evento: <code>remote</code> (de onde veio), <code>uuid</code>, <code>connectionId</code>, <code>connectionCount</code>. É aqui que mora a informação útil.</dd>
+</dl>
+
+<p>Nem toda linha tem <code>attr</code>. A de inicialização, por exemplo, é só mensagem:</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T23:13:24.136+00:00"},"s":"I",  "c":"CONTROL",  "id":23285,   "ctx":"main","msg":"Automatically disabling TLS 1.0, to force-enable TLS 1.0 specify --sslDisabledProtocols 'none'"}</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo</th><th>Significado</th><th>Valores comuns</th></tr>
+<tr><td><code>t.$date</code></td><td>Data e hora do evento</td><td>ISO 8601 com fuso</td></tr>
+<tr><td><code>s</code></td><td>Severidade</td><td><code>I</code>, <code>W</code>, <code>E</code>, <code>F</code></td></tr>
+<tr><td><code>c</code></td><td>Categoria</td><td><code>NETWORK</code>, <code>ACCESS</code>, <code>COMMAND</code>, <code>CONTROL</code>, <code>INDEX</code>, <code>STORAGE</code>, <code>WTCHKPT</code></td></tr>
+<tr><td><code>id</code></td><td>Código estável da mensagem</td><td>número inteiro</td></tr>
+<tr><td><code>ctx</code></td><td>Contexto de origem</td><td><code>main</code>, <code>listener</code>, <code>conn1</code>, <code>initandlisten</code></td></tr>
+<tr><td><code>msg</code></td><td>Texto da mensagem (inglês)</td><td>livre</td></tr>
+<tr><td><code>attr</code></td><td>Detalhes do evento</td><td>objeto; ausente quando não há detalhe</td></tr>
+<tr><td><code>tags</code></td><td>Marcadores especiais</td><td><code>startupWarnings</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. Severidade e categoria: os dois filtros</h2>
+
+<p>Uma linha de log responde duas perguntas antes de qualquer outra: <em>é grave?</em> e <em>de que assunto?</em> Filtrar por esses dois campos reduz um arquivo de 100 mil linhas a um punhado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Severidade</th><th>Nome</th><th>Significa</th><th>O que fazer</th></tr>
+<tr><td><code>I</code></td><td>Info</td><td>Informação de operação normal</td><td>Nada; é o ruído de fundo</td></tr>
+<tr><td><code>W</code></td><td>Warning</td><td>Algo fora do ideal, mas funcionando</td><td>Ler com atenção; pode ser o começo de um problema</td></tr>
+<tr><td><code>E</code></td><td>Error</td><td>Uma operação falhou</td><td>Investigar; o servidor segue de pé</td></tr>
+<tr><td><code>F</code></td><td>Fatal</td><td>O servidor não consegue continuar</td><td>O processo terminou; é a última linha do arquivo</td></tr>
+</table>
+</div>
+
+<p>As categorias que você vai encontrar mais:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Categoria</th><th>Assunto</th><th>Mensagens típicas</th></tr>
+<tr><td><code>NETWORK</code></td><td>Conexões, TLS, sockets</td><td><code>Connection accepted</code>, <code>Waiting for connections</code>, <code>No SSL certificate provided by peer</code></td></tr>
+<tr><td><code>ACCESS</code></td><td>Autenticação e autorização</td><td><code>Successfully authenticated</code>, <code>Checking authorization failed</code></td></tr>
+<tr><td><code>COMMAND</code></td><td>Comandos e consultas</td><td><code>Slow query</code></td></tr>
+<tr><td><code>CONTROL</code></td><td>Inicialização, desligamento, configuração</td><td><code>Build Info</code>, <code>Now exiting</code>, avisos de startup</td></tr>
+<tr><td><code>INDEX</code></td><td>Índices, inclusive TTL</td><td><code>Deleted expired documents using index</code></td></tr>
+<tr><td><code>STORAGE</code>, <code>WTCHKPT</code></td><td>WiredTiger, checkpoints, journal</td><td><code>WiredTiger message</code></td></tr>
+</table>
+</div>
+
+<pre class="term">{"t":{"$date":"2026-11-25T23:13:24.938+00:00"},"s":"I",  "c":"NETWORK",  "id":23015,   "ctx":"listener","msg":"Listening on","attr":{"address":"/tmp/mongodb-27032.sock"}}
+{"t":{"$date":"2026-11-25T23:13:24.938+00:00"},"s":"I",  "c":"NETWORK",  "id":23015,   "ctx":"listener","msg":"Listening on","attr":{"address":"127.0.0.1:27032"}}
+{"t":{"$date":"2026-11-25T23:13:24.938+00:00"},"s":"I",  "c":"NETWORK",  "id":23016,   "ctx":"listener","msg":"Waiting for connections","attr":{"port":27032,"ssl":"off"}}</pre>
+
+<p>Três linhas seguidas da inicialização, e já dá para saber muito: escutou no socket Unix, escutou em <code>127.0.0.1</code> (rede fechada — aula <a href="rede.html">Protegendo a Rede</a>) e <code>"ssl":"off"</code> (sem TLS — aula <a href="tls.html">TLS</a>). Um servidor bem configurado teria <code>"ssl":"on"</code>.</p>
+
+<hr>
+
+<h2>5. Lendo com <code>jq</code>: do arquivo bruto à tabela</h2>
+
+<p>Ler JSON na mão é sofrível. O <code>jq</code> é um programa de linha de comando que lê JSON e imprime o que você pedir. Ele não vem instalado em toda distribuição — <code>apt install jq</code> resolve.</p>
+
+<pre class="file" data-file="terminal">jq -c '{hora: .t."$date", nivel: .s, categoria: .c, id: .id, msg: .msg}' mongod.log | tail -4</pre>
+
+<pre class="term">$ jq -c '{hora: .t."$date", nivel: .s, categoria: .c, id: .id, msg: .msg}' mongod.log | tail -4
+{"hora":"2026-11-25T23:32:24.973+00:00","nivel":"I","categoria":"INDEX","id":5479200,"msg":"Deleted expired documents using index"}
+{"hora":"2026-11-25T23:32:24.973+00:00","nivel":"I","categoria":"INDEX","id":5479200,"msg":"Deleted expired documents using index"}
+{"hora":"2026-11-25T23:32:24.973+00:00","nivel":"I","categoria":"INDEX","id":5479200,"msg":"Deleted expired documents using index"}
+{"hora":"2026-11-25T23:32:25.195+00:00","nivel":"I","categoria":"WTCHKPT","id":22430,"msg":"WiredTiger message"}</pre>
+
+<dl class="anatomy">
+  <dt>jq</dt><dd>o leitor de JSON. Lê da entrada padrão ou de arquivo e escreve o resultado na saída.</dd>
+  <dt>-c</dt><dd><em>compact</em>: uma linha por objeto, em vez de formatado em várias linhas. Melhor para passar para <code>grep</code>.</dd>
+  <dt>'{ … }'</dt><dd>o filtro: um objeto novo, com os campos que você escolheu. As chaves da esquerda são nomes que você inventa.</dd>
+  <dt>.t."$date"</dt><dd>caminho até o campo. O <code>$date</code> precisa de aspas porque começa com cifrão.</dd>
+  <dt>tail -4</dt><dd>as quatro últimas linhas. Em log grande, sempre limite: imprimir 500 mil linhas no terminal trava a máquina.</dd>
+</dl>
+
+<p>O uso mais útil no dia a dia é contar ocorrências por mensagem. Isso responde “o que este servidor mais faz?” em uma linha:</p>
+
+<pre class="term">$ jq -r '.msg' mongod.log | sort | uniq -c | sort -rn | head -8
+    570 Slow query
+    172 Connection ended
+    167 client metadata
+    167 Connection accepted
+    102 Received first command on ingress connection since session start or auth handshake
+     21 Deleted expired documents using index
+     11 WiredTiger message
+      8 The ident was successfully dropped</pre>
+
+<p><code>jq -r</code> imprime texto puro (sem aspas), <code>sort</code> ordena, <code>uniq -c</code> conta repetições vizinhas e <code>sort -rn</code> ordena por número, decrescente. As 570 linhas de <code>Slow query</code> são resultado de um experimento desta aula (limite de lentidão em 0 ms) — num servidor normal, esse número seria zero ou próximo.</p>
+
+<div class="tip">
+<strong>Filtro que salva o dia</strong>
+<p>Para achar problema rápido: <code>jq -c 'select(.s != "I")' mongod.log</code> mostra só avisos, erros e falhas. Em 100 mil linhas, costuma sobrar menos de vinte. Comece por aí em qualquer investigação.</p>
+</div>
+
+<hr>
+
+<h2>6. Lendo o log de dentro do <code>mongosh</code></h2>
+
+<p>Nem sempre você tem acesso ao arquivo — o servidor pode estar em outra máquina, ou o log pode estar em pasta sem permissão para o seu usuário. O MongoDB mantém um <strong>buffer circular</strong> na memória com as últimas linhas, acessível por comando:</p>
+
+<pre class="file" data-file="mongosh">var g = db.adminCommand({ getLog: "global" })
+print(g.totalLinesWritten + " linhas; ultima: " + g.log[g.log.length - 1].slice(0, 160))</pre>
+
+<pre class="term">admin> var g = db.adminCommand({ getLog: "global" })
+admin> print(g.totalLinesWritten + " linhas; ultima: " + g.log[g.log.length - 1].slice(0, 160))
+2171 linhas; ultima: {"t":{"$date":"2026-11-25T23:21:27.528+00:00"},"s":"I",  "c":"NETWORK",  "id":22943,   "ctx":"listener","msg":"Connection accepted","attr":{"remote":"127.0.0.1:</pre>
+
+<dl class="anatomy">
+  <dt>db.adminCommand</dt><dd>o caminho para comandos administrativos que não são métodos de coleção. Roda contra o banco atual; aqui, <code>admin</code>.</dd>
+  <dt>{ getLog: "global" }</dt><dd>pede o buffer de log. Os nomes aceitos incluem <code>global</code>, <code>startupWarnings</code> e <code>rs</code> (replica set).</dd>
+  <dt>totalLinesWritten</dt><dd>quantas linhas já foram escritas desde o início. Número que só cresce; útil para saber se o buffer girou.</dd>
+  <dt>.log</dt><dd>a lista de linhas, como texto. Cada item é uma linha JSON completa, com <code>\n</code> no fim.</dd>
+  <dt>getLog: "startupWarnings"</dt><dd>um recorte só dos avisos de inicialização — o lugar onde aparece <code>Access control is not enabled</code> (aula <a href="autenticacao.html">Ativando a Autenticação</a>).</dd>
+</dl>
+
+<div class="warning">
+<strong>O buffer é memória, não arquivo</strong>
+<p><code>getLog</code> devolve as últimas linhas mantidas na memória — historicamente 1024. Se aconteceu algo ontem, e o servidor girou o buffer desde então, o comando <strong>não</strong> tem essa informação. O arquivo em disco tem. Use <code>getLog</code> para “agora” e o arquivo para “ontem”.</p>
+</div>
+
+<hr>
+
+<h2>7. Mais detalhe e menos detalhe sem reiniciar</h2>
+
+<p>Quando você precisa investigar uma conexão específica, o log padrão não basta: ele não mostra bytes, handshakes e detalhes internos. Dá para aumentar a verbosidade de uma categoria em tempo real:</p>
+
+<pre class="file" data-file="mongosh">db.setLogLevel(1, "network")</pre>
+
+<pre class="term">admin> db.setLogLevel(1, "network")
+{
+  was: {
+    verbosity: 0,
+    accessControl: { verbosity: -1 },
+    assert: { verbosity: -1 },
+    command: { verbosity: -1 },
+    control: { verbosity: -1 },
+    executor: { verbosity: -1 },
+    geo: { verbosity: -1 },
+    globalIndex: { verbosity: -1 },
+    index: { verbosity: -1 },
+    network: {
+      verbosity: -1,
+      asio: { verbosity: -1 },
+      bridge: { verbosity: -1 },
+      connectionPool: { verbosity: -1 }
+    },
+    …
+  },
+  ok: 1
+}</pre>
+
+<p>A saída devolve o estado <strong>anterior</strong> de todos os componentes, para você poder voltar. <code>-1</code> significa “herda do pai”; <code>0</code> é o padrão; <code>1</code> a <code>5</code> aumentam o detalhe. O efeito é imediato e não exige reinício — mas também <strong>não sobrevive</strong> a ele.</p>
+
+<pre class="term">admin> db.setLogLevel(-1, "network")
+{ was: { verbosity: 0, …, network: { verbosity: 1, … } }, ok: 1 }</pre>
+
+<p>Voltar com <code>-1</code> restaura a herança. Esquecer de voltar é um clássico: o log cresce rápido e o disco enche. Para saber onde cada componente está antes de mexer, existe <code>db.getLogComponents()</code>:</p>
+
+<pre class="term">admin> JSON.stringify(db.getLogComponents()).slice(0, 300)
+{"verbosity":0,"accessControl":{"verbosity":-1},"assert":{"verbosity":-1},"command":{"verbosity":-1},"control":{"verbosity":-1},"executor":{"verbosity":-1},"geo":{"verbosity":-1},"globalIndex":{"verbosity":-1},"index":{"verbosity":-1},"network":{"verbosity":-1,"asio":{"verbosity":-1},"bridge":{"verb…</pre>
+
+<hr>
+
+<h2>8. Rotação: o log que não pode crescer para sempre</h2>
+
+<p>O <code>mongod</code> rotaciona o log quando o arquivo chega a um limite (cerca de 1 GB) ou quando você pede:</p>
+
+<pre class="term">admin> db.adminCommand({ logRotate: 1 })
+{ ok: 1 }</pre>
+
+<p>Com <code>logRotate: rename</code> (o padrão), o arquivo atual é renomeado com carimbo de tempo e um novo é aberto. A pasta fica assim:</p>
+
+<pre class="term">$ ls -la /home/ana/mongo-data/ | grep mongod.log
+-rw------- 1 ana ana  373634 jan 12 23:26 mongod.log
+-rw------- 1 ana ana  671941 jan 12 23:21 mongod.log.2026-11-25T23-21-26
+-rw------- 1 ana ana    6550 jan 12 23:16 mongod.log.2026-11-25T23-16-43</pre>
+
+<p>Na máquina fictícia os arquivos aparecem com a data do exemplo; o importante é o formato do nome: <code>mongod.log.AAAA-MM-DDTHH-MM-SS</code>. A rotação <strong>não apaga</strong> nada: ela só renomeia. Quem apaga é você (ou uma tarefa agendada), e é aí que entra a decisão de retenção:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estratégia</th><th>Como</th><th>Custo</th></tr>
+<tr><td>Rotação por tamanho</td><td>Padrão do MongoDB, ~1 GB</td><td>Um arquivo grande por vez; simples</td></tr>
+<tr><td>Rotação diária + limpeza</td><td><code>logRotate</code> via cron + <code>find -mtime +14 -delete</code></td><td>Previsível; precisa de cron funcionando</td></tr>
+<tr><td>Coleta centralizada</td><td>Enviar para serviço de logs</td><td>Melhor para vários servidores; custo mensal</td></tr>
+<tr><td><code>reopen</code></td><td>Sistema de log cuida da rotação</td><td>Exige configurar <code>logrotate</code></td></tr>
+</table>
+</div>
+
+<p>Retenção típica: 7 a 30 dias. Menos que isso e você não investiga incidente antigo; muito mais e o disco paga. O número precisa estar escrito no projeto — não descoberto no dia em que o disco encheu.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — o caminho do log não existe</strong>
+<p>Você aponta para uma pasta que ainda não foi criada. O <code>mongod</code> não sobe, e a mensagem é uma linha JSON de severidade <code>F</code>:</p>
+<pre class="out">{"t":{"$date":"2026-11-25T23:32:34.176Z"},"s":"F","c":"CONTROL","id":20574,"ctx":"main","msg":"Error during global initialization","attr":{"error":{"code":38,"codeName":"FileNotOpen","errmsg":"Can't initialize rotatable log file :: caused by :: Failed to open /home/ana/nao-existe/mongod.log"}}}</pre>
+<p><code>FileNotOpen</code>, código 38: “não consegui abrir o arquivo de log rotativo”. A causa está no fim da mensagem, com o caminho completo. Crie a pasta e ajuste a permissão para o usuário que roda o <code>mongod</code> (em serviço, costuma ser <code>mongodb</code>). Note que o erro vai para o terminal, porque o arquivo de destino era justamente o que não existia.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o log que só tem <code>Slow query</code></strong>
+<p>Alguém baixou o limite de lentidão para 0 ms “para ver tudo”, e o arquivo passou a ser quase só isso:</p>
+<pre class="out">570 Slow query</pre>
+<p>Com <code>slowms: 0</code> (ou profiler nível 2), <strong>toda</strong> operação vira linha de log. O sintoma é log crescendo em GB por dia e investigação impossível no meio do ruído. O conserto é voltar o limite para um valor útil (100 ms é o padrão) e, se o objetivo era auditoria, usar a coleção de auditoria da aula <a href="auditoria.html">Auditoria</a>. Ver <code>"id":51803</code> repetido milhares de vezes é o sinal.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a rotação que ninguém limpou</strong>
+<p>A rotação funcionou por meses. Um dia o banco para de aceitar escrita e o sistema acusa disco cheio:</p>
+<pre class="out">$ ls -la /home/ana/mongo-data/ | grep mongod.log
+-rw------- 1 ana ana 1073741824 jan 12 23:26 mongod.log
+-rw------- 1 ana ana 1073741824 jan 12 23:21 mongod.log.2026-11-25T23-21-26
+-rw------- 1 ana ana 1073741824 jan 12 23:16 mongod.log.2026-11-25T23-16-43</pre>
+<p>Todos com 1 GB: a rotação cria arquivo novo, mas ninguém apaga o velho. Rotação não é limpeza. A correção é uma tarefa agendada que remove arquivos com mais de N dias, testada antes de entrar em produção. E antes de apagar qualquer coisa: copie os arquivos para fora do servidor, porque o incidente que você vai investigar pode estar neles.</p>
+</div>
+
+<hr>
+
+<h2>10. Roteiro para “caiu de madrugada”</h2>
+
+<p>Com o log em mãos, a investigação deixa de ser adivinhação. A ordem que funciona:</p>
+
+<ol>
+  <li><strong>Procure as linhas de severidade diferente de <code>I</code></strong>: <code>jq -c 'select(.s != "I")'</code>. Se houver <code>F</code>, o processo terminou ali.</li>
+  <li><strong>Veja o fim e o começo do arquivo</strong>: um reinício aparece como “Build Info” e “Waiting for connections” de novo, com hora nova.</li>
+  <li><strong>Procure <code>Slow query</code></strong> na janela do incidente (<code>id 51803</code>): mostra comando, coleção e tempo.</li>
+  <li><strong>Procure <code>ACCESS</code></strong> na janela: logins aceitos e negados contam se alguém estava tentando entrar.</li>
+  <li><strong>Compare com o <code>mongostat</code></strong> do período, se você coleta (aula <a href="monitoramento.html">Monitoramento</a>). Log diz o quê; métrica diz quanto.</li>
+  <li><strong>Anote a conclusão</strong> com data, hora e <code>id</code> das linhas. Sem isso, a próxima pessoa repete a investigação do zero.</li>
+</ol>
+
+<pre class="term">{"t":{"$date":"2026-11-25T23:15:56.718+00:00"},"s":"I",  "c":"ACCESS",   "id":20436,   "ctx":"conn89","msg":"Checking authorization failed","attr":{"error":{"code":13,"codeName":"Unauthorized","errmsg":"not authorized on admin to execute command { aggregate: \"atlascli\", … }"}}}
+{"t":{"$date":"2026-11-25T23:15:56.770+00:00"},"s":"I",  "c":"ACCESS",   "id":5286306, "ctx":"conn91","msg":"Successfully authenticated","attr":{"client":"127.0.0.1:35846","isSpeculative":true,"isClusterMember":false,"mechanism":"SCRAM-SHA-256","user":"ana_admin","db":"admin","result":0,"metrics":{"conversation_duration":{"micros":35989}},"extraInfo":{}}}</pre>
+
+<p>Duas linhas de <code>ACCESS</code> na mesma janela: uma autorização negada e um login aceito. A negada tem <code>code: 13</code> (<code>Unauthorized</code>) e traz o comando recusado; a aceita tem <code>result: 0</code> e diz o mecanismo. Se as duas aparecerem em sequência para o mesmo cliente, é alguém testando o que consegue — e é exatamente esse tipo de rastro que o log entrega de graça.</p>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th><th>Precisa de papel</th></tr>
+<tr><td><code>db.adminCommand({ getLog: "global" })</code></td><td>Últimas linhas do buffer em memória</td><td><code>clusterMonitor</code></td></tr>
+<tr><td><code>db.adminCommand({ getLog: "startupWarnings" })</code></td><td>Avisos de inicialização</td><td><code>clusterMonitor</code></td></tr>
+<tr><td><code>db.adminCommand({ logRotate: 1 })</code></td><td>Rotaciona o arquivo agora</td><td><code>root</code> / <code>hostManager</code></td></tr>
+<tr><td><code>db.setLogLevel(1, "network")</code></td><td>Aumenta detalhe de uma categoria</td><td><code>root</code></td></tr>
+<tr><td><code>db.setLogLevel(-1, "network")</code></td><td>Volta ao padrão da categoria</td><td><code>root</code></td></tr>
+<tr><td><code>db.getLogComponents()</code></td><td>Mostra a verbosidade de cada componente</td><td><code>root</code></td></tr>
+<tr><td><code>jq -c 'select(.s != "I")' mongod.log</code></td><td>Só avisos, erros e falhas</td><td>acesso ao arquivo</td></tr>
+<tr><td><code>jq -r '.msg' mongod.log | sort | uniq -c</code></td><td>Contagem por mensagem</td><td>acesso ao arquivo</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem (id)</th><th>Significa</th><th>Onde olhar depois</th></tr>
+<tr><td><code>Build Info</code></td><td>Servidor iniciando</td><td>Versão e opções</td></tr>
+<tr><td><code>Listening on</code> (23015)</td><td>Endereço em que escuta</td><td><code>bindIp</code>, socket</td></tr>
+<tr><td><code>Waiting for connections</code> (23016)</td><td>Pronto para aceitar</td><td><code>"ssl":"on"</code> ou <code>off</code></td></tr>
+<tr><td><code>Connection accepted</code> (22943)</td><td>Conexão TCP aberta</td><td><code>remote</code>, <code>connectionId</code></td></tr>
+<tr><td><code>client metadata</code> (51800)</td><td>Driver que conectou</td><td><code>driver.name</code>, <code>appName</code></td></tr>
+<tr><td><code>Successfully authenticated</code> (5286306)</td><td>Login aceito</td><td><code>user</code>, <code>db</code>, <code>mechanism</code></td></tr>
+<tr><td><code>Checking authorization failed</code> (20436)</td><td>Comando negado</td><td><code>errmsg</code> com o comando</td></tr>
+<tr><td><code>Slow query</code> (51803)</td><td>Operação acima do limite</td><td><code>ns</code>, <code>docsExamined</code></td></tr>
+<tr><td><code>Error during global initialization</code> (20574)</td><td>Não subiu</td><td><code>errmsg</code> com a causa</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:find\(\{\s*nivel:\s*&quot;E&quot;|find\(\{\s*nivel:\s*'E';;semerro">
+<p class="try-task"><strong>Missão:</strong> o simulador não tem arquivo de log, mas tem uma coleção <code>eventos</code> com a mesma forma de uma linha de log. Traga <strong>só os eventos de severidade <code>E</code></strong> — é o filtro que salva a investigação.</p>
+<pre class="script" data-file="mongosh">db.eventos.insertMany([
+  { hora: ISODate("2026-11-25T03:07:00Z"), nivel: "I", categoria: "NETWORK", msg: "Connection accepted" },
+  { hora: ISODate("2026-11-25T03:12:00Z"), nivel: "E", categoria: "CONTROL", msg: "Error during global initialization" },
+  { hora: ISODate("2026-11-25T03:12:01Z"), nivel: "W", categoria: "STORAGE", msg: "WiredTiger message" }
+])
+db.eventos.find()</pre>
+<pre class="solucao" data-file="mongosh">db.eventos.insertMany([
+  { hora: ISODate("2026-11-25T03:07:00Z"), nivel: "I", categoria: "NETWORK", msg: "Connection accepted" },
+  { hora: ISODate("2026-11-25T03:12:00Z"), nivel: "E", categoria: "CONTROL", msg: "Error during global initialization" },
+  { hora: ISODate("2026-11-25T03:12:01Z"), nivel: "W", categoria: "STORAGE", msg: "WiredTiger message" }
+])
+db.eventos.find({ nivel: "E" })</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\{\s*nivel;;semerro">
+<p class="try-task"><strong>Missão final:</strong> a Ana quer saber quantos avisos (<code>nivel: "W"</code>) o servidor produziu naquela madrugada. Conte com filtro.</p>
+<pre class="script" data-file="mongosh">db.eventos.insertMany([
+  { hora: ISODate("2026-11-25T03:07:00Z"), nivel: "I", categoria: "NETWORK", msg: "Connection accepted" },
+  { hora: ISODate("2026-11-25T03:12:00Z"), nivel: "W", categoria: "STORAGE", msg: "WiredTiger message" },
+  { hora: ISODate("2026-11-25T03:12:01Z"), nivel: "W", categoria: "INDEX", msg: "Deleted expired documents using index" }
+])
+db.eventos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.eventos.insertMany([
+  { hora: ISODate("2026-11-25T03:07:00Z"), nivel: "I", categoria: "NETWORK", msg: "Connection accepted" },
+  { hora: ISODate("2026-11-25T03:12:00Z"), nivel: "W", categoria: "STORAGE", msg: "WiredTiger message" },
+  { hora: ISODate("2026-11-25T03:12:01Z"), nivel: "W", categoria: "INDEX", msg: "Deleted expired documents using index" }
+])
+db.eventos.countDocuments({ nivel: "W" })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. No log, o que o campo <code>"s":"F"</code> indica?</p><label><input type="radio" name="q1"> uma falha que o servidor contornou</label><label><input type="radio" name="q1"> falha fatal: o processo não conseguiu continuar</label><label><input type="radio" name="q1"> uma operação de escrita</label><label><input type="radio" name="q1"> um filtro de rede</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual comando pede as últimas linhas do log de dentro do <code>mongosh</code>?</p><label><input type="radio" name="q2"> <code>db.logs()</code></label><label><input type="radio" name="q2"> <code>db.adminCommand({ tail: 1 })</code></label><label><input type="radio" name="q2"> <code>db.adminCommand({ getLog: "global" })</code></label><label><input type="radio" name="q2"> <code>db.setLogLevel()</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que a rotação do log faz com os arquivos antigos?</p><label><input type="radio" name="q3"> renomeia com carimbo de tempo; não apaga</label><label><input type="radio" name="q3"> apaga automaticamente</label><label><input type="radio" name="q3"> compacta em um único arquivo</label><label><input type="radio" name="q3"> envia por e-mail</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.setLogLevel(-1, "<input data-answer="network">")</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O log é a caixa-preta: registra inicialização, conexões, autenticação, consultas lentas e erros. Sem ele não há investigação.</li>
+  <li>Cada linha é um JSON com <code>t</code> (data), <code>s</code> (severidade), <code>c</code> (categoria), <code>id</code> (código estável), <code>ctx</code>, <code>msg</code> e <code>attr</code>.</li>
+  <li>Severidades: <code>I</code> informação, <code>W</code> aviso, <code>E</code> erro, <code>F</code> falha fatal. Comece a investigação por <code>s != "I"</code>.</li>
+  <li>O <code>id</code> é mais confiável que o texto: <code>23015</code> é “Listening on”, <code>51803</code> é “Slow query”, <code>20574</code> é falha de inicialização.</li>
+  <li><code>jq</code> transforma o arquivo em tabela; <code>jq -r '.msg' | sort | uniq -c</code> responde “o que mais acontece”.</li>
+  <li><code>getLog</code> lê o buffer em memória (limitado); o arquivo guarda o histórico. Use cada um para o seu caso.</li>
+  <li><code>setLogLevel</code> muda o detalhe na hora, por categoria, e volta com <code>-1</code>. Não sobrevive a reinício.</li>
+  <li><code>logRotate</code> renomeia o arquivo (~1 GB por padrão). Rotação não apaga: a limpeza é sua.</li>
+  <li><code>--logappend</code> evita perder o log a cada reinício — indispensável para investigar queda.</li>
+  <li>Defina retenção (7 a 30 dias), limpe com tarefa agendada e copie os arquivos para fora antes de apagar.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
