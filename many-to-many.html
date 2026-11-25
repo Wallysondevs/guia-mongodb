@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Muitos para Muitos — arrays dos dois lados ou coleção de ligação | Guia MongoDB</title>
+<meta name="description" content="Relação muitos para muitos no MongoDB para iniciantes: arrays de ids nos dois lados, a coleção de ligação com dados próprios, o índice único composto e o $lookup para listar.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Muitos para Muitos</span></h1>
+
+<p class="intro">A <strong>Ana</strong> decidiu dar um curso de camisetas personalizadas. Cada aluno se matricula em vários cursos; cada curso tem vários alunos. E tem mais: a nota de cada aluno em cada curso. Isso não cabe no desenho "um para muitos" — não existe um lado "um" para pendurar a lista. No MongoDB, relação <strong>muitos para muitos</strong> se resolve de duas formas: um array de identificadores em <em>cada</em> lado, ou uma terceira coleção em que cada documento é uma ligação. A primeira parece mais simples e cobra um preço alto: manter os dois arrays em sincronia. A segunda é a que os sistemas de verdade usam quando a ligação tem dados próprios, como a nota. Nesta aula você vai ver as duas com documentos reais, criar um índice único que impede matrícula duplicada e ler a mensagem de erro que ele devolve.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é uma relação <strong>muitos para muitos</strong> e por que ela não cabe num array só.</li>
+  <li>O desenho do array de ids nos dois lados, com <code>$addToSet</code>.</li>
+  <li>Por que os dois arrays saem de sincronia e o que isso custa.</li>
+  <li>O desenho da <strong>coleção de ligação</strong> (as matrículas).</li>
+  <li>Como guardar dados próprios da ligação: a nota, a data, o status.</li>
+  <li>Como impedir matrícula repetida com <strong>índice composto único</strong>.</li>
+  <li>Como ler o erro <code>E11000 duplicate key</code> sem se assustar.</li>
+  <li>Como listar os cursos de cada aluno com <code>$lookup</code>, <code>$unwind</code>, <code>$group</code> e <code>$sort</code>.</li>
+  <li>O custo de cada desenho: espaço, consultas e risco de inconsistência.</li>
+  <li>Os três erros reais desta aula, com a mensagem que o MongoDB devolve.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>). As coleções <code>alunos</code>, <code>cursos</code>, <code>matriculas</code>, <code>alunos_com_cursos</code> e <code>cursos_com_alunos</code> foram criadas para esta aula. As caixas "Experimente" rodam no simulador do <code>mongosh</code> com o banco padrão do guia.</p>
+
+<hr>
+
+<h2>1. A ideia: a lista de presença de duas vias</h2>
+
+<p>Pense na lista de presença de uma academia. Na porta da sala de musculação há uma lista com os nomes dos alunos daquela turma; na recepção, cada aluno tem uma ficha com as turmas em que está inscrito. Se a recepcionista escrever o nome do aluno só na lista da sala, a ficha dele fica desatualizada. Se escrever só na ficha, a lista da sala fica incompleta. Para o cadastro estar certo, as duas listas precisam concordar — e alguém precisa lembrar de atualizar as duas.</p>
+
+<p>No MongoDB é igual. No desenho de dois arrays, o curso guarda os alunos e o aluno guarda os cursos. Toda matrícula exige <strong>duas</strong> escritas, e nada no banco garante que as duas aconteceram. Basta um erro de rede no meio do caminho, ou um programador esquecendo a segunda chamada, para a contabilidade nunca mais fechar.</p>
+
+<p>A alternativa é a <strong>coleção de ligação</strong>: uma terceira gaveta, só de matrículas. Cada documento diz "aluno 1 no curso 10, nota 9,5". O aluno não guarda lista; o curso não guarda lista; a verdade fica num lugar só. É a mesma ideia da tabela intermediária do SQL, com um nome diferente.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na academia</th><th>No MongoDB</th></tr>
+<tr><td>O nome do aluno escrito na lista da sala</td><td><code>curso.alunos: [1, 2]</code></td></tr>
+<tr><td>As turmas escritas na ficha do aluno</td><td><code>aluno.cursos: [10, 11]</code></td></tr>
+<tr><td>A folha de matrícula assinada, com a nota</td><td>Um documento em <code>matriculas</code></td></tr>
+<tr><td>"Não pode assinar duas vezes a mesma turma"</td><td>Índice composto único em <code>{ aluno_id, curso_id }</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O caso da Ana: produto e tag, aluno e curso</h2>
+
+<p>Muitos para muitos aparece quando <strong>os dois lados têm vários</strong>. Uma camiseta pode ter as tags "verão", "algodão" e "promoção"; a tag "verão" aparece em várias camisetas. Um aluno faz vários cursos; um curso tem vários alunos. Um pedido tem vários produtos e um produto aparece em vários pedidos.</p>
+
+<p>Repare que o pedido é um caso especial: ele <em>tem</em> muitos produtos, mas a ligação carrega dados próprios (quantidade e preço). Quando isso acontece, a coleção de ligação deixa de ser só um mapa de ids e passa a ser uma entidade: a linha do pedido, a matrícula, o item.</p>
+
+<pre class="file" data-file="matriculas.js">db.alunos.insertMany([ { _id: 1, nome: "Ana" }, { _id: 2, nome: "Bruno" }, { _id: 3, nome: "Carla" } ])
+
+db.cursos.insertMany([ { _id: 10, titulo: "MongoDB Básico" }, { _id: 11, titulo: "Modelagem de Dados" } ])
+
+db.matriculas.insertMany([
+  { _id: 1, aluno_id: 1, curso_id: 10, nota: 9.5 },
+  { _id: 2, aluno_id: 1, curso_id: 11, nota: 8.0 },
+  { _id: 3, aluno_id: 2, curso_id: 10, nota: 7.0 }
+])</pre>
+
+<pre class="term">loja> db.matriculas.find()
+[
+  { _id: 1, aluno_id: 1, curso_id: 10, nota: 9.5 },
+  { _id: 2, aluno_id: 1, curso_id: 11, nota: 8 },
+  { _id: 3, aluno_id: 2, curso_id: 10, nota: 7 }
+]</pre>
+
+<p>Três documentos, três matrículas. A Ana está em dois cursos; o Bruno, em um; a Carla, em nenhum. Note que a Carla <strong>existe</strong> na coleção de alunos mesmo sem nenhuma matrícula. Isso é uma vantagem do desenho: o aluno e a ligação são coisas separadas. No desenho de array, a Carla teria <code>cursos: []</code> — e um array vazio é fácil de confundir com "campo não preenchido".</p>
+
+<hr>
+
+<h2>3. Desenho A: um array de ids em cada lado</h2>
+
+<p>O desenho mais direto guarda a lista nos dois documentos. O curso sabe quem são seus alunos; o aluno sabe em que cursos está. Atualizar uma matrícula exige dois comandos — e é aí que mora o problema.</p>
+
+<pre class="file" data-file="dois-lados.js">db.alunos_com_cursos.insertOne({ _id: 1, nome: "Ana", cursos: [10, 11] })
+
+db.cursos_com_alunos.insertMany([
+  { _id: 10, titulo: "MongoDB Básico", alunos: [1, 2] },
+  { _id: 11, titulo: "Modelagem de Dados", alunos: [1] }
+])</pre>
+
+<dl class="anatomy">
+  <dt>alunos_com_cursos</dt><dd>a coleção de alunos, com um array de <code>_id</code>s de cursos.</dd>
+  <dt>cursos_com_alunos</dt><dd>a coleção de cursos, com um array de <code>_id</code>s de alunos.</dd>
+  <dt>cursos: [10, 11]</dt><dd>o array do lado do aluno. Cada número é o <code>_id</code> de um curso, não o título.</dd>
+  <dt>alunos: [1, 2]</dt><dd>o array do lado do curso. Cada número é o <code>_id</code> de um aluno.</dd>
+</dl>
+
+<pre class="term">loja> db.cursos_com_alunos.findOne({ _id: 11 })
+{ _id: 11, titulo: 'Modelagem de Dados', alunos: [ 1, 3 ] }
+
+loja> db.alunos_com_cursos.findOne({ _id: 3 })
+null</pre>
+
+<p>O curso 11 diz que a Carla (aluno 3) está matriculada. A ficha da Carla não existe na coleção de alunos com cursos — ela nunca foi criada. As duas listas discordam, e o banco não vê nada de errado nisso. A consulta que responde "em que cursos a Carla está?" devolve <code>null</code>; a que responde "quem está no curso 11?" devolve a Carla. Duas respostas contraditórias para a mesma realidade.</p>
+
+<div class="warning">
+<strong>Duas escritas, nenhuma garantia</strong>
+<p>O MongoDB não tem transação automática entre duas coleções. Uma transação explícita existe (aula <a href="transacoes.html">Transações</a>), mas custa mais e não resolve o problema conceitual: você está guardando a mesma informação em dois lugares. Quando a ligação importa, o desenho certo é a coleção do meio.</p>
+</div>
+
+<hr>
+
+<h2>4. <code>$addToSet</code>: acrescentar sem repetir</h2>
+
+<p>Para manter um array de ids, o operador certo é <code>$addToSet</code> ("acrescentar ao conjunto"), que só adiciona se o valor ainda não estiver lá. Diferente do <code>$push</code>, ele não cria duplicata.</p>
+
+<pre class="file" data-file="addtoset.js">db.cursos_com_alunos.updateOne({ _id: 11 }, { $addToSet: { alunos: 3 } })</pre>
+
+<pre class="term">loja> db.cursos_com_alunos.updateOne({ _id: 11 }, { $addToSet: { alunos: 3 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 0,
+  upsertedCount: 0
+}</pre>
+
+<p><code>matchedCount: 1</code> e <code>modifiedCount: 0</code>: o documento casou, mas nada mudou, porque o 3 já estava no array. Esse é o comportamento desejado — e a leitura correta do resultado. Muita gente olha só o <code>acknowledged</code> e conclui que "deu certo"; o número que conta é o <code>modifiedCount</code>.</p>
+
+<p>Se você quisesse <em>remover</em> a matrícula do array, usaria <code>$pull</code>. Mas note o que ainda falta: atualizar o outro lado. O comando acima mexeu só no curso. A ficha da Carla continua sem o curso 11. Duas escritas, sempre.</p>
+
+<div class="trymongosh" data-goal="outre:alunos: \[ 1, 3 \] outre:cursos: \[ 11 \] semerro">
+<p class="try-task"><strong>Missão:</strong> matricule a Carla (<code>_id: 3</code>) no curso <code>11</code> nos <strong>dois</strong> lados: no array <code>alunos</code> do curso e no array <code>cursos</code> da aluna. Use <code>$addToSet</code>. O código inicial atualiza só um lado.</p>
+<pre class="script" data-file="mongosh">db.cursos_com_alunos.insertOne({ _id: 11, titulo: "Modelagem de Dados", alunos: [1] });
+db.alunos_com_cursos.insertOne({ _id: 3, nome: "Carla", cursos: [] });
+db.cursos_com_alunos.updateOne({ _id: 11 }, { $addToSet: { alunos: 3 } });
+db.cursos_com_alunos.findOne({ _id: 11 });
+db.alunos_com_cursos.findOne({ _id: 3 })</pre>
+<pre class="solucao" data-file="mongosh">db.cursos_com_alunos.insertOne({ _id: 11, titulo: "Modelagem de Dados", alunos: [1] });
+db.alunos_com_cursos.insertOne({ _id: 3, nome: "Carla", cursos: [] });
+db.cursos_com_alunos.updateOne({ _id: 11 }, { $addToSet: { alunos: 3 } });
+db.alunos_com_cursos.updateOne({ _id: 3 }, { $addToSet: { cursos: 11 } });
+db.cursos_com_alunos.findOne({ _id: 11 });
+db.alunos_com_cursos.findOne({ _id: 3 })</pre>
+</div>
+
+<hr>
+
+<h2>5. Desenho B: a coleção de ligação</h2>
+
+<p>Agora apague a ideia de lista dos dois lados. A coleção <code>matriculas</code> é a única fonte da verdade: cada documento é uma ligação, com o <code>aluno_id</code>, o <code>curso_id</code> e os dados que só existem naquela ligação — a nota, a data de inscrição, o status.</p>
+
+<pre class="file" data-file="ligacao.js">db.matriculas.insertOne({ _id: 4, aluno_id: 3, curso_id: 11, nota: null })</pre>
+
+<dl class="anatomy">
+  <dt>db.matriculas</dt><dd>a coleção do meio. Não é aluno nem curso: é a <strong>ligação</strong> entre os dois.</dd>
+  <dt>aluno_id</dt><dd>o <code>_id</code> do aluno. O nome do campo segue a convenção <code>algo_id</code>.</dd>
+  <dt>curso_id</dt><dd>o <code>_id</code> do curso. Juntos, os dois campos identificam a matrícula.</dd>
+  <dt>nota: null</dt><dd>um dado que pertence à ligação, não ao aluno nem ao curso. É a razão de existir uma coleção separada.</dd>
+</dl>
+
+<pre class="term">loja> db.matriculas.insertOne({ _id: 4, aluno_id: 3, curso_id: 11, nota: null })
+{ acknowledged: true, insertedId: 4 }
+
+loja> db.matriculas.find({ aluno_id: 3 })
+[ { _id: 4, aluno_id: 3, curso_id: 11, nota: null } ]</pre>
+
+<p>Para responder "quais cursos a Carla faz?", uma consulta em <code>matriculas</code> devolve os <code>curso_id</code>s; para saber os títulos, é preciso buscar em <code>cursos</code>. Duas consultas — ou um <code>$lookup</code>. O ganho: a ligação existe uma vez só. Não há como a lista do curso discordar da lista do aluno, porque não existem duas listas.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Critério</th><th>Dois arrays</th><th>Coleção de ligação</th></tr>
+<tr><td>Escritas por matrícula</td><td>2</td><td>1</td></tr>
+<tr><td>Risco de inconsistência</td><td>alto</td><td>nenhum</td></tr>
+<tr><td>Dados próprios na ligação (nota)</td><td>não cabem</td><td>cabem naturalmente</td></tr>
+<tr><td>Ler os cursos de um aluno</td><td>1 consulta + <code>$in</code></td><td>1 consulta + <code>$lookup</code></td></tr>
+<tr><td>Limite de tamanho</td><td>16 MB por documento</td><td>sem limite prático</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. Dados próprios: a nota de cada matrícula</h2>
+
+<p>A nota é o argumento decisivo a favor da coleção de ligação. Onde você guardaria "9,5" no desenho de dois arrays? No curso, dentro do array de alunos, junto com o id? Isso transformaria o array em uma lista de documentos e criaria o mesmo dado em dois lugares com formatos diferentes. Na coleção do meio, a nota é só mais um campo do documento que já representa a matrícula.</p>
+
+<pre class="file" data-file="notas.js">db.matriculas.aggregate([
+  { $match: { aluno_id: 1 } },
+  { $lookup: { from: "cursos", localField: "curso_id", foreignField: "_id", as: "curso" } },
+  { $unwind: "$curso" },
+  { $project: { _id: 0, curso: "$curso.titulo", nota: 1 } },
+  { $sort: { nota: -1 } }
+])</pre>
+
+<pre class="term">loja> db.matriculas.aggregate([{ $match: { aluno_id: 1 } }, { $lookup: { from: "cursos", localField: "curso_id", foreignField: "_id", as: "curso" } }, { $unwind: "$curso" }, { $project: { _id: 0, curso: "$curso.titulo", nota: 1 } }, { $sort: { nota: -1 } }])
+[
+  { nota: 9.5, curso: 'MongoDB Básico' },
+  { nota: 8, curso: 'Modelagem de Dados' }
+]</pre>
+
+<p>O pipeline tem cinco estágios e cada um tem um trabalho: <code>$match</code> escolhe a aluna; <code>$lookup</code> traz o curso; <code>$unwind</code> transforma o array de um elemento em documento; <code>$project</code> escolhe e renomeia campos; <code>$sort</code> ordena pela nota. Sem o <code>$unwind</code>, o campo <code>curso</code> continuaria sendo um array e <code>curso.titulo</code> não existiria como texto.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 10 semerro">
+<p class="try-task"><strong>Missão:</strong> conte quantas matrículas cada <strong>curso</strong> tem, agrupando por <code>curso_id</code>. O código inicial agrupa por <code>"$curso"</code>, um campo que não existe — repare no <code>_id: null</code>.</p>
+<pre class="script" data-file="mongosh">db.matriculas.drop();
+db.matriculas.insertMany([ { _id: 1, aluno_id: 1, curso_id: 10 }, { _id: 2, aluno_id: 1, curso_id: 11 }, { _id: 3, aluno_id: 2, curso_id: 10 } ]);
+db.matriculas.aggregate([{ $group: { _id: "$curso", quantos: { $sum: 1 } } }])</pre>
+<pre class="solucao" data-file="mongosh">db.matriculas.drop();
+db.matriculas.insertMany([ { _id: 1, aluno_id: 1, curso_id: 10 }, { _id: 2, aluno_id: 1, curso_id: 11 }, { _id: 3, aluno_id: 2, curso_id: 10 } ]);
+db.matriculas.aggregate([{ $group: { _id: "$curso_id", quantos: { $sum: 1 } } }])</pre>
+</div>
+
+<hr>
+
+<h2>7. Matrícula repetida: o índice composto único</h2>
+
+<p>No desenho de dois arrays, a duplicata é evitada pelo <code>$addToSet</code>. Na coleção de ligação, nada impede inserir a mesma matrícula duas vezes — a menos que você crie um <strong>índice composto único</strong>. Ele combina dois ou mais campos e recusa qualquer documento cuja combinação já exista.</p>
+
+<pre class="file" data-file="unico.js">db.matriculas.createIndex(
+  { aluno_id: 1, curso_id: 1 },
+  { unique: true, name: "aluno_curso_unico" }
+)</pre>
+
+<dl class="anatomy">
+  <dt>createIndex</dt><dd>cria a estrutura de índice. Sem <code>unique</code>, ele só acelera consultas.</dd>
+  <dt>{ aluno_id: 1, curso_id: 1 }</dt><dd>os campos que formam a chave, na ordem. É a <strong>combinação</strong> que precisa ser única, não cada campo isolado.</dd>
+  <dt>unique: true</dt><dd>liga a verificação: duas matrículas com o mesmo par são recusadas.</dd>
+  <dt>name</dt><dd>o nome do índice. Escolher um nome legível ajuda na hora do erro — que cita esse nome.</dd>
+</dl>
+
+<pre class="term">loja> db.matriculas.createIndex({ aluno_id: 1, curso_id: 1 }, { unique: true, name: "aluno_curso_unico" })
+aluno_curso_unico
+
+loja> db.matriculas.insertOne({ _id: 4, aluno_id: 1, curso_id: 10, nota: 10 })
+MongoServerError: E11000 duplicate key error collection: loja.matriculas index: aluno_curso_unico dup key: { aluno_id: 1, curso_id: 10 }</pre>
+
+<p>A mensagem tem quatro informações úteis: <code>E11000</code> é o código de chave duplicada; <code>loja.matriculas</code> é o banco e a coleção; <code>aluno_curso_unico</code> é o índice que recusou; e <code>dup key: { aluno_id: 1, curso_id: 10 }</code> é a combinação que já existia. Com isso você sabe exatamente qual documento tentou repetir o quê.</p>
+
+<div class="trymongosh" data-goal="outre:name: 'aluno_curso_unico' outre:unique: true semerro">
+<p class="try-task"><strong>Missão:</strong> crie o índice composto em <code>aluno_id</code> + <code>curso_id</code> com o nome <code>aluno_curso_unico</code> e a opção <code>unique: true</code>. Depois liste os índices com <code>getIndexes()</code> para conferir. O código inicial cria o índice sem nome e sem a opção.</p>
+<pre class="script" data-file="mongosh">db.matriculas.drop();
+db.matriculas.insertOne({ _id: 1, aluno_id: 1, curso_id: 10 });
+db.matriculas.createIndex({ aluno_id: 1, curso_id: 1 });
+db.matriculas.getIndexes()</pre>
+<pre class="solucao" data-file="mongosh">db.matriculas.drop();
+db.matriculas.insertOne({ _id: 1, aluno_id: 1, curso_id: 10 });
+db.matriculas.createIndex({ aluno_id: 1, curso_id: 1 }, { unique: true, name: "aluno_curso_unico" });
+db.matriculas.getIndexes()</pre>
+</div>
+
+<div class="tip">
+<strong>O índice único também acelera</strong>
+<p>Além de impedir duplicata, esse índice serve para as consultas "matrículas do aluno 1" (o primeiro campo da chave) e "matrículas do aluno 1 no curso 10". Ele não ajuda em "todas as matrículas do curso 10", porque <code>curso_id</code> é o segundo campo: para isso, um índice separado em <code>curso_id</code>.</p>
+</div>
+
+<hr>
+
+<h2>8. Listar os cursos de cada aluno</h2>
+
+<p>Com a coleção de ligação, a lista pronta por aluno sai de um pipeline: <code>$lookup</code> traz o curso de cada matrícula, <code>$unwind</code> abre o array, <code>$group</code> junta por aluno e <code>$push</code> monta a lista de títulos.</p>
+
+<pre class="file" data-file="lista-cursos.js">db.matriculas.aggregate([
+  { $lookup: { from: "cursos", localField: "curso_id", foreignField: "_id", as: "curso" } },
+  { $unwind: "$curso" },
+  { $group: { _id: "$aluno_id", cursos: { $push: "$curso.titulo" }, quantos: { $sum: 1 } } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<pre class="term">loja> db.matriculas.aggregate([{ $lookup: { from: "cursos", localField: "curso_id", foreignField: "_id", as: "curso" } }, { $unwind: "$curso" }, { $group: { _id: "$aluno_id", cursos: { $push: "$curso.titulo" }, quantos: { $sum: 1 } } }, { $sort: { _id: 1 } }])
+[
+  {
+    _id: 1,
+    cursos: [ 'MongoDB Básico', 'Modelagem de Dados' ],
+    quantos: 2
+  },
+  { _id: 2, cursos: [ 'MongoDB Básico' ], quantos: 1 }
+]</pre>
+
+<p>O <code>$sort</code> no fim não é enfeite: sem ele, a ordem dos grupos não é garantida e a saída pode mudar entre execuções — o que atrapalha quem compara resultados. A ordem dos títulos dentro de <code>cursos</code> segue a ordem em que as matrículas foram encontradas; se a lista precisar ser alfabética, acrescente <code>{ $sort: { "curso.titulo": 1 } }</code> antes do <code>$group</code>.</p>
+
+<p>O caminho inverso — "quem faz cada curso" — usa a mesma receita, trocando o <code>localField</code> e o <code>foreignField</code>:</p>
+
+<pre class="term">loja> db.alunos.aggregate([{ $lookup: { from: "matriculas", localField: "_id", foreignField: "aluno_id", as: "matriculas" } }, { $project: { nome: 1, quantos: { $size: "$matriculas" } } }])
+[
+  { _id: 1, nome: 'Ana', quantos: 2 },
+  { _id: 2, nome: 'Bruno', quantos: 1 },
+  { _id: 3, nome: 'Carla', quantos: 0 }
+]</pre>
+
+<p>Aqui o <code>$lookup</code> parte do aluno e busca as matrículas; o <code>$project</code> com <code>$size</code> conta quantas vieram. Num relatório grande, esse <code>$lookup</code> é uma consulta por aluno — por isso o índice em <code>aluno_id</code> é obrigatório para o relatório não demorar uma eternidade.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os três casos abaixo foram reproduzidos no laboratório. O primeiro é o erro mais comum de quem cria índice único; o segundo é o mesmo erro na hora de criar o índice; o terceiro não dá erro nenhum — e é o pior.</p>
+
+<div class="cenario">
+<strong>Erro 1 — inserir uma matrícula repetida</strong>
+<p>O índice único está lá e o comando tenta gravar o mesmo par aluno/curso:</p>
+<pre class="file" data-file="repetida.js">db.matriculas.insertOne({ _id: 4, aluno_id: 1, curso_id: 10, nota: 10 })</pre>
+<pre class="out">MongoServerError: E11000 duplicate key error collection: loja.matriculas index: aluno_curso_unico dup key: { aluno_id: 1, curso_id: 10 }</pre>
+<p><code>E11000</code> é chave duplicada. O documento <strong>não</strong> foi gravado. Se o seu código trata erro de banco como "algo deu errado" e tenta de novo, ele vai falhar para sempre: a correção é verificar a matrícula antes de inserir ou usar <code>insertOne</code> com <code>upsert</code> via <code>updateOne</code> (aula <a href="updateOne.html">updateOne()</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — criar o índice único quando já existem duplicatas</strong>
+<p>Se a coleção já tem repetições, o MongoDB não consegue construir o índice e aborta:</p>
+<pre class="file" data-file="dups.js">db.dups.createIndex({ aluno_id: 1, curso_id: 1 }, { unique: true })</pre>
+<pre class="out">MongoServerError: Index build failed: 2c22c000-dc7f-4cfd-a7f2-7d6531e42f2b: Collection loja.dups ( 3638449f-4c47-4533-978c-4b50b1d35fbe ) :: caused by :: E11000 duplicate key error collection: loja.dups index: aluno_id_1_curso_id_1 dup key: { aluno_id: 1, curso_id: 10 }</pre>
+<p>A mensagem é longa porque vem de dentro da construção do índice: um identificador interno (um <em>UUID</em>), a coleção, a causa e a chave repetida. O que importa está no fim: <code>dup key: { aluno_id: 1, curso_id: 10 }</code>. A correção é achar e remover as duplicatas primeiro. Agrupar por <code>{ aluno_id, curso_id }</code> com <code>$group</code> e <code>$sum: 1</code>, filtrando <code>quantos &gt; 1</code>, lista exatamente os pares culpados.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — os dois arrays fora de sincronia</strong>
+<p>Alguém matriculou a Carla no curso 11, mas esqueceu de atualizar a ficha dela:</p>
+<pre class="file" data-file="fora.js">db.cursos_com_alunos.findOne({ _id: 11 })
+db.alunos_com_cursos.findOne({ _id: 3 })</pre>
+<pre class="out">{ _id: 11, titulo: 'Modelagem de Dados', alunos: [ 1, 3 ] }
+null</pre>
+<p>A primeira consulta diz que a Carla está no curso; a segunda devolve <code>null</code> — a ficha dela nem existe. Nenhuma mensagem de erro, nenhum aviso. Se a tela do aluno usa a segunda consulta, a Carla não vê o curso que está fazendo. Esse é o custo real do desenho de dois arrays: a consistência fica na mão de quem escreve o código.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida: escolher o desenho</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Desenho</th><th>Por quê</th></tr>
+<tr><td>Tags de um produto, poucas e fixas</td><td>Array de textos no produto</td><td>Não precisa de entidade própria nem de dados na ligação</td></tr>
+<tr><td>Cursos de um aluno, sem nota</td><td>Array de ids num lado</td><td>Uma escrita e uma leitura; sem dados próprios</td></tr>
+<tr><td>Matrículas com nota, data e status</td><td>Coleção de ligação</td><td>A ligação é uma entidade, com dados próprios</td></tr>
+<tr><td>Produtos de um pedido</td><td>Array de documentos no pedido</td><td>A ligação carrega quantidade e preço e é lida junto</td></tr>
+<tr><td>Ligação entre milhões dos dois lados</td><td>Coleção de ligação + índices</td><td>Arrays estourariam o limite e ficariam lentos</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th></tr>
+<tr><td><code>$addToSet</code></td><td>adiciona ao array só se o valor não existir</td></tr>
+<tr><td><code>$pull</code></td><td>remove do array todos os valores iguais</td></tr>
+<tr><td><code>createIndex({ a: 1, b: 1 }, { unique: true })</code></td><td>impede a combinação repetida e acelera buscas por <code>a</code></td></tr>
+<tr><td><code>$lookup</code></td><td>junta a coleção de ligação com a coleção do outro lado</td></tr>
+<tr><td><code>$unwind</code></td><td>abre o array devolvido pelo <code>$lookup</code></td></tr>
+<tr><td><code>$group</code> + <code>$push</code></td><td>monta a lista de títulos por aluno</td></tr>
+<tr><td><code>$size</code></td><td>conta os elementos de um array na projeção</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Quando a coleção de ligação é a melhor escolha?</p><label><input type="radio" name="q1"> sempre que houver dois arrays</label><label><input type="radio" name="q1"> quando a ligação não tem dados próprios</label><label><input type="radio" name="q1"> quando a ligação tem dados próprios, como a nota</label><label><input type="radio" name="q1"> quando o MongoDB não aceita arrays</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que <code>createIndex({ aluno_id: 1, curso_id: 1 }, { unique: true })</code> garante?</p><label><input type="radio" name="q2"> que cada <code>aluno_id</code> aparece uma vez só</label><label><input type="radio" name="q2"> que a combinação <code>aluno_id</code> + <code>curso_id</code> não se repete</label><label><input type="radio" name="q2"> que o curso tem no máximo um aluno</label><label><input type="radio" name="q2"> que os arrays ficam sincronizados</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que significa <code>modifiedCount: 0</code> depois de um <code>$addToSet</code>?</p><label><input type="radio" name="q3"> o documento casou, mas o valor já estava no array</label><label><input type="radio" name="q3"> o comando falhou</label><label><input type="radio" name="q3"> o documento foi apagado</label><label><input type="radio" name="q3"> o índice único recusou a escrita</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.matriculas.createIndex({ aluno_id: 1, curso_id: 1 }, { <input data-answer="unique">: true })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Relação <strong>muitos para muitos</strong>: os dois lados têm vários, então não existe um lado "um" para guardar a lista.</li>
+  <li>O desenho de <strong>dois arrays</strong> exige duas escritas por matrícula e não tem garantia de sincronia.</li>
+  <li><code>$addToSet</code> acrescenta sem repetir; <code>modifiedCount: 0</code> quer dizer que o valor já estava lá.</li>
+  <li>A <strong>coleção de ligação</strong> guarda uma linha por ligação: <code>aluno_id</code>, <code>curso_id</code> e os dados próprios (nota, data, status).</li>
+  <li>O <strong>índice composto único</strong> impede matrícula repetida e devolve <code>E11000 duplicate key … dup key: { aluno_id: 1, curso_id: 10 }</code>.</li>
+  <li>Criar índice único sobre dados já duplicados falha com <code>Index build failed … E11000</code>; limpe as duplicatas antes.</li>
+  <li><code>$lookup</code> + <code>$unwind</code> + <code>$group</code> + <code>$push</code> montam a lista de cursos por aluno; <code>$sort</code> garante a ordem.</li>
+  <li>O índice único acelera buscas pelo primeiro campo da chave, não por todos os campos.</li>
+  <li>Dois arrays em sincronia discordam sem avisar: uma consulta mostra a matrícula, a outra devolve <code>null</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

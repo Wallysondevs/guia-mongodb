@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Padrões de Modelagem — receitas que já deram certo | Guia MongoDB</title>
+<meta name="description" content="Padrões de modelagem no MongoDB para iniciantes: atributos variáveis, valor calculado, subconjunto, referência estendida, versionamento de esquema e balde, com saídas reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Padrões de Modelagem</span></h1>
+
+<p class="intro">A <strong>Ana</strong> vende camisetas, canecas e adesivos. Cada produto tem atributos diferentes: a camiseta tem cor e tamanho; a caneca tem cor e capacidade; o adesivo tem só cor. Se ela criar um campo para cada atributo possível, a coleção vira uma planilha esburacada — e cada produto novo exige mudar o formulário. Existe uma saída: guardar os atributos como uma <strong>lista de pares</strong>. Essa receita tem nome — <strong>padrão de atributos</strong> — e faz parte de um catálogo de soluções que a comunidade do MongoDB bateu martelo ao longo de anos. Nesta aula você vai ver seis desses padrões com documentos reais, entender o problema que cada um resolve e o custo que cada um cobra.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um <strong>padrão de modelagem</strong> e por que ele não é regra obrigatória.</li>
+  <li>O <strong>padrão de atributos</strong> para produtos com campos variáveis.</li>
+  <li>Como consultar e indexar uma lista de pares <code>chave/valor</code>.</li>
+  <li>O <strong>padrão de valor calculado</strong>: guardar o total pronto e o risco de ele desatualizar.</li>
+  <li>O <strong>padrão de subconjunto</strong>: manter as últimas avaliações dentro do produto.</li>
+  <li>O <strong>padrão de referência estendida</strong>: copiar só o nome do cliente para o pedido.</li>
+  <li>O <strong>versionamento de esquema</strong>: dois formatos convivendo na mesma coleção.</li>
+  <li>Os padrões de <strong>balde</strong>, <strong>outlier</strong> e <strong>arquivo</strong> em uma frase cada.</li>
+  <li>Os três erros reais desta aula, incluindo um que não dá erro nenhum.</li>
+  <li>Uma tabela final para escolher o padrão pelo problema, não pelo nome bonito.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>). As coleções <code>modelos</code>, <code>produtos_avaliacoes</code>, <code>avaliacoes</code>, <code>pedidos_v2</code> e <code>baldes</code> foram criadas para esta aula. As caixas "Experimente" rodam no simulador do <code>mongosh</code>.</p>
+
+<hr>
+
+<h2>1. A ideia: os moldes do marceneiro</h2>
+
+<p>Numa marcenaria, o marceneiro tem moldes de papelão pendurados na parede: um para a gaveta, um para a porta do armário, um para a caixa de ferramentas. Ele não inventa a gaveta do zero a cada móvel — pega o molde que já funcionou e ajusta as medidas. O molde não é uma lei: se o cliente quer uma gaveta redonda, ele desenha outra coisa. Mas, para o problema comum, o molde economiza tempo e evita erro.</p>
+
+<p><strong>Padrões de modelagem</strong> são esses moldes. Cada um resolve um problema recorrente de desenho de documento: "meus campos variam demais", "preciso do total sem somar tudo toda vez", "a lista é grande mas eu só mostro os últimos", "o cliente muda de nome e eu quero o nome da época". Você reconhece o problema e aplica a receita — com o custo que ela tem.</p>
+
+<p>O catálogo que este guia segue é o do próprio MongoDB (os <em>Building with Patterns</em>), com nomes em inglês que você vai encontrar em blogs: <em>Attribute</em>, <em>Computed</em>, <em>Subset</em>, <em>Extended Reference</em>, <em>Schema Versioning</em>, <em>Bucket</em>, <em>Outlier</em>, <em>Archive</em>. Nesta aula você vê os seis mais usados num sistema pequeno.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na marcenaria</th><th>Na modelagem</th></tr>
+<tr><td>O molde pendurado na parede</td><td>O padrão de modelagem</td></tr>
+<tr><td>O problema que o molde resolve ("gaveta de 40 cm")</td><td>O requisito ("atributos variáveis por produto")</td></tr>
+<tr><td>Ajustar as medidas ao cliente</td><td>Adaptar o padrão ao seu volume de dados</td></tr>
+<tr><td>O molde não serve para tudo</td><td>O padrão tem custo e não é obrigatório</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Padrão de atributos: quando cada produto tem campos diferentes</h2>
+
+<p>A camiseta tem cor e tamanho. A caneca tem cor e capacidade. O adesivo tem cor e acabamento. Se cada atributo virar um campo, você cria <code>cor</code>, <code>tamanho</code>, <code>capacidade</code>, <code>acabamento</code> e mais vinte outros — e todo documento fica com a maioria dos campos vazia. Pior: cada atributo novo exige alterar o código que lê e grava.</p>
+
+<p>O padrão de atributos troca os campos por uma <strong>lista de pares</strong>: cada elemento é um documento com <code>chave</code> e <code>valor</code>. Os atributos passam a ser dados, não a estrutura do documento. Produto novo com atributo novo? Nenhuma alteração no código.</p>
+
+<pre class="file" data-file="atributos.js">db.modelos.insertMany([
+  { _id: 1, tipo: "camiseta", atributos: [ { chave: "cor", valor: "azul" }, { chave: "tamanho", valor: "M" } ] },
+  { _id: 2, tipo: "caneca", atributos: [ { chave: "cor", valor: "branco" }, { chave: "capacidade", valor: "300ml" } ] }
+])</pre>
+
+<dl class="anatomy">
+  <dt>tipo</dt><dd>o campo fixo, que existe em todo produto. É por ele que você filtra primeiro.</dd>
+  <dt>atributos</dt><dd>o array de pares. O nome costuma ser <code>atributos</code>, <code>specs</code> ou <code>caracteristicas</code>.</dd>
+  <dt>chave</dt><dd>o nome do atributo, como texto. Antes era um nome de campo; agora é um valor.</dd>
+  <dt>valor</dt><dd>o valor do atributo. Pode ser texto, número ou booleano — o tipo fica solto, o que é uma desvantagem (volta na seção 9).</dd>
+</dl>
+
+<pre class="term">loja> db.modelos.find({ atributos: { $elemMatch: { chave: "cor", valor: "azul" } } })
+[
+  {
+    _id: 1,
+    tipo: 'camiseta',
+    atributos: [
+      { chave: 'cor', valor: 'azul' },
+      { chave: 'tamanho', valor: 'M' }
+    ]
+  }
+]</pre>
+
+<p>O <code>$elemMatch</code> é obrigatório na prática: você quer o produto cujo <strong>mesmo par</strong> tem chave "cor" e valor "azul". Sem ele, o filtro casaria a chave de um par com o valor de outro — o erro que você viu na aula <a href="one-to-many.html">Um para Muitos</a>.</p>
+
+<div class="trymongosh" data-goal="cmd:elemMatch outre:valor: 'azul' semerro">
+<p class="try-task"><strong>Missão:</strong> traga o produto cujo atributo de <code>chave: "cor"</code> tem <code>valor: "azul"</code>, usando <code>$elemMatch</code>. O filtro inicial procura o texto solto <code>"azul"</code> dentro do array e não acha nada, porque os elementos são documentos.</p>
+<pre class="script" data-file="mongosh">db.modelos.drop();
+db.modelos.insertMany([ { _id: 1, tipo: "camiseta", atributos: [ { chave: "cor", valor: "azul" } ] }, { _id: 2, tipo: "caneca", atributos: [ { chave: "cor", valor: "branco" } ] } ]);
+db.modelos.find({ atributos: "azul" })</pre>
+<pre class="solucao" data-file="mongosh">db.modelos.drop();
+db.modelos.insertMany([ { _id: 1, tipo: "camiseta", atributos: [ { chave: "cor", valor: "azul" } ] }, { _id: 2, tipo: "caneca", atributos: [ { chave: "cor", valor: "branco" } ] } ]);
+db.modelos.find({ atributos: { $elemMatch: { chave: "cor", valor: "azul" } } })</pre>
+</div>
+
+<hr>
+
+<h2>3. Indexar a lista de pares</h2>
+
+<p>O padrão de atributos só é útil se a busca for rápida. A boa notícia: dá para criar um índice composto nos dois campos do array — <code>atributos.chave</code> e <code>atributos.valor</code>. É um índice <em>multikey</em> (várias chaves por documento), porque o campo é um array.</p>
+
+<pre class="file" data-file="indice-atributos.js">db.modelos.createIndex({ "atributos.chave": 1, "atributos.valor": 1 })</pre>
+
+<pre class="term">loja> db.modelos.createIndex({ "atributos.chave": 1, "atributos.valor": 1 })
+atributos.chave_1_atributos.valor_1</pre>
+
+<p>Um índice em dois campos <strong>do mesmo array</strong> é permitido e é exatamente o que o padrão precisa: o par chave/valor é indexado junto. O que não é permitido é indexar dois arrays <em>diferentes</em> do mesmo documento — o MongoDB não sabe emparelhar as posições e recusa a criação:</p>
+
+<pre class="file" data-file="paralelos.js">db.paralelos.createIndex({ "itens.produto": 1, tags: 1 })</pre>
+<pre class="out">MongoServerError: Index build failed: cad83f9a-41dd-4a7e-a8da-dbf7eeeb3f65: Collection loja.paralelos ( ef5887fc-3ba9-43c5-b8aa-7b908befd36a ) :: caused by :: collection scan stopped. totalRecords: 0; durationMillis: 1ms; phase: collection scan; collectionScanPosition: (None); readSource: kNoTimestamp :: caused by :: cannot index parallel arrays [tags] [itens]</pre>
+
+<p>A expressão final é a que importa: <code>cannot index parallel arrays [tags] [itens]</code>. Se você precisa indexar informações dos dois arrays, o desenho está pedindo uma coleção separada — não um índice.</p>
+
+<p>O custo: cada documento com três atributos gera três entradas no índice (ou mais, na combinação dos dois campos). O índice fica maior que um índice comum e é atualizado a cada escrita. Em troca, a busca "produtos azuis" deixa de varrer a coleção.</p>
+
+<hr>
+
+<h2>4. Padrão de valor calculado: o total pronto</h2>
+
+<p>Todo pedido tem itens, e o total é a soma de quantidade × preço. Você pode calcular isso em toda leitura — ou guardar o resultado no documento. Guardar é o <strong>padrão de valor calculado</strong> (computed): a leitura fica trivial, mas alguém precisa manter o número certo quando os itens mudam.</p>
+
+<pre class="file" data-file="calculado.js">db.pedidos_v2.findOne({ _id: 1 }, { total: 1, itens: 1 })
+
+db.pedidos_v2.aggregate([
+  { $match: { _id: 1 } },
+  { $project: {
+      total: 1,
+      calculado: { $sum: { $map: {
+        input: "$itens", as: "i",
+        in: { $multiply: ["$$i.qtd", "$$i.preco"] }
+      } } }
+  } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$project</dt><dd>o estágio que escolhe e calcula campos na saída; não altera o documento gravado.</dd>
+  <dt>$map</dt><dd>percorre o array <code>itens</code> e transforma cada elemento. A variável <code>$$i</code> é o item da vez.</dd>
+  <dt>$multiply</dt><dd>multiplica quantidade por preço de cada item, devolvendo um array de valores.</dd>
+  <dt>$sum</dt><dd>soma os valores do array produzido pelo <code>$map</code>. É o total calculado na hora.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos_v2.aggregate([{ $match: { _id: 1 } }, { $project: { total: 1, calculado: { $sum: { $map: { input: "$itens", as: "i", in: { $multiply: ["$$i.qtd", "$$i.preco"] } } } } } }])
+[ { _id: 1, total: 49.9, calculado: 49.9 } ]</pre>
+
+<p>Enquanto os dois números coincidem, o padrão está funcionando. A tentação é calcular só na leitura e nunca guardar; a outra tentação é guardar e nunca recalcular. O equilíbrio: guarde o total porque a tela do pedido é lida mil vezes e escrita uma; mas <strong>recalcule na mesma operação</strong> que altera o item.</p>
+
+<div class="warning">
+<strong>Valor calculado é dívida com juros</strong>
+<p>Se o total é gravado e alguém altera a quantidade sem atualizá-lo, o documento passa a mentir. O banco não percebe, a tela não percebe, e o relatório do mês fecha errado. A única defesa é disciplina de código — ou uma verificação periódica comparando o gravado com o calculado (seção 9).</p>
+</div>
+
+<hr>
+
+<h2>5. Padrão de subconjunto: as últimas avaliações dentro do produto</h2>
+
+<p>A tela do produto mostra a nota média e as três últimas avaliações. O produto pode ter 5 mil avaliações; trazer todas para mostrar três é desperdício. O <strong>padrão de subconjunto</strong> (subset) guarda no documento do produto um resumo — a média, o total e as últimas avaliações — e mantém a lista completa numa coleção à parte.</p>
+
+<pre class="file" data-file="subconjunto.js">db.produtos_avaliacoes.findOne(
+  { _id: 1 },
+  { nome: 1, media: 1, ultimas_avaliacoes: { $slice: -2 } }
+)</pre>
+
+<dl class="anatomy">
+  <dt>findOne</dt><dd>lê um documento só — o produto.</dd>
+  <dt>{ nome: 1, media: 1 }</dt><dd>projeção de inclusão: só esses campos (e o <code>_id</code>, que vem por padrão).</dd>
+  <dt>ultimas_avaliacoes</dt><dd>o campo do subconjunto, dentro do produto.</dd>
+  <dt>$slice: -2</dt><dd>corta o array: número negativo conta do fim, então traz os dois últimos elementos.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos_avaliacoes.findOne({ _id: 1 }, { nome: 1, media: 1, ultimas_avaliacoes: { $slice: -2 } })
+{
+  _id: 1,
+  nome: 'Camiseta',
+  media: 4.25,
+  ultimas_avaliacoes: [ { nota: 4, texto: 'boa' }, { nota: 3, texto: 'esperava mais' } ]
+}</pre>
+
+<p>A lista completa continua em <code>avaliacoes</code>, e a média pode ser recalculada com <code>$group</code> quando alguém publica uma avaliação nova. O subconjunto é uma <strong>cache</strong>: se ele atrasar um pouco, a página mostra uma avaliação velha por alguns segundos — algo aceitável. Já o total do pedido (seção 4) não pode atrasar: é dinheiro.</p>
+
+<div class="trymongosh" data-goal="outre:nota: 4 semerro">
+<p class="try-task"><strong>Missão:</strong> mostre só as <strong>duas últimas</strong> avaliações do produto, usando <code>$slice</code> com número negativo. O código inicial traz a primeira avaliação apenas.</p>
+<pre class="script" data-file="mongosh">db.produtos_avaliacoes.drop();
+db.produtos_avaliacoes.insertOne({ _id: 1, nome: "Camiseta", ultimas_avaliacoes: [ { nota: 5 }, { nota: 4 }, { nota: 3 } ] });
+db.produtos_avaliacoes.findOne({ _id: 1 }, { ultimas_avaliacoes: { $slice: 1 } })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos_avaliacoes.drop();
+db.produtos_avaliacoes.insertOne({ _id: 1, nome: "Camiseta", ultimas_avaliacoes: [ { nota: 5 }, { nota: 4 }, { nota: 3 } ] });
+db.produtos_avaliacoes.findOne({ _id: 1 }, { ultimas_avaliacoes: { $slice: -2 } })</pre>
+</div>
+
+<hr>
+
+<h2>6. Padrão de referência estendida: só o nome, por favor</h2>
+
+<p>O pedido precisa mostrar o nome do cliente. Referenciar custa uma segunda consulta; embutir o cliente inteiro custa espaço e duplicação. No meio do caminho existe o <strong>padrão de referência estendida</strong> (extended reference): copie <em>só os campos que a tela usa</em>, mantendo o <code>_id</code> para a ligação verdadeira.</p>
+
+<pre class="file" data-file="estendida.js">db.pedidos_v2.findOne({ _id: 2 })</pre>
+
+<pre class="term">loja> db.pedidos_v2.findOne({ _id: 2 })
+{
+  _id: 2,
+  versao: 2,
+  cliente: { nome: 'Bruno', id: 2 },
+  itens: [ { produto_id: 2, nome: 'Caneca', qtd: 2, preco: 29.9 } ],
+  total: 59.8,
+  moeda: 'BRL'
+}</pre>
+
+<p>O campo <code>cliente</code> guarda o nome e o <code>id</code>. O nome é a cópia; o <code>id</code> é a ligação. A tela do pedido mostra o nome sem consultar nada; quando precisa do endereço ou do e-mail, usa o <code>id</code>. É o mesmo raciocínio do preço copiado no item: você copia o mínimo, com um motivo, e guarda a chave para o resto.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo do cliente</th><th>Copiar para o pedido?</th><th>Por quê</th></tr>
+<tr><td><code>_id</code></td><td>Sim, sempre</td><td>é a ligação verdadeira</td></tr>
+<tr><td><code>nome</code></td><td>Sim, se a tela sempre mostra</td><td>evita uma consulta por pedido</td></tr>
+<tr><td><code>email</code></td><td>Não</td><td>só aparece na tela de detalhe</td></tr>
+<tr><td><code>endereco</code></td><td>Só o da entrega</td><td>precisa ficar congelado no tempo</td></tr>
+<tr><td><code>tags</code>, preferências</td><td>Não</td><td>mudam e não são lidas no pedido</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. Versionamento de esquema: dois formatos na mesma coleção</h2>
+
+<p>Um dia o formato do documento precisa mudar: <code>cliente: "Ana"</code> vira <code>cliente: { nome: "Ana", id: 1 }</code>. Você não pode parar o sistema para converter 2 milhões de documentos, e não pode quebrar o código antigo. O <strong>versionamento de esquema</strong> resolve com um campo <code>versao</code>: cada documento diz a que formato pertence, e o código sabe ler os dois.</p>
+
+<pre class="file" data-file="versao.js">db.pedidos_v2.find({}, { versao: 1, cliente: 1, total: 1 })</pre>
+
+<pre class="term">loja> db.pedidos_v2.find({}, { versao: 1, cliente: 1, total: 1 })
+[
+  { _id: 1, versao: 1, cliente: 'Ana', total: 49.9 },
+  { _id: 2, versao: 2, cliente: { nome: 'Bruno', id: 2 }, total: 59.8 }
+]</pre>
+
+<p>Os dois documentos convivem. O código novo escreve <code>versao: 2</code> e sabe ler o 1; a migração acontece aos poucos, em segundo plano (aula <a href="migracao.html">Mudando o Formato dos Documentos</a>). Quando não houver mais documentos na versão 1, o código antigo pode ser removido — e aí o campo <code>versao</code> pode até ficar, como documentação de quando o formato mudou.</p>
+
+<p>O custo é que todo código de leitura precisa tratar as duas formas. Se isso virar um <code>if</code> em vinte lugares, é hora de centralizar a conversão numa função única.</p>
+
+<div class="trymongosh" data-goal="out:moeda: 'BRL' semerro">
+<p class="try-task"><strong>Missão:</strong> mostre apenas os pedidos no formato <strong>novo</strong> (<code>versao: 2</code>), que têm o campo <code>moeda</code>. O filtro inicial traz os de versão 1.</p>
+<pre class="script" data-file="mongosh">db.pedidos_v2.drop();
+db.pedidos_v2.insertMany([ { _id: 1, versao: 1, cliente: "Ana", total: 49.9 }, { _id: 2, versao: 2, cliente: { nome: "Bruno", id: 2 }, total: 59.8, moeda: "BRL" } ]);
+db.pedidos_v2.find({ versao: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos_v2.drop();
+db.pedidos_v2.insertMany([ { _id: 1, versao: 1, cliente: "Ana", total: 49.9 }, { _id: 2, versao: 2, cliente: { nome: "Bruno", id: 2 }, total: 59.8, moeda: "BRL" } ]);
+db.pedidos_v2.find({ versao: 2 })</pre>
+</div>
+
+<hr>
+
+<h2>8. Balde, outlier e arquivo: os três que você vai encontrar</h2>
+
+<p>Faltam três padrões do catálogo. Eles não aparecem numa lojinha de camisetas, mas você vai topá-los em sistemas de log, sensores e relatórios.</p>
+
+<p><strong>Balde (bucket):</strong> em vez de um documento por leitura de sensor, um documento por hora ou por dia, com um array de leituras dentro. Reduz o número de documentos e o tamanho dos índices. O limite é o mesmo de sempre: 16 MB por documento — então o balde tem tamanho fixo (uma hora, cem leituras).</p>
+
+<pre class="file" data-file="balde.js">db.baldes.insertOne({ _id: "2025-03-01", leituras: [10, 12, 7] })
+
+db.baldes.aggregate([{ $project: { total: { $sum: "$leituras" }, quantas: { $size: "$leituras" } } }])</pre>
+
+<pre class="term">loja> db.baldes.aggregate([{ $project: { total: { $sum: "$leituras" }, quantas: { $size: "$leituras" } } }])
+[ { _id: '2025-03-01', total: 29, quantas: 3 } ]</pre>
+
+<p><strong>Outlier:</strong> a maioria dos documentos tem 10 avaliações; um livro famoso tem 50 mil. Em vez de aumentar o array de todos, você marca os fora da curva e guarda o excesso em documentos extras. <strong>Arquivo:</strong> documentos antigos saem da coleção principal para uma coleção de histórico, mantendo a principal pequena e rápida. Nos dois casos, o objetivo é o mesmo: impedir que o caso raro dite o desenho do caso comum.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Padrão</th><th>Problema que resolve</th><th>Custo</th></tr>
+<tr><td>Atributos</td><td>campos diferentes por documento</td><td>consulta com <code>$elemMatch</code>; tipo do valor fica solto</td></tr>
+<tr><td>Valor calculado</td><td>somar tudo em cada leitura</td><td>precisa recalcular na escrita</td></tr>
+<tr><td>Subconjunto</td><td>trazer lista grande para mostrar pouco</td><td>duas coleções para manter</td></tr>
+<tr><td>Referência estendida</td><td>uma consulta extra para mostrar o nome</td><td>cópia que pode ficar velha</td></tr>
+<tr><td>Versionamento</td><td>mudar o formato sem parar o sistema</td><td>código lê dois formatos por um tempo</td></tr>
+<tr><td>Balde</td><td>milhões de documentos minúsculos</td><td>um documento por período; limite de 16 MB</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os três casos abaixo foram reproduzidos no laboratório. Note que o terceiro é o mais perigoso: ele não produz mensagem nenhuma.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$set</code> no meio de um array, sem posição</strong>
+<p>Querer corrigir a chave de todos os pares de uma vez, sem dizer qual elemento:</p>
+<pre class="file" data-file="set-array.js">db.modelos.updateOne({ _id: 1 }, { $set: { "atributos.chave": "cor" } })</pre>
+<pre class="out">MongoServerError: Cannot create field 'chave' in element {atributos: [ { chave: "cor", valor: "azul" }, { chave: "tamanho", valor: "M" } ]}</pre>
+<p>Traduzindo: não dá para criar o campo <code>chave</code> dentro do array, porque o array não tem esse campo — quem tem são os elementos. A correção é indicar a posição (<code>"atributos.0.chave"</code>) ou usar o operador posicional <code>$[]</code>, que percorre todos os elementos (aula <a href="op-arrays.html">$push, $pull e $addToSet</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>$slice</code> com a sintaxe errada</strong>
+<p>Passar um array de um elemento só na projeção:</p>
+<pre class="file" data-file="slice.js">db.produtos_avaliacoes.find({}, { ultimas_avaliacoes: { $slice: [1] } })</pre>
+<pre class="out">MongoServerError: Invalid $slice syntax. The given syntax { $slice: [ 1 ] } did not match the find() syntax because :: Location31272: $slice array argument should be of form [skip, limit] :: The given syntax did not match the expression $slice syntax. :: caused by :: Expression $slice takes at least 2 arguments, and at most 3, but 1 were passed in.</pre>
+<p>A mensagem é comprida porque o MongoDB tentou as duas formas de <code>$slice</code> (a de projeção e a de expressão). O trecho que importa: <em>"array argument should be of form [skip, limit]"</em>. Para as duas últimas, use <code>$slice: -2</code>; para pular uma e pegar duas, <code>$slice: [1, 2]</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o total gravado ficou diferente do calculado</strong>
+<p>Alguém mudou a quantidade do item e esqueceu de atualizar o <code>total</code>:</p>
+<pre class="file" data-file="total.js">db.pedidos_v2.updateOne({ _id: 1 }, { $set: { "itens.0.qtd": 2 } })
+db.pedidos_v2.aggregate([{ $match: { _id: 1 } }, { $project: { total: 1, calculado: { $sum: { $map: { input: "$itens", as: "i", in: { $multiply: ["$$i.qtd", "$$i.preco"] } } } } } }])</pre>
+<pre class="out">[ { _id: 1, total: 49.9, calculado: 99.8 } ]</pre>
+<p>O <code>total</code> diz 49,90; a soma dos itens diz 99,80. Nenhum erro foi lançado, porque a gravação era válida. Para achar documentos assim em produção, compare os dois valores com <code>$expr</code> e <code>$ne</code> e rode a verificação de tempos em tempos. Depois, conserte com um <code>updateMany</code> que recalcula — assunto da aula <a href="dados-repetidos.html">Quando Repetir Dados</a>.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida: escolha pelo problema</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você percebeu que…</th><th>Padrão</th><th>Primeiro comando</th></tr>
+<tr><td>cada documento tem campos diferentes</td><td>Atributos</td><td><code>$elemMatch</code> + índice em <code>atributos.chave/valor</code></td></tr>
+<tr><td>a mesma soma é feita em toda leitura</td><td>Valor calculado</td><td><code>$project</code> com <code>$sum</code>/<code>$multiply</code> e <code>$set</code> na escrita</td></tr>
+<tr><td>a lista é grande e só os últimos importam</td><td>Subconjunto</td><td><code>$slice: -3</code></td></tr>
+<tr><td>a tela mostra um campo de outro documento</td><td>Referência estendida</td><td>copiar o campo + manter o <code>_id</code></td></tr>
+<tr><td>o formato vai mudar sem parar o sistema</td><td>Versionamento</td><td>campo <code>versao</code> + código que lê os dois</td></tr>
+<tr><td>há milhões de documentos minúsculos</td><td>Balde</td><td>um documento por período, com array</td></tr>
+<tr><td>alguns documentos são gigantes</td><td>Outlier</td><td>marcar o fora da curva e separar o excesso</td></tr>
+<tr><td>documentos antigos ninguém consulta</td><td>Arquivo</td><td>mover para coleção de histórico</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Para que serve o padrão de atributos?</p><label><input type="radio" name="q1"> para guardar atributos em campos fixos e iguais em todos os documentos</label><label><input type="radio" name="q1"> para guardar atributos variáveis como uma lista de pares chave/valor</label><label><input type="radio" name="q1"> para apagar atributos antigos</label><label><input type="radio" name="q1"> para criar índices automaticamente</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que <code>$slice: -2</code> faz numa projeção?</p><label><input type="radio" name="q2"> remove os dois últimos elementos do array gravado</label><label><input type="radio" name="q2"> inverte a ordem do array</label><label><input type="radio" name="q2"> devolve os dois últimos elementos do array</label><label><input type="radio" name="q2"> devolve os dois primeiros elementos</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual o risco do padrão de valor calculado?</p><label><input type="radio" name="q3"> o valor gravado ficar diferente do valor real se a escrita não o recalcular</label><label><input type="radio" name="q3"> o MongoDB recusar números decimais</label><label><input type="radio" name="q3"> o campo não poder ser indexado</label><label><input type="radio" name="q3"> o documento passar de 16 MB</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos_avaliacoes.findOne({ _id: 1 }, { ultimas_avaliacoes: { $slice: <input data-answer="-2"> } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Padrão de modelagem é uma receita para um problema recorrente — não uma regra obrigatória.</li>
+  <li><strong>Atributos</strong>: guarde os campos variáveis como uma lista de pares <code>{ chave, valor }</code> e consulte com <code>$elemMatch</code>.</li>
+  <li>O índice em <code>atributos.chave</code> + <code>atributos.valor</code> é multikey e acelera a busca; ocupa mais e pesa na escrita.</li>
+  <li><strong>Valor calculado</strong>: guarde o total para ler rápido, mas recalcule na mesma operação que altera os itens.</li>
+  <li><strong>Subconjunto</strong>: mantenha os últimos itens dentro do documento e a lista completa em outra coleção; <code>$slice: -2</code> mostra os dois últimos.</li>
+  <li><strong>Referência estendida</strong>: copie só os campos que a tela usa e mantenha o <code>_id</code> para o resto.</li>
+  <li><strong>Versionamento</strong>: um campo <code>versao</code> permite dois formatos convivendo durante a migração.</li>
+  <li><strong>Balde</strong>, <strong>outlier</strong> e <strong>arquivo</strong> controlam volume: agrupar por período, separar o caso raro e mover o antigo.</li>
+  <li>Três avisos reais: <code>Cannot create field</code> ao escrever no meio de um array, <code>Invalid $slice syntax</code> e o total que desatualiza <strong>sem erro nenhum</strong>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
