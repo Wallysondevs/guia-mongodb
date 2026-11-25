@@ -386,7 +386,7 @@ db.produtos.find({ categoria: "casa" }, { _id: 0, nome: 1, preco: 1 }).sort({ pr
 
 <p>Um composto em <code>tipo</code> e <code>codigo</code>: 36.864 bytes. Dois índices separados: 28.672 + 36.864 = 65.536 bytes. O composto ocupa <strong>quase a metade</strong> e, melhor ainda, responde a consultas que os dois simples <em>não</em> respondem bem (as que filtram e ordenam pelos dois campos). Não é mágica: o composto só substitui os simples quando as consultas sempre incluem o prefixo.</p>
 
-<p>As contas que importam:</p>
+<p>As contas que importam (e, para decidir entre um e outro com método, a aula <a href="indice-certo.html">Escolhendo o Índice Certo</a>, no nível 3):</p>
 
 <ul>
   <li><strong>espaço</strong>: cada índice é uma copia ordenada daquele campo (ou daqueles campos) — ocupa disco e, se couber, memória;</li>

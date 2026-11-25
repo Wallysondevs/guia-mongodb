@@ -433,7 +433,7 @@ loja> db.eventos.stats().indexSizes
 <p>Nesta máquina, inserir 2.000 documentos em sequência levou entre 7 e 14 segundos, com ou sem índices extras — a variação de uma rodada para outra foi maior que a diferença entre os casos. Ou seja: <strong>não use tempo de parede como prova</strong>. A prova do custo de escrita é estrutural (todo índice é atualizado em toda gravação) e aparece de verdade em coleções grandes e com muitos índices. O número que você pode conferir é o do <code>indexSizes</code>.</p>
 </div>
 
-<p>Daí a regra prática: <strong>índice é para a consulta que você faz o tempo todo</strong>. Uma consulta de relatório que roda uma vez por mês não merece índice; a busca que a loja faz a cada visita merece. Cada índice novo é uma promessa de leitura mais rápida paga com escrita mais lenta e disco ocupado.</p>
+<p>Daí a regra prática: <strong>índice é para a consulta que você faz o tempo todo</strong>. Uma consulta de relatório que roda uma vez por mês não merece índice; a busca que a loja faz a cada visita merece. Cada índice novo é uma promessa de leitura mais rápida paga com escrita mais lenta e disco ocupado. Quando a coleção tem muitos índices e você já não sabe qual manter, a aula <a href="indice-certo.html">Escolhendo o Índice Certo</a> (nível 3) é o próximo passo.</p>
 
 <div class="table-wrap">
 <table class="ref">
