@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instalando o MongoDB — o pacote, o PATH e a primeira subida | Guia MongoDB</title>
+<meta name="description" content="Instalação do MongoDB no Ubuntu sem susto: qual pacote baixar, conferir o sha256, extrair o .tgz, criar data e log, pôr no PATH, instalar o mongosh e conferir a versão.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Instalando o <span class="hl">MongoDB</span></h1>
+
+<p class="intro">A <strong>Ana</strong> decidiu: vai instalar o MongoDB no notebook dela para treinar antes de pensar em servidor. Ela abriu o site oficial, viu uma lista de pacotes com nomes enormes e fechou a aba. É normal: a página de downloads fala em <em>Ubuntu 24.04</em>, <em>x86_64</em>, <em>tgz</em>, <em>sha256</em> e <em>GPG</em>, e nada disso faz sentido na primeira vez. Nesta aula você vai instalar passo a passo, escolhendo o caminho mais simples e mais seguro para quem está aprendendo: baixar o pacote compactado, guardar tudo dentro da pasta pessoal e ligar o servidor à mão. Sem <code>sudo</code>, sem serviço do sistema e sem medo de estragar o computador.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Qual pacote baixar (versão, sistema e arquitetura) e por que existe mais de um.</li>
+  <li>O que vem dentro do arquivo e o que precisa ser baixado à parte.</li>
+  <li>Para que serve o <code>sha256</code> e como conferir.</li>
+  <li>Como extrair o <code>.tgz</code>, renomear a pasta e por que o nome gigante atrapalha.</li>
+  <li>O que são as pastas <code>data</code> e <code>log</code>, e por que o servidor exige a primeira.</li>
+  <li>O que é o <code>PATH</code> e por que <code>mongod: command not found</code> aparece mesmo com o arquivo ali.</li>
+  <li>Como instalar o <code>mongosh</code>, que vem em outro pacote.</li>
+  <li>Como provar que a instalação deu certo, com as duas versões e o primeiro comando.</li>
+  <li>Os três erros reais de instalação, com a mensagem que o terminal devolve.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas em <strong>Ubuntu 24.04.5 LTS</strong>, arquitetura <code>x86_64</code>, com o <strong>MongoDB 8.0.4</strong> e o <code>mongosh</code> 2.5.6 de verdade. O usuário é o da máquina fictícia da Ana: <code>ana</code>, com a pasta pessoal <code>/home/ana</code>. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador, para você testar comandos antes mesmo de instalar.</p>
+
+<hr>
+
+<h2>1. A ideia: o fichário chega desmontado</h2>
+
+<p>Comprar um fichário de aço pela internet é parecido com instalar um banco de dados. A caixa chega fechada, com as laterais soltas, os parafusos num saquinho e um papel de instruções. Nada está pronto: você escolhe o lugar da sala, monta as gavetas, aperta os parafusos e testa se a gaveta corre. Só então o fichário serve para alguma coisa.</p>
+
+<p>O MongoDB chega assim. O arquivo que você baixa é uma <strong>caixa compactada</strong> com os programas dentro. Ele não se instala sozinho, não aparece no menu de aplicativos e não cria atalho na área de trabalho. Você descompacta, escolhe a pasta, cria as pastas de dados e de registro, e liga o programa na mão quando quiser usar. Isso parece trabalho a mais — e é —, mas tem uma vantagem enorme para quem está aprendendo: <strong>nada é escondido do sistema</strong>. Se der errado, você descompacta de novo em outra pasta e pronto. Não tem instalação pela metade.</p>
+
+<p>O outro caminho, o do pacote <code>.deb</code> com <code>sudo apt install</code>, instala como serviço do sistema: o servidor sobe sozinho ao ligar o computador, e os arquivos ficam em pastas do sistema (<code>/var/lib/mongodb</code>, <code>/var/log/mongodb</code>). É o caminho de produção, e é o que você vai usar no dia em que tiver um servidor de verdade. Aqui, não: usamos a pasta pessoal, que é sua, não pede senha de administrador e é fácil de apagar se você quiser recomeçar.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na caixa do fichário</th><th>Na instalação do MongoDB</th></tr>
+<tr><td>O papel de instruções com o modelo</td><td>O nome do pacote: versão 8.0.4, Ubuntu 24.04, x86_64</td></tr>
+<tr><td>A chave de fenda</td><td>Os comandos <code>tar</code>, <code>mkdir</code>, <code>export</code></td></tr>
+<tr><td>O lugar escolhido na sala</td><td>A pasta <code>/home/ana/mongodb</code></td></tr>
+<tr><td>A gaveta onde ficam as fichas</td><td>A pasta <code>data</code>, o <code>--dbpath</code></td></tr>
+<tr><td>O caderno de ocorrências</td><td>A pasta <code>log</code>, com o arquivo <code>mongod.log</code></td></tr>
+<tr><td>Testar se a gaveta corre</td><td><code>mongod --version</code> e o primeiro <code>db.version()</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Antes de baixar: qual pacote é o seu</h2>
+
+<p>O site do MongoDB oferece dezenas de arquivos porque um banco de dados roda em muitos sistemas. Três escolhas definem o pacote certo:</p>
+
+<ul>
+  <li><strong>a versão</strong>: 8.0 é a atual. Versões têm número maior.menor.correção; este guia usa a <strong>8.0.4</strong>, e os comandos valem para toda a linha 8.0.</li>
+  <li><strong>o sistema</strong>: cada distribuição Linux tem seu pacote. No Ubuntu 24.04, o rótulo é <code>ubuntu2404</code>. Usar o pacote de outra versão costuma dar erro de biblioteca compartilhada.</li>
+  <li><strong>a arquitetura</strong>: <code>x86_64</code> é o processador comum de notebook e servidor; <code>aarch64</code> é o dos chips ARM (inclusive os Macs mais novos).</li>
+</ul>
+
+<p>Para descobrir os dois últimos, o terminal responde:</p>
+
+<pre class="file" data-file="terminal">uname -m
+. /etc/os-release; echo "$PRETTY_NAME"</pre>
+
+<pre class="term">$ uname -m
+x86_64
+$ . /etc/os-release; echo "$PRETTY_NAME"
+Ubuntu 24.04.5 LTS</pre>
+
+<p><code>uname -m</code> ("unix name, machine") devolve a arquitetura; o segundo comando lê o arquivo que descreve a distribuição e imprime o nome bonito. Com essas duas respostas, o nome do arquivo fica previsível: <code>mongodb-linux-x86_64-ubuntu2404-8.0.4.tgz</code>. Ele segue o padrão <code>mongodb-linux-ARQUITETURA-SISTEMA-VERSÃO.tgz</code>.</p>
+
+<div class="note">
+<strong>E o Windows ou o macOS?</strong>
+<p>O site oferece <code>.msi</code> para Windows e <code>.tgz</code> para macOS. Os conceitos desta aula são os mesmos — pasta de dados, pasta de log, servidor ligado à mão —, mas os comandos mudam. Este guia segue o Linux porque é o sistema da máquina da Ana e o mais comum em servidor.</p>
+</div>
+
+<hr>
+
+<h2>3. O que vem na caixa (e o que não vem)</h2>
+
+<p>Ao extrair, aparece uma pasta com o nome comprido do pacote. Dentro dela, o essencial:</p>
+
+<pre class="term">$ ls mongodb-linux-x86_64-ubuntu2404-8.0.4
+LICENSE-Community.txt
+MPL-2
+README
+THIRD-PARTY-NOTICES
+bin
+$ ls mongodb-linux-x86_64-ubuntu2404-8.0.4/bin
+install_compass
+mongod
+mongos
+</pre>
+
+<p>Só três programas, e dois deles você talvez nunca use. O <code>mongod</code> é o <strong>servidor</strong> — o que interessa. O <code>mongos</code> é o roteador de <em>sharding</em>, usado quando o banco é dividido entre várias máquinas; não é assunto deste nível. O <code>install_compass</code> instala o Compass, a interface gráfica, que é opcional. Repare no que <strong>não</strong> está lá: o <code>mongosh</code>. O console é um programa separado, com pacote próprio, e é o assunto da seção 8.</p>
+
+<p>As ferramentas de exportação e backup (<code>mongodump</code>, <code>mongoexport</code>, <code>bsondump</code>) também vêm em um terceiro pacote, chamado <strong>MongoDB Database Tools</strong>. Você não precisa dele para aprender o básico; a aula de exportação mostra quando baixar.</p>
+
+<pre class="term">$ du -sh mongodb-linux-x86_64-ubuntu2404-8.0.4
+368M    mongodb-linux-x86_64-ubuntu2404-8.0.4
+$ du -h mongodb-linux-x86_64-ubuntu2404-8.0.4/bin/mongod
+208M    mongodb-linux-x86_64-ubuntu2404-8.0.4/bin/mongod</pre>
+
+<p>O <code>du -sh</code> (<em>disk usage</em>, "uso de disco") mostra o tamanho da pasta, e o <code>-h</code> pede "humano", em MiB em vez de bytes. O servidor ocupa 208 MB e a pasta extraída inteira, 368 MB. É grande porque o binário traz o motor de armazenamento, o suporte a rede e o código de compressão juntos, sem depender de bibliotecas do sistema.</p>
+
+<hr>
+
+<h2>4. Passo 1: baixar e conferir o <code>sha256</code></h2>
+
+<p>Baixe o arquivo pela página oficial de downloads do MongoDB, na aba <em>MongoDB Community Server</em>, escolhendo versão 8.0.4, Ubuntu 24.04 e x86_64. O download tem cerca de <strong>95 MB</strong>. Quando terminar, o arquivo estará na sua pasta de downloads.</p>
+
+<p>Agora vem o passo que quase todo mundo pula e que vale ouro: <strong>conferir a impressão digital</strong> do arquivo. O site publica um texto chamado <code>sha256</code>, uma sequência de 64 caracteres que é o "resumo" do conteúdo. Se o seu arquivo tiver o mesmo resumo, ele chegou inteiro e é o oficial; se tiver outro, o download corrompeu ou alguém trocou o arquivo no caminho.</p>
+
+<pre class="file" data-file="terminal">sha256sum mongodb-linux-x86_64-ubuntu2404-8.0.4.tgz</pre>
+
+<pre class="term">$ sha256sum mongodb-linux-x86_64-ubuntu2404-8.0.4.tgz
+ef141c0827e8c39b8635f388e7ed1895b2adef6bb58cc3126ebe7898d18920bb  mongodb-linux-x86_64-ubuntu2404-8.0.4.tgz</pre>
+
+<p>O <code>sha256sum</code> lê o arquivo e calcula o resumo; os dois espaços no fim separam o resumo do nome do arquivo. Compare <strong>caractere por caractere</strong> com o que está no site. Uma letra diferente é sinal de problema: baixe de novo. Esse hábito custa dez segundos e evita desde um arquivo truncado até um programa modificado por terceiros.</p>
+
+<div class="tip">
+<strong>Por que não instalar pelo <code>apt</code>?</strong>
+<p>O caminho oficial com <code>apt</code> usa uma chave GPG e faz a verificação por você, o que é mais seguro a longo prazo. Ele exige <code>sudo</code> e cria um serviço do sistema. Para aprender, o <code>.tgz</code> é melhor porque tudo fica visível e você desfaz com um <code>rm -rf</code>. Quando o banco for servir a loja de verdade, use o caminho do <code>apt</code> ou o Atlas.</p>
+</div>
+
+<hr>
+
+<h2>5. Passo 2: extrair e escolher onde morar</h2>
+
+<p>Extrair é descompactar. O comando é o <code>tar</code>, e as letras contam o que ele faz: <code>x</code> de <em>extract</em> (extrair), <code>z</code> de <em>gzip</em> (o formato de compressão), <code>f</code> de <em>file</em> (o arquivo vem a seguir).</p>
+
+<pre class="file" data-file="terminal">tar -xzf mongodb-linux-x86_64-ubuntu2404-8.0.4.tgz
+ls</pre>
+
+<pre class="term">$ tar -xzf mongodb-linux-x86_64-ubuntu2404-8.0.4.tgz
+$ ls
+mongodb-linux-x86_64-ubuntu2404-8.0.4
+mongodb-linux-x86_64-ubuntu2404-8.0.4.tgz</pre>
+
+<p>Repare: o <code>tar</code> <strong>não imprimiu nada</strong>. No terminal, silêncio é sucesso — se tivesse dado erro, apareceria uma mensagem. O <code>ls</code> confirma que a pasta apareceu. Agora renomeie para um nome curto, porque você vai digitar esse caminho muitas vezes:</p>
+
+<pre class="file" data-file="terminal">mv mongodb-linux-x86_64-ubuntu2404-8.0.4 mongodb
+mkdir -p mongodb/data mongodb/log
+ls mongodb</pre>
+
+<pre class="term">$ mv mongodb-linux-x86_64-ubuntu2404-8.0.4 mongodb
+$ mkdir -p mongodb/data mongodb/log
+$ ls mongodb
+LICENSE-Community.txt
+MPL-2
+README
+THIRD-PARTY-NOTICES
+bin
+data
+log</pre>
+
+<p><code>mv</code> é "mover"; com dois nomes, ele renomeia. <code>mkdir -p</code> cria a pasta e as subpastas de uma vez, e o <code>-p</code> evita erro se ela já existir. A pasta <code>data</code> é onde o servidor vai gravar os arquivos do banco; a pasta <code>log</code>, onde ele escreve o diário do que aconteceu. Separar as duas é hábito de gente grande: quando algo dá errado, o log é o primeiro lugar a olhar, e ele não se mistura com os dados.</p>
+
+<hr>
+
+<h2>6. Passo 3: o <code>PATH</code>, ou por que o comando "não existe"</h2>
+
+<p>Ao digitar <code>mongod</code>, o terminal não procura em todo o disco: ele percorre uma lista de pastas chamada <code>PATH</code>. Se o programa não estiver em nenhuma delas, responde <code>command not found</code> — mesmo que o arquivo esteja ali do lado. É a confusão número um de quem instala à mão.</p>
+
+<pre class="file" data-file="terminal">export PATH="$HOME/mongodb/bin:$PATH"
+which mongod</pre>
+
+<pre class="term">$ mongod --version
+bash: mongod: command not found
+$ export PATH="$HOME/mongodb/bin:$PATH"
+$ which mongod
+/home/ana/mongodb/bin/mongod</pre>
+
+<p>O <code>export PATH="$HOME/mongodb/bin:$PATH"</code> quer dizer: "coloque a pasta dos programas do MongoDB <strong>na frente</strong> da lista atual". O <code>$PATH</code> no fim preserva as pastas que já estavam lá; sem ele, você perderia <code>ls</code>, <code>cat</code> e todo o resto até fechar o terminal. O <code>$HOME</code> é a sua pasta pessoal — a mesma coisa que <code>/home/ana</code>, escrita de um jeito que funciona para qualquer usuário.</p>
+
+<p>O <code>which</code> ("qual") responde onde está o programa que o terminal vai executar. É o teste rápido de que o <code>PATH</code> pegou. Mas atenção ao detalhe que pega todo mundo: o <code>export</code> vale <strong>só para a janela atual</strong>. Feche o terminal, abra de novo, e o comando some. Para valer sempre, ponha a linha no arquivo de configuração do shell:</p>
+
+<pre class="file" data-file="terminal">echo 'export PATH="$HOME/mongodb/bin:$PATH"' &gt;&gt; ~/.bashrc
+source ~/.bashrc</pre>
+
+<p>O <code>echo</code> imprime o texto; o <code>&gt;&gt;</code> manda a saída para o <strong>fim</strong> do arquivo <code>~/.bashrc</code> (um <code>&gt;</code> só apagaria o arquivo inteiro — cuidado). O <code>~</code> é atalho para a pasta pessoal. O <code>source</code> relê o arquivo na janela atual, sem precisar fechar e abrir. A partir daí, todo terminal novo já conhece o <code>mongod</code>.</p>
+
+<div class="warning">
+<strong>O <code>PATH</code> não instala nada</strong>
+<p>Se o <code>which mongod</code> não devolve nada, o problema é o caminho, e não o programa. Confira se a pasta existe com <code>ls ~/mongodb/bin</code> e se você escreveu <code>bin</code> no fim do <code>PATH</code>. Um espaço a mais antes do <code>$HOME</code> ou uma aspa faltando fazem a linha inteira falhar em silêncio.</p>
+</div>
+
+<hr>
+
+<h2>7. Passo 4: instalar o <code>mongosh</code>, que vem separado</h2>
+
+<p>O console é um programa à parte, com versão própria e pacote próprio. Baixe o <code>mongosh</code> na mesma página de downloads, na aba <em>MongoDB Shell</em>, e escolha <code>linux-x64</code>. O arquivo tem cerca de 84 MB e o nome segue o padrão <code>mongosh-2.5.6-linux-x64.tgz</code>.</p>
+
+<pre class="file" data-file="terminal">tar -xzf mongosh-2.5.6-linux-x64.tgz
+mv mongosh-2.5.6-linux-x64/bin/mongosh ~/mongodb/bin/
+mongosh --version</pre>
+
+<pre class="term">$ tar -xzf mongosh-2.5.6-linux-x64.tgz
+$ mv mongosh-2.5.6-linux-x64/bin/mongosh ~/mongodb/bin/
+$ mongosh --version
+2.5.6</pre>
+
+<p>Mover o executável para a mesma pasta <code>bin</code> do servidor resolve o <code>PATH</code> de uma vez: as duas pastas já estão na lista. A resposta <code>2.5.6</code> é a prova de que o console está pronto. Note que a versão do <code>mongosh</code> <strong>não</strong> acompanha a do servidor — 2.5.6 é o console, 8.0.4 é o banco. Eles conversam entre si porque o protocolo é estável, e é por isso que você pode atualizar um sem o outro.</p>
+
+<div class="note">
+<strong>Versões diferentes de propósito</strong>
+<p>O <code>mongosh</code> é escrito em Node.js e serve para falar com várias versões de servidor. Já o <code>mongod</code> é o banco em si. Quando você ler "mongosh 2.5.6 contra MongoDB 8.0.4", está lendo o console e o servidor — dois programas, duas numerações.</p>
+</div>
+
+<hr>
+
+<h2>8. Passo 5: a primeira subida e o primeiro comando</h2>
+
+<p>Hora de ligar o servidor. O comando tem quatro partes, e cada uma resolve um problema:</p>
+
+<pre class="file" data-file="terminal">mongod --dbpath ~/mongodb/data \
+       --logpath ~/mongodb/log/mongod.log \
+       --bind_ip 127.0.0.1 --fork</pre>
+
+<dl class="anatomy">
+  <dt>mongod</dt><dd>o programa servidor. Sem argumento nenhum ele tenta usar <code>/data/db</code>, que não existe na maioria dos computadores — e aí falha.</dd>
+  <dt>--dbpath</dt><dd>a <strong>pasta dos dados</strong>. É onde ficam os arquivos do banco. Se a pasta não existir, o servidor recusa subir; ele não cria por você.</dd>
+  <dt>--logpath</dt><dd>o <strong>arquivo de log</strong>. Em vez de encher o terminal, o servidor escreve o diário nesse arquivo. Sem ele, cada mensagem aparece na tela e o terminal fica preso.</dd>
+  <dt>--bind_ip 127.0.0.1</dt><dd>o endereço em que o servidor aceita conexões. <code>127.0.0.1</code> é "só esta máquina": ninguém da rede entra. Sem esse argumento, versões antigas escutavam em tudo; hoje o padrão já é local, mas escrever deixa claro.</dd>
+  <dt>--fork</dt><dd>"solte o processo em segundo plano e me devolva o terminal". Sem ele, o <code>mongod</code> ocupa a janela até você apertar <kbd>Ctrl</kbd>+<kbd>C</kbd>.</dd>
+</dl>
+
+<pre class="term">$ mongod --dbpath ~/mongodb/data --logpath ~/mongodb/log/mongod.log --bind_ip 127.0.0.1 --fork
+about to fork child process, waiting until server is ready for connections.
+forked process: 107970
+child process started successfully, parent exiting</pre>
+
+<p>Três linhas e o terminal de volta. <code>forked process: 107970</code> é o número do processo (o "pid") do servidor que ficou rodando; <code>child process started successfully</code> quer dizer que ele abriu a porta e está pronto. Se algo tivesse dado errado, a última linha diria <code>ERROR: child process failed</code> — e o motivo estaria no arquivo de log (seção 10).</p>
+
+<p>Agora o teste final, com dois comandos: pergunte a versão do servidor e confirme que o banco responde.</p>
+
+<pre class="file" data-file="terminal">mongosh --quiet --eval 'db.version()'
+mongosh --quiet --eval 'show dbs'</pre>
+
+<pre class="term">$ mongosh --quiet --eval 'db.version()'
+8.0.4
+$ mongosh --quiet --eval 'show dbs'
+admin   40.00 KiB
+config  12.00 KiB
+local   40.00 KiB
+loja    24.00 KiB</pre>
+
+<p>Se apareceu <code>8.0.4</code>, a instalação está completa: o console achou o servidor, o servidor respondeu, e o banco <code>loja</code> já tem dados porque a Ana rodou o <code>seed.js</code> do guia. Num banco recém-instalado, o <code>show dbs</code> mostraria só <code>admin</code>, <code>config</code> e <code>local</code> — e o <code>loja</code> apareceria no primeiro <code>insertOne()</code>.</p>
+
+<div class="trymongosh" data-goal="cmd:version\(\);;outre:^8\.0\.\d+\s*$">
+<p class="try-task"><strong>Missão:</strong> abaixo o código mostra o banco atual. Peça a <strong>versão do servidor</strong> e clique em Rodar: a resposta tem de ser <code>8.0.4</code>.</p>
+<pre class="script" data-file="mongosh">db</pre>
+<pre class="solucao" data-file="mongosh">db.version()</pre>
+</div>
+
+<hr>
+
+<h2>9. Sem <code>sudo</code>, sem serviço: como conviver com isso</h2>
+
+<p>Neste caminho, o servidor <strong>não sobe sozinho</strong> quando você liga o notebook. Ele é um programa como qualquer outro: você inicia quando quer usar e para quando termina. É o preço de não instalar como serviço. Três consequências práticas:</p>
+
+<ol>
+  <li><strong>Ele não está lá depois de reiniciar.</strong> Se o <code>mongosh</code> responder <code>ECONNREFUSED</code>, provavelmente você só esqueceu de subir o servidor. Rode o comando da seção 8 de novo.</li>
+  <li><strong>Um servidor por pasta de dados.</strong> Dois <code>mongod</code> apontando para o mesmo <code>--dbpath</code> brigam pelo arquivo de trava e o segundo não sobe. Para treinar em paralelo, use outra pasta e outra porta.</li>
+  <li><strong>O log é seu amigo.</strong> Toda vez que o servidor não subir, leia as últimas linhas de <code>~/mongodb/log/mongod.log</code>. A mensagem de erro de verdade está lá, e não na tela.</li>
+</ol>
+
+<p>Quando o banco for servir de verdade, o caminho é outro: instalar com <code>apt</code> e deixar o <code>systemd</code> cuidar do processo — subir no boot, reiniciar se cair, girar o log. Isso exige <code>sudo</code> e é o assunto da aula "MongoDB como serviço", no nível 2. Para aprender e para a lojinha da Ana, o servidor à mão é suficiente e mais didático.</p>
+
+<div class="trymongosh" data-goal="cmd:show\s+dbs;;outre:^admin\s">
+<p class="try-task"><strong>Missão:</strong> o servidor acabou de subir. Liste os <strong>bancos</strong> para provar que ele responde, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db</pre>
+<pre class="solucao" data-file="mongosh">show dbs</pre>
+</div>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>As três mensagens abaixo saíram do terminal do Ubuntu 24.04 com o pacote 8.0.4. Duas são do <code>bash</code> e uma é do <code>tar</code> — repare que nenhuma culpa o MongoDB.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>mongod: command not found</code></strong>
+<p>O arquivo está em <code>~/mongodb/bin/mongod</code>, mas o terminal não sabe onde procurar.</p>
+<pre class="file" data-file="terminal">mongod --version</pre>
+<pre class="out">bash: mongod: command not found</pre>
+<p>"Comando não encontrado". Quem fala é o <code>bash</code>, o interpretador do terminal, e não o MongoDB: ele percorreu as pastas do <code>PATH</code> e não achou nada com esse nome. <strong>Como consertar:</strong> <code>export PATH="$HOME/mongodb/bin:$PATH"</code> e confira com <code>which mongod</code>. Se funcionar só naquela janela, falta a linha no <code>~/.bashrc</code> (seção 6).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>./bin/mongod: No such file or directory</code></strong>
+<p>Aqui o caminho está errado: você está em <code>/home/ana</code> e o programa está dentro da pasta <code>mongodb</code>.</p>
+<pre class="file" data-file="terminal">./bin/mongod --version</pre>
+<pre class="out">bash: ./bin/mongod: No such file or directory</pre>
+<p>O <code>./</code> quer dizer "nesta pasta". Como não existe <code>bin</code> dentro de <code>/home/ana</code>, o <code>bash</code> avisa. A mensagem confunde porque o arquivo <em>existe</em> — só não ali. <strong>Como consertar:</strong> use o caminho completo (<code>~/mongodb/bin/mongod</code>) ou entre na pasta certa com <code>cd ~/mongodb</code> antes. Se o <code>PATH</code> estiver configurado, basta <code>mongod</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o nome do arquivo com a versão errada</strong>
+<p>A Ana copiou o comando de um tutorial antigo, que baixava a 8.0.2, e não conferiu o nome do arquivo que estava na pasta:</p>
+<pre class="file" data-file="terminal">tar -xzf mongodb-linux-x86_64-ubuntu2404-8.0.2.tgz</pre>
+<pre class="out">tar (child): mongodb-linux-x86_64-ubuntu2404-8.0.2.tgz: Cannot open: No such file or directory
+tar (child): Error is not recoverable: exiting now
+tar: Child returned status 2</pre>
+<p>"Não foi possível abrir: arquivo ou pasta inexistente". O <code>tar</code> chama um processo filho (<em>child</em>) para descompactar, esse filho não acha o arquivo, e o pai encerra. O <code>status 2</code> é o código de saída — diferente de zero quer dizer erro. <strong>Como consertar:</strong> use <code>ls</code> para ver o nome exato e, se quiser economizar digitação, aperte <kbd>Tab</kbd> depois de digitar as primeiras letras: o terminal completa o nome sozinho.</p>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Passo</th><th>Comando</th><th>Como saber que deu certo</th></tr>
+<tr><td>ver arquitetura e sistema</td><td><code>uname -m</code> e <code>. /etc/os-release; echo "$PRETTY_NAME"</code></td><td><code>x86_64</code> e <code>Ubuntu 24.04…</code></td></tr>
+<tr><td>conferir o download</td><td><code>sha256sum arquivo.tgz</code></td><td>64 caracteres iguais aos do site</td></tr>
+<tr><td>extrair</td><td><code>tar -xzf arquivo.tgz</code></td><td>nada impresso; a pasta aparece no <code>ls</code></td></tr>
+<tr><td>encurtar o nome</td><td><code>mv pasta-comprida mongodb</code></td><td><code>ls mongodb</code> mostra <code>bin</code></td></tr>
+<tr><td>criar dados e log</td><td><code>mkdir -p mongodb/data mongodb/log</code></td><td>as duas pastas no <code>ls</code></td></tr>
+<tr><td>pôr no PATH</td><td><code>export PATH="$HOME/mongodb/bin:$PATH"</code></td><td><code>which mongod</code> mostra o caminho</td></tr>
+<tr><td>tornar permanente</td><td><code>echo 'export PATH=…' &gt;&gt; ~/.bashrc</code></td><td>terminal novo já acha o comando</td></tr>
+<tr><td>conferir o servidor</td><td><code>mongod --version</code></td><td><code>db version v8.0.4</code></td></tr>
+<tr><td>conferir o console</td><td><code>mongosh --version</code></td><td><code>2.5.6</code></td></tr>
+<tr><td>subir o servidor</td><td><code>mongod --dbpath … --logpath … --fork</code></td><td><code>child process started successfully</code></td></tr>
+<tr><td>testar de ponta a ponta</td><td><code>mongosh --quiet --eval 'db.version()'</code></td><td><code>8.0.4</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Para que serve o <code>--dbpath</code>?</p><label><input type="radio" name="q1"> para escolher a porta em que o servidor escuta</label><label><input type="radio" name="q1"> para dizer em que pasta o servidor grava os arquivos do banco</label><label><input type="radio" name="q1"> para baixar o pacote do MongoDB</label><label><input type="radio" name="q1"> para instalar o <code>mongosh</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que o <code>--fork</code> faz?</p><label><input type="radio" name="q2"> duplica o banco de dados</label><label><input type="radio" name="q2"> separa a pasta de log da pasta de dados</label><label><input type="radio" name="q2"> manda o servidor rodar em segundo plano e devolve o terminal</label><label><input type="radio" name="q2"> cria uma cópia de segurança</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Apareceu <code>bash: mongod: command not found</code>. Qual é a causa mais provável?</p><label><input type="radio" name="q3"> a pasta <code>bin</code> do MongoDB não está no <code>PATH</code></label><label><input type="radio" name="q3"> o servidor está desligado</label><label><input type="radio" name="q3"> o banco <code>loja</code> não existe</label><label><input type="radio" name="q3"> o <code>mongosh</code> está em outra versão</label></div>
+
+<div class="exercise"><h2>Complete o código</h2>
+<p>Complete o comando que descompacta o pacote <code>.tgz</code>:</p>
+<div class="ex-code">tar -<input data-answer="xzf" aria-label="opções do tar"> mongodb-linux-x86_64-ubuntu2404-8.0.4.tgz</div>
+</div>
+
+<div class="trymongosh" data-goal="cmd:stats\(\);;out:storageSize">
+<p class="try-task"><strong>Missão final:</strong> o servidor está no ar e guardando o banco <code>loja</code>. Peça o <strong>resumo do banco</strong> (o comando que mostra coleções, documentos e bytes) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">show collections</pre>
+<pre class="solucao" data-file="mongosh">db.stats()</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O pacote certo tem três informações no nome: versão, sistema e arquitetura — <code>mongodb-linux-x86_64-ubuntu2404-8.0.4.tgz</code>.</li>
+  <li>Confira o <code>sha256</code> antes de extrair; 64 caracteres iguais aos do site significam download íntegro.</li>
+  <li><code>tar -xzf</code> extrai em silêncio: sucesso é não imprimir nada. Depois, <code>mv</code> encurta o nome.</li>
+  <li>O servidor precisa de uma pasta de dados (<code>--dbpath</code>) que já exista e de uma pasta de log (<code>--logpath</code>).</li>
+  <li><code>command not found</code> é problema de <code>PATH</code>, não de instalação; <code>export</code> vale só na janela atual, <code>~/.bashrc</code> vale sempre.</li>
+  <li>O <code>mongosh</code> é um pacote separado, com versão própria (2.5.6) e diferente do servidor (8.0.4).</li>
+  <li><code>--fork</code> devolve o terminal; sem ele, o servidor ocupa a janela até <kbd>Ctrl</kbd>+<kbd>C</kbd>.</li>
+  <li>O teste final é <code>mongosh --quiet --eval 'db.version()'</code>: se responde <code>8.0.4</code>, está tudo ligado.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

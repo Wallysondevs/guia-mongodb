@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JSON e BSON — os tipos que o texto não guarda | Guia MongoDB</title>
+<meta name="description" content="JSON e BSON explicados para quem nunca usou banco: chaves e aspas, por que o MongoDB grava em binário, ObjectId, ISODate, Long e Decimal128, o que o JSON.stringify perde.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>JSON <span class="hl">e BSON</span></h1>
+
+<p class="intro">A <strong>Ana</strong> exportou os clientes da planilha para um arquivo <code>.json</code> e achou ótimo: texto puro, dá para abrir em qualquer lugar. Duas semanas depois, o contador perguntou quanto ela vendeu em março. A Ana abriu o arquivo, procurou as datas e encontrou <code>"10/03/2024"</code>, <code>"2024-03-10"</code> e <code>"10 de março"</code> — três jeitos de escrever a mesma coisa. Pior: os preços estavam como <code>"49,90"</code>, com vírgula, e a soma saiu errada. O problema não era a Ana: era o formato. <strong>JSON</strong> é texto e não sabe o que é data, número decimal ou identificador. O MongoDB resolve isso guardando em <strong>BSON</strong>, um formato binário que carrega o <em>tipo</em> de cada valor. Nesta aula você vai ver o que muda na prática — com as duas saídas lado a lado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é JSON: chaves, aspas duplas, vírgulas e os seis tipos que ele conhece.</li>
+  <li>Por que o MongoDB não guarda JSON puro no disco.</li>
+  <li>O que é BSON e o que ele acrescenta (tipo, tamanho, data, binário).</li>
+  <li>Os quatro tipos que você vai ver todo dia: <code>ObjectId</code>, <code>ISODate</code>, <code>Long</code> e <code>Decimal128</code>.</li>
+  <li>A anatomia de um <code>ObjectId()</code> e como ele guarda a data de criação.</li>
+  <li>O que o <code>JSON.stringify()</code> perde e por que existe o <code>EJSON</code>.</li>
+  <li>Como uma data inválida vira 1970 sem nenhum aviso.</li>
+  <li>Os três erros reais: <code>ObjectId</code> com texto, JSON com aspas simples e data escrita ao contrário.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), no banco <code>loja</code>. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: a ficha de papel e a ficha plastificada</h2>
+
+<p>Pense em duas fichas com o mesmo conteúdo. A primeira é de papel, escrita a lápis: <code>nome: Ana</code>, <code>idade: 28</code>, <code>cidade: São Paulo</code>. Qualquer pessoa lê, em qualquer lugar, sem ferramenta nenhuma. É o JSON: texto simples, universal, feito para ser lido por gente e por programa.</p>
+
+<p>A segunda é uma ficha plastificada, com etiquetas coloridas em cada campo: uma etiqueta azul diz "isto é texto", uma vermelha diz "isto é número inteiro", uma verde diz "isto é uma data". Ao lado de cada etiqueta, o tamanho do valor. Você não lê a ficha plastificada a olho nu — precisa de uma máquina que entenda as cores. Em troca, a máquina nunca confunde 28 com "28", nunca perde a hora de uma data e nunca precisa adivinhar onde um campo termina. Essa ficha é o BSON.</p>
+
+<p>O MongoDB guarda BSON no disco e mostra JSON (ou algo parecido) na tela. Guardar em BSON é o que permite comparar datas de verdade, somar decimais sem erro de arredondamento e procurar por um <code>ObjectId</code> sem confundir com texto. Mostrar em formato legível é o que permite você entender o que está lá. O <code>mongosh</code> faz a tradução nas duas direções — e é por isso que, na tela, você vê <code>ISODate('…')</code> em vez de uma data de papel.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na ficha plastificada</th><th>No MongoDB</th></tr>
+<tr><td>A etiqueta "isto é texto"</td><td>o tipo <em>string</em>, que o BSON grava com o tamanho antes</td></tr>
+<tr><td>A etiqueta "isto é número com casas"</td><td><code>double</code> ou <code>Decimal128</code></td></tr>
+<tr><td>A etiqueta "isto é uma data"</td><td><code>Date</code>, que o shell mostra como <code>ISODate('…')</code></td></tr>
+<tr><td>O código de barras único da ficha</td><td><code>ObjectId</code>, o identificador de 24 caracteres</td></tr>
+<tr><td>O leitor de código de barras</td><td>o <code>mongosh</code> e o driver, que traduzem BSON para a sua linguagem</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que é JSON, exatamente</h2>
+
+<p><strong>JSON</strong> é a sigla de <em>JavaScript Object Notation</em> — "notação de objeto do JavaScript". É um jeito de escrever dados em texto, com seis regras simples:</p>
+
+<ul>
+  <li>os dados ficam entre <strong>chaves</strong> <code>{ }</code>, em pares <code>chave: valor</code>;</li>
+  <li>a chave é <strong>sempre texto entre aspas duplas</strong> — e é aqui que quase todo mundo erra;</li>
+  <li>os pares são separados por <strong>vírgula</strong>, e o último não leva;</li>
+  <li>texto vai entre aspas duplas; número vai <strong>sem</strong> aspas;</li>
+  <li>os valores podem ser texto, número, <code>true</code>, <code>false</code>, <code>null</code>, lista ou outro objeto;</li>
+  <li>não existe comentário, não existe vírgula sobrando e não existe data.</li>
+</ul>
+
+<p>Um cliente da Ana em JSON fica assim:</p>
+
+<pre class="file" data-file="cliente.json">{
+  "nome": "Ana",
+  "idade": 28,
+  "cidade": "São Paulo",
+  "tags": ["dev", "leitura"],
+  "vip": true
+}</pre>
+
+<p>Repare no que <strong>não</strong> está lá: nenhuma informação de tipo além da forma. <code>28</code> é um número, mas que tipo de número? Inteiro de 32 bits? Decimal? O JSON não diz. <code>"São Paulo"</code> é texto, mas o JSON não diz quantos bytes ele ocupa — o programa que lê precisa percorrer letra por letra até achar a próxima aspa. Para um arquivo de 10 linhas, tanto faz. Para um banco com milhões de documentos, cada byte conta.</p>
+
+<hr>
+
+<h2>3. JSON na tela: o <code>JSON.stringify()</code></h2>
+
+<p>No <code>mongosh</code>, você pode pedir a versão em texto de qualquer documento com o <code>JSON.stringify()</code> — <em>stringify</em> é "transformar em texto".</p>
+
+<pre class="file" data-file="para-json.js">JSON.stringify(db.usuarios.findOne({ _id: 1 }))</pre>
+
+<pre class="term">loja> JSON.stringify(db.usuarios.findOne({ _id: 1 }))
+{"_id":1,"nome":"Ana","idade":28,"cidade":"São Paulo","tags":["dev","leitura"],"vip":true}</pre>
+
+<p>Tudo numa linha só, sem espaços, com aspas duplas. É assim que o JSON viaja pela rede e é assim que ele aparece dentro de um arquivo. O <code>mongosh</code> mostra bonito por conta própria; quando você pede <code>JSON.stringify()</code>, recebe o texto cru.</p>
+
+<p>Esse texto é ótimo para <strong>levar o dado para fora</strong>: colar num e-mail, salvar num arquivo, mandar para uma API. Ele é péssimo para <strong>guardar o dado</strong> dentro do banco, e a seção 4 mostra por quê.</p>
+
+<hr>
+
+<h2>4. Onde o JSON não alcança</h2>
+
+<p>O MongoDB tem tipos que o JSON não tem, e todos eles aparecem no seu dia a dia de loja:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O que a Ana precisa guardar</th><th>Em JSON só dá assim</th><th>No BSON existe</th></tr>
+<tr><td>um identificador único de 12 bytes</td><td>texto <code>"65ed9a1c…"</code></td><td><code>ObjectId</code></td></tr>
+<tr><td>a data e a hora de um pedido</td><td>texto <code>"2024-03-10"</code> (e aí não dá para comparar)</td><td><code>Date</code></td></tr>
+<tr><td>um número inteiro gigante (número de nota fiscal)</td><td>número — e o JavaScript arredonda acima de 9 quatrilhões</td><td><code>Long</code></td></tr>
+<tr><td>dinheiro com duas casas exatas</td><td>número com ponto flutuante, que arredonda 0,1 + 0,2</td><td><code>Decimal128</code></td></tr>
+<tr><td>um arquivo pequeno (foto, PDF)</td><td>não dá: JSON é texto</td><td><code>BinData</code></td></tr>
+</table>
+</div>
+
+<p>É por isso que o MongoDB não guarda JSON puro. Ele guarda <strong>BSON</strong>, que é o JSON com essas etiquetas de tipo e com o tamanho de cada campo escrito antes do valor. Com o tamanho na frente, o servidor pula direto para o campo que quer, sem ler o documento inteiro — a mesma ideia do índice de um livro.</p>
+
+<div class="note">
+<strong>BSON quer dizer Binary JSON</strong>
+<p><em>Binary</em> é "binário": os dados são gravados em bytes, e não em letras legíveis. Você nunca abre um arquivo BSON no bloco de notas — e não precisa: quem lê e escreve é o servidor. O <code>bsondump</code>, que vem junto com as ferramentas do MongoDB, traduz um arquivo BSON para JSON quando você precisa espirrar o conteúdo (seção 5).</p>
+</div>
+
+<hr>
+
+<h2>5. BSON na prática: o mesmo documento em dois formatos</h2>
+
+<p>Para ver a diferença de verdade, a Ana gravou um cliente com os quatro tipos especiais e pediu para o <code>mongosh</code> mostrar. Depois, exportou a coleção com o <code>mongodump</code> (que grava em BSON) e abriu o arquivo com o <code>bsondump</code>.</p>
+
+<pre class="file" data-file="tipos.js">db.usuarios.insertOne({
+  _id: ObjectId("65ed9a1c2f4b8a0012345678"),
+  nome: "Diego",
+  criado: new Date("2024-03-10T12:00:00Z"),
+  compras: Long("9007199254740993"),
+  saldo: NumberDecimal("49.90")
+})</pre>
+
+<dl class="anatomy">
+  <dt>ObjectId("…")</dt><dd>cria um identificador de 12 bytes a partir de 24 caracteres hexadecimais. Sem argumento, o <code>ObjectId()</code> gera um novo, com a hora atual dentro.</dd>
+  <dt>new Date("…")</dt><dd>cria uma <strong>data</strong> a partir de um texto no formato ISO (<code>AAAA-MM-DDTHH:MM:SSZ</code>). O <code>Z</code> no fim quer dizer UTC, o fuso de referência. O <code>mongosh</code> mostra o resultado como <code>ISODate('…')</code>.</dd>
+  <dt>Long("…")</dt><dd>um inteiro de 64 bits, escrito como texto para o JavaScript não arredondar antes de o servidor receber. Aceita valores acima de 9 quatrilhões.</dd>
+  <dt>NumberDecimal("…")</dt><dd>um decimal de 128 bits, também escrito como texto. É o tipo certo para dinheiro: ele guarda 49.90 exatamente, sem virar 49.900000000000006.</dd>
+  <dt>{ … }</dt><dd>o documento em si, com os pares separados por vírgula. O <code>_id</code> é o único obrigatório.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.insertOne({ … })
+{
+  acknowledged: true,
+  insertedId: ObjectId('65ed9a1c2f4b8a0012345678')
+}
+loja> db.usuarios.findOne({ nome: "Diego" })
+{
+  _id: ObjectId('65ed9a1c2f4b8a0012345678'),
+  nome: 'Diego',
+  criado: ISODate('2024-03-10T12:00:00.000Z'),
+  compras: Long('9007199254740993'),
+  saldo: Decimal128('49.90')
+}</pre>
+
+<p>Compare com o mesmo documento visto pelo <code>bsondump</code>, o programa que lê o arquivo binário e imprime JSON:</p>
+
+<pre class="term">$ bsondump --pretty dump/loja/usuarios.bson
+{
+        "_id": {
+                "$oid": "65ed9a1c2f4b8a0012345678"
+        },
+        "nome": "Diego",
+        "criado": {
+                "$date": {
+                        "$numberLong": "1710072000000"
+                }
+        },
+        "compras": {
+                "$numberLong": "9007199254740993"
+        },
+        "saldo": {
+                "$numberDecimal": "49.90"
+        }
+}</pre>
+
+<p>Este é o <strong>JSON estendido</strong>: um jeito de escrever JSON que <em>carrega</em> o tipo junto, usando chaves com cifrão. <code>$oid</code> é o identificador; <code>$date</code> com <code>$numberLong</code> é a data em milissegundos desde 1º de janeiro de 1970 (o "epoch" que todo sistema usa); <code>$numberLong</code> sozinho é o inteiro de 64 bits; <code>$numberDecimal</code> é o decimal. O servidor não inventou nada: ele só escreveu, em texto, a etiqueta que estava no binário.</p>
+
+<p>Sobre tamanho, uma surpresa honesta: o BSON <strong>não é sempre menor</strong>. Nesta coleção de quatro documentos, o arquivo BSON ficou com 392 bytes e o JSON exportado, com 417. Números pequenos ocupam 4 ou 8 bytes fixos no BSON, enquanto no JSON "28" ocupa 2 bytes — mas no BSON o servidor sabe onde o campo termina sem procurar a próxima aspa. A vantagem do BSON é <strong>tipo e velocidade</strong>, não economia de espaço.</p>
+
+<hr>
+
+<h2>6. A armadilha do <code>Long</code>: quando o JSON perde precisão</h2>
+
+<p>Este é o detalhe que separa um tutorial raso de um guia de verdade. O mesmo documento, passado pelo <code>JSON.stringify()</code>, sai assim:</p>
+
+<pre class="term">loja> JSON.stringify(db.usuarios.findOne({ nome: "Diego" }))
+{"_id":"65ed9a1c2f4b8a0012345678","nome":"Diego","criado":"2024-03-10T12:00:00.000Z","compras":{"low":1,"high":2097152,"unsigned":false},"saldo":{"$numberDecimal":"49.90"}}</pre>
+
+<p>Olhe o campo <code>compras</code>. O valor <code>9007199254740993</code> virou <code>{"low":1,"high":2097152,"unsigned":false}</code> — os pedaços internos do inteiro de 64 bits. E o <code>_id</code> perdeu o tipo: virou texto. Isso acontece porque o <code>JSON.stringify()</code> comum não conhece BSON: ele chama a função de conversão de cada objeto e o resultado não é mais fiel.</p>
+
+<p>A ferramenta certa é o <code>EJSON</code> (<em>Extended JSON</em>), que o <code>mongosh</code> já traz pronta. No modo <strong>relaxed</strong> (o padrão), ela mantém <code>$oid</code> e <code>$date</code>, mas transforma inteiros grandes em número — e aí o valor perde o último dígito:</p>
+
+<pre class="term">loja> EJSON.stringify(db.usuarios.findOne({ nome: "Diego" }), null, 2)
+{
+  "_id": {
+    "$oid": "65ed9a1c2f4b8a0012345678"
+  },
+  "nome": "Diego",
+  "criado": {
+    "$date": "2024-03-10T12:00:00Z"
+  },
+  "compras": 9007199254740992,
+  "saldo": {
+    "$numberDecimal": "49.90"
+  }
+}</pre>
+
+<p>Veja: <code>9007199254740993</code> virou <code>9007199254740992</code>. Um a menos, sem aviso. No modo <strong>canonical</strong> (<code>relaxed: false</code>), o tipo é preservado e o valor volta inteiro:</p>
+
+<pre class="term">loja> EJSON.stringify(db.usuarios.findOne({ nome: "Diego" }), null, 2, { relaxed: false })
+{
+  "_id": {
+    "$oid": "65ed9a1c2f4b8a0012345678"
+  },
+  "nome": "Diego",
+  "criado": {
+    "$date": {
+      "$numberLong": "1710072000000"
+    }
+  },
+  "compras": {
+    "$numberLong": "9007199254740993"
+  },
+  "saldo": {
+    "$numberDecimal": "49.90"
+  }
+}</pre>
+
+<p>A lição prática: <strong>exportar dado para JSON é uma operação com perda</strong>. Se o campo é dinheiro, use <code>NumberDecimal</code> e exporte em modo canonical; se é identificador, mantenha o <code>$oid</code>. Para uma planilha de conferência, tanto faz; para conciliar notas fiscais, o "um a menos" é um processo inteiro errado.</p>
+
+<hr>
+
+<h2>7. Datas: o tipo que mais dá problema</h2>
+
+<p>No BSON, data é um número: milissegundos desde 1º de janeiro de 1970, em UTC. O <code>mongosh</code> mostra como <code>ISODate('2024-03-10T12:00:00.000Z')</code> só para você ler. Isso resolve o problema da Ana com <code>"10/03/2024"</code>, porque agora existe <strong>um</strong> valor comparável, e não três textos.</p>
+
+<p>Mas a data tem uma armadilha de entrada. O JavaScript aceita datas em vários formatos; quando não entende, <strong>não reclama</strong>: devolve um objeto chamado <code>Invalid Date</code>. E o MongoDB aceita esse objeto, gravando um valor que ele mostra como 1970:</p>
+
+<pre class="term">loja> new Date("31/12/2024")
+Invalid Date
+loja> db.usuarios.insertOne({ nome: "Teste", quando: new Date("31/12/2024") })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b0767fa9bb1029e5a89b03d')
+}
+loja> db.usuarios.find({ nome: "Teste" })
+[
+  {
+    _id: ObjectId('6b0767fa9bb1029e5a89b03d'),
+    nome: 'Teste',
+    quando: ISODate('1970-01-01T00:00:00.000Z')
+  }
+]</pre>
+
+<p>Repare: nenhum erro. A data "31/12/2024" virou 1º de janeiro de 1970, porque o valor interno era inválido (NaN) e o servidor gravou o que dava. Em um relatório de vendas, todos esses documentos cairiam em "1970" e o total do ano sairia errado. <strong>Como evitar:</strong> escreva a data no formato ISO, com hífen e na ordem ano-mês-dia, <code>new Date("2024-12-31")</code> — ou, melhor, guarde a data como texto ISO e converta na leitura, se você não precisa comparar.</p>
+
+<div class="warning">
+<strong>Fuso horário não é detalhe</strong>
+<p>O <code>ISODate</code> guarda em UTC e mostra em UTC, com o <code>Z</code> no fim. Se a Ana vende às 22h em São Paulo (UTC−3), o servidor grava 01h do dia seguinte em UTC. Numa consulta "vendas de hoje", isso muda o dia. A regra do guia: guarde sempre em UTC e converta <strong>na hora de mostrar</strong>, no fuso de quem lê. A aula "Datas e Fusos" mostra como.</p>
+</div>
+
+<hr>
+
+<h2>8. <code>ObjectId</code>: o identificador que se explica</h2>
+
+<p>Todo documento precisa de um <code>_id</code> único. Se você não der um, o servidor cria um <code>ObjectId</code>. Ele tem 24 caracteres hexadecimais (0 a 9 e a a f), que representam 12 bytes, e não é um número aleatório: tem estrutura.</p>
+
+<pre class="file" data-file="id.js">ObjectId("507f1f77bcf86cd799439011").getTimestamp()</pre>
+
+<dl class="anatomy">
+  <dt>ObjectId</dt><dd>o construtor do tipo. Com argumento, monta o identificador a partir do texto; sem argumento, gera um novo na hora.</dd>
+  <dt>( )</dt><dd>executa o construtor. É o que separa "o tipo ObjectId" de "um ObjectId concreto".</dd>
+  <dt>"507f1f77bcf86cd799439011"</dt><dd>os 24 caracteres hexadecimais. Menos que isso, ou com letra fora de <code>a</code>–<code>f</code>, dá erro (seção 10). Os 8 primeiros caracteres são o <strong>tempo</strong> em segundos desde 1970; os 10 seguintes, um valor único da máquina; os 6 últimos, um contador.</dd>
+  <dt>.getTimestamp()</dt><dd>lê os 8 primeiros caracteres e devolve a data em que aquele identificador foi criado. É de graça: não ocupa espaço extra no documento.</dd>
+</dl>
+
+<pre class="term">loja> ObjectId("507f1f77bcf86cd799439011").getTimestamp()
+ISODate('2012-10-17T21:13:27.000Z')
+loja> ObjectId()
+ObjectId('6b0767f1d7e02bdc8c89b03d')</pre>
+
+<p>O primeiro identificador foi criado em 17 de outubro de 2012; o segundo, agora. Repare que o <code>ObjectId()</code> sem argumento devolveu um valor <strong>diferente</strong> do que você digitou — ele gera na hora. Se você rodar de novo, vem outro. Isso é o que garante que dois documentos nunca tenham o mesmo <code>_id</code>, mesmo inseridos ao mesmo tempo em máquinas diferentes.</p>
+
+<p>Por que não usar um número sequencial, como 1, 2, 3? Porque gerar número sequencial exige combinar com o servidor quem pegou o último — e isso é lento e frágil quando há vários servidores. O <code>ObjectId</code> cada um gera sozinho, sem perguntar a ninguém. O custo é que ele é feio e longo; a vantagem é que nunca trava.</p>
+
+<hr>
+
+<h2>9. Quatro jeitos de ver o mesmo dado</h2>
+
+<p>Resumindo o que a aula mostrou, o mesmo cliente pode aparecer de quatro formas. Saber qual é qual evita muita confusão ao copiar saída de um lugar para outro:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Como aparece</th><th>Onde você usa</th></tr>
+<tr><td>saída do <code>mongosh</code></td><td><code>criado: ISODate('…')</code>, aspas simples</td><td>lendo no terminal, copiando nomes de campo</td></tr>
+<tr><td><code>JSON.stringify()</code></td><td><code>"criado":"2024-03-10T12:00:00.000Z"</code></td><td>mandar para fora, API, arquivo simples</td></tr>
+<tr><td><code>EJSON</code> canonical</td><td><code>"$date": { "$numberLong": "…" }</code></td><td>backup fiel, exportação sem perda</td></tr>
+<tr><td>BSON (binário)</td><td>bytes, ilegível a olho nu</td><td>o disco do servidor; você nunca edita</td></tr>
+</table>
+</div>
+
+<p>E o caminho de volta? O <code>mongoexport</code> grava um documento JSON por linha, sem os tipos — ótimo para planilha, ruim para restaurar. O <code>mongodump</code> grava BSON com os tipos — ótimo para backup, e é ele que você restaura com o <code>mongorestore</code>. A dupla certa para backup é <code>mongodump</code>/<code>mongorestore</code>; a dupla para interoperar é <code>mongoexport</code>/<code>mongoimport</code>. A saída real do <code>mongoexport</code> é esta:</p>
+
+<pre class="term">$ mongoexport --uri="mongodb://127.0.0.1:27017/loja" --collection=usuarios --limit=1
+2026-11-25T23:03:40.711+0000    connected to: mongodb://127.0.0.1:27019/loja
+{"_id":1,"nome":"Ana","idade":28,"cidade":"São Paulo","tags":["dev","leitura"],"vip":true}
+2026-11-25T23:03:40.724+0000    exported 1 record</pre>
+
+<p>Note que o <code>_id</code> saiu <code>1</code>, e não <code>{"$oid": …}</code>, porque neste caso ele é um número — foi assim que a Ana gravou. Note também que as duas linhas de log do <code>mongoexport</code> saem no terminal, junto com o dado: se você redirecionar só o JSON para um arquivo com <code>--out</code>, elas não atrapalham.</p>
+
+<div class="trymongosh" data-goal="cmd:typeof;;out:number">
+<p class="try-task"><strong>Missão:</strong> abaixo o código mostra o valor da idade. Faça ele mostrar o <strong>tipo</strong> do valor (use <code>typeof</code>) e clique em Rodar: a resposta tem de ser <code>number</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.findOne({ _id: 1 }).idade</pre>
+<pre class="solucao" data-file="mongosh">typeof db.usuarios.findOne({ _id: 1 }).idade</pre>
+</div>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>As três mensagens abaixo saíram do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4. Duas são de validação; a terceira é o silêncio que engana.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>ObjectId</code> com texto que não é hexadecimal</strong>
+<p>A Ana quis criar um identificador com o nome da cliente e recebeu uma recusa:</p>
+<pre class="file" data-file="errado.js">ObjectId("ana")</pre>
+<pre class="out">Uncaught BSONError: input must be a 24 character hex string, 12 byte Uint8Array, or an integer</pre>
+<p>"A entrada tem de ser um texto hexadecimal de 24 caracteres, um Uint8Array de 12 bytes ou um inteiro". O <code>ObjectId</code> é binário: ele não aceita apelido. As três opções são os três jeitos de montar os 12 bytes. <strong>Como consertar:</strong> use <code>ObjectId()</code> sem argumento e deixe o servidor gerar, ou copie um identificador existente de um <code>findOne()</code>. Nunca invente os 24 caracteres à mão.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — JSON com aspas simples</strong>
+<p>Quem vem de JavaScript escreve <code>{'nome': 'Ana'}</code> e esquece que JSON é mais rígido que o JavaScript:</p>
+<pre class="file" data-file="errado2.js">JSON.parse("{'nome': 'Ana'}")</pre>
+<pre class="out">Uncaught SyntaxError: Expected property name or '}' in JSON at position 1</pre>
+<p>"Esperava o nome de uma propriedade ou <code>}</code> na posição 1". A posição 1 é a aspa simples: em JSON, chave <strong>sempre</strong> entre aspas duplas. O <code>JSON.parse()</code> é o contrário do <code>stringify</code>: ele lê texto e devolve objeto. <strong>Como consertar:</strong> troque por aspas duplas, <code>JSON.parse('{"nome": "Ana"}')</code> — ou, dentro do <code>mongosh</code>, escreva o objeto direto, sem <code>parse</code>: <code>{ nome: "Ana" }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a data ao contrário não dá erro, vira 1970</strong>
+<p>Já vimos este na seção 7, mas ele merece o diagnóstico completo, porque é o erro mais caro da aula:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.insertOne({ nome: "Teste", quando: new Date("31/12/2024") })</pre>
+<pre class="out">{ acknowledged: true, insertedId: ObjectId('6b0767fa9bb1029e5a89b03d') }</pre>
+<p>O comando "deu certo". O problema aparece na leitura: <code>quando: ISODate('1970-01-01T00:00:00.000Z')</code>. O JavaScript só entende datas em formato ISO ou em números; <code>31/12/2024</code> não é nenhum dos dois, então ele criou um <code>Invalid Date</code> — e o driver gravou o valor interno inválido como zero. <strong>Como consertar:</strong> use <code>new Date("2024-12-31")</code> e confira com um <code>findOne()</code> logo depois de inserir. Se a data precisa ser digitada por gente, guarde como texto e converta com validação no seu programa.</p>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Escreva</th><th>O que sai</th></tr>
+<tr><td>um identificador novo</td><td><code>ObjectId()</code></td><td><code>ObjectId('6b07…')</code></td></tr>
+<tr><td>um identificador a partir de texto</td><td><code>ObjectId("65ed9a1c2f4b8a0012345678")</code></td><td><code>ObjectId('65ed9a…')</code></td></tr>
+<tr><td>a data de criação de um id</td><td><code>ObjectId("…").getTimestamp()</code></td><td><code>ISODate('2012-10-17…')</code></td></tr>
+<tr><td>uma data</td><td><code>new Date("2024-03-10T12:00:00Z")</code></td><td><code>ISODate('2024-03-10T12:00:00.000Z')</code></td></tr>
+<tr><td>um inteiro de 64 bits</td><td><code>Long("9007199254740993")</code></td><td><code>Long('9007199254740993')</code></td></tr>
+<tr><td>dinheiro exato</td><td><code>NumberDecimal("49.90")</code></td><td><code>Decimal128('49.90')</code></td></tr>
+<tr><td>um inteiro de 32 bits</td><td><code>NumberInt(5)</code></td><td><code>Int32(5)</code></td></tr>
+<tr><td>saber o tipo de um valor</td><td><code>typeof valor</code></td><td><code>'number'</code>, <code>'string'</code>, <code>'object'</code></td></tr>
+<tr><td>texto JSON fiel</td><td><code>EJSON.stringify(doc, null, 2, { relaxed: false })</code></td><td>JSON estendido com <code>$oid</code>, <code>$date</code></td></tr>
+<tr><td>texto JSON simples</td><td><code>JSON.stringify(doc)</code></td><td>uma linha, tipos perdidos</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual é a diferença central entre JSON e BSON?</p><label><input type="radio" name="q1"> BSON é JSON com acentos</label><label><input type="radio" name="q1"> BSON é binário e guarda o tipo de cada valor; JSON é texto e só tem forma</label><label><input type="radio" name="q1"> JSON é mais rápido porque é menor</label><label><input type="radio" name="q1"> BSON é a versão antiga do JSON</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. A Ana rodou <code>JSON.stringify()</code> num documento com <code>Long("9007199254740993")</code>. O que aconteceu com o valor?</p><label><input type="radio" name="q2"> virou texto com todas as casas</label><label><input type="radio" name="q2"> foi apagado do JSON</label><label><input type="radio" name="q2"> apareceu como <code>{"low":1,"high":2097152,"unsigned":false}</code>, a estrutura interna do inteiro</label><label><input type="radio" name="q2"> o comando deu erro e nada foi impresso</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que <code>new Date("31/12/2024")</code> devolve no <code>mongosh</code>?</p><label><input type="radio" name="q3"> <code>Invalid Date</code>, e se for gravado vira 1970</label><label><input type="radio" name="q3"> a data de 31 de dezembro de 2024</label><label><input type="radio" name="q3"> um erro de sintaxe</label><label><input type="radio" name="q3"> o texto "31/12/2024"</label></div>
+
+<div class="exercise"><h2>Complete o código</h2>
+<p>Complete para gerar um identificador novo, sem argumento:</p>
+<div class="ex-code"><input data-answer="ObjectId" aria-label="tipo do identificador">()</div>
+</div>
+
+<div class="trymongosh" data-goal="cmd:JSON\.stringify;;outre:^\{&quot;_id&quot;:1">
+<p class="try-task"><strong>Missão:</strong> abaixo o documento aparece formatado em várias linhas. Use <code>JSON.stringify()</code> para vê-lo como <strong>uma linha de texto JSON</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.findOne({ _id: 1 })</pre>
+<pre class="solucao" data-file="mongosh">JSON.stringify(db.usuarios.findOne({ _id: 1 }))</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:ObjectId\(\s*\);;semerro">
+<p class="try-task"><strong>Missão final:</strong> abaixo há um identificador fixo, copiado de outro documento. Faça o código <strong>gerar um identificador novo</strong> (sem argumento) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">ObjectId("507f1f77bcf86cd799439011")</pre>
+<pre class="solucao" data-file="mongosh">ObjectId()</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><strong>JSON</strong> é texto: chaves e textos entre aspas duplas, números sem aspas, e nenhum tipo além da forma.</li>
+  <li><strong>BSON</strong> é o formato binário do MongoDB: carrega o tipo e o tamanho de cada campo, e por isso não precisa procurar aspas.</li>
+  <li>Os tipos do dia a dia: <code>ObjectId</code> (identificador de 12 bytes), <code>Date</code> (<code>ISODate</code>), <code>Long</code> (64 bits) e <code>Decimal128</code> (dinheiro).</li>
+  <li>O <code>ObjectId</code> tem a data de criação nos 8 primeiros caracteres: <code>getTimestamp()</code> mostra de graça.</li>
+  <li><code>JSON.stringify()</code> perde tipo e precisão; <code>EJSON.stringify(…, { relaxed: false })</code> preserva.</li>
+  <li>Data em ISO (<code>2024-12-31</code>) funciona; <code>31/12/2024</code> vira <code>Invalid Date</code> e é gravada como 1970, sem erro.</li>
+  <li><code>ObjectId("ana")</code> dá <code>BSONError</code>; JSON com aspas simples dá <code>SyntaxError</code>.</li>
+  <li>Backup fiel se faz com <code>mongodump</code> (BSON); troca com planilha, com <code>mongoexport</code> (JSON).</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

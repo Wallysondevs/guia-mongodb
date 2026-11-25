@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O Servidor mongod — subir, ler o log e parar direito | Guia MongoDB</title>
+<meta name="description" content="O mongod por dentro: dbpath, porta, log e fork, como ler as linhas do log, provar que o servidor responde, rodar duas instâncias sem conflito e desligar sem perder dado.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>O Servidor <span class="hl">mongod</span></h1>
+
+<p class="intro">A <strong>Ana</strong> instalou o MongoDB e agora quer usar. Ela abre o terminal e digita <code>mongod</code>. O terminal fica parado, sem devolver o prompt, e ela acha que travou. Fecha a janela. Na segunda tentativa, abre outra janela e digita <code>mongosh</code> — e recebe um erro de conexão. Nada está quebrado: ela só não sabe ainda que o <code>mongod</code> é um <strong>programa que fica rodando</strong>, e que o terminal ocupado é o sinal de que ele está trabalhando. Nesta aula você vai entender o servidor por dentro: como subir, o que cada opção faz, como ler o diário dele, como provar que está vivo e como desligar sem perder nada.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>mongod</code> faz e o que ele <strong>não</strong> faz.</li>
+  <li>A anatomia da linha de comando: <code>--dbpath</code>, <code>--port</code>, <code>--logpath</code> e <code>--fork</code>.</li>
+  <li>Como ler as três linhas que aparecem na subida.</li>
+  <li>Como ler o log, que é onde o erro de verdade mora.</li>
+  <li>Três comandos que provam que o servidor está vivo e o que eles contam.</li>
+  <li>Como rodar duas instâncias ao mesmo tempo, com pastas e portas diferentes.</li>
+  <li>Os dois jeitos de parar: <code>--shutdown</code> e <code>shutdownServer()</code>.</li>
+  <li>Por que <code>ECONNREFUSED</code> quase sempre quer dizer "o servidor não está ligado".</li>
+  <li>Servidor à mão × servidor como serviço do sistema: o custo de cada um.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, em Ubuntu 24.04, na máquina fictícia da Ana (<code>ana@notebook</code>, pasta <code>/home/ana</code>). O banco principal fica na porta padrão, 27017; numa seção há uma segunda instância de treino na porta 27019, para você ver o que acontece quando duas tentam usar o mesmo lugar. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: o balconista, não o fichário</h2>
+
+<p>Na aula "O que é um Banco de Dados", o fichário era a metáfora do banco. Agora a metáfora muda: o <code>mongod</code> é o <strong>balconista</strong>. Ele está de pé atrás do balcão, o dia inteiro. As fichas ficam nas gavetas (os arquivos no disco), mas quem sabe onde cada uma está, quem confere se o pedido faz sentido e quem traz a resposta é ele. Se o balconista vai embora, as gavetas continuam lá — mas ninguém consegue pedir nada.</p>
+
+<p>É por isso que o <code>mongod</code> é um programa que <strong>não termina sozinho</strong>. Ele abre uma porta de rede, espera pedidos e responde. Enquanto estiver rodando, o terminal que o iniciou fica preso (a menos que você use <code>--fork</code>), porque o programa está usando aquele terminal para trabalhar. Fechar a janela do terminal é como mandar o balconista embora no meio do expediente: os clientes passam a receber "fechado".</p>
+
+<p>Confundir o balconista com o fichário é a origem de dois erros clássicos. O primeiro é achar que, ao instalar, o banco "já está rodando" — não está; instalar é montar o móvel, subir é contratar o balconista. O segundo é achar que fechar o <code>mongosh</code> desliga o banco — também não: o <code>mongosh</code> é um cliente que chega ao balcão, faz o pedido e vai embora. O servidor continua de pé.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No balcão</th><th>No MongoDB</th></tr>
+<tr><td>O balconista de plantão</td><td>O processo <code>mongod</code> rodando</td></tr>
+<tr><td>As gavetas com as fichas</td><td>Os arquivos dentro do <code>--dbpath</code></td></tr>
+<tr><td>O horário de funcionamento</td><td>O tempo em que o processo está ligado (<code>uptime</code>)</td></tr>
+<tr><td>O número do telefone do balcão</td><td>A porta (<code>--port</code>), por padrão 27017</td></tr>
+<tr><td>O caderno de ocorrências do dia</td><td>O arquivo de <code>--logpath</code></td></tr>
+<tr><td>O aviso "voltamos já" na porta</td><td><code>ECONNREFUSED</code> quando o servidor está parado</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que o <code>mongod</code> faz (e o que não faz)</h2>
+
+<p>O nome vem de <em>mongo daemon</em>. <em>Daemon</em> é o nome que o Unix dá a um programa que roda em segundo plano, sem janela, prestando serviço. As tarefas dele são poucas e bem definidas:</p>
+
+<ul>
+  <li><strong>abrir a porta</strong> e aceitar conexões de clientes (o <code>mongosh</code>, o driver do site, o <code>mongodump</code>);</li>
+  <li><strong>ler e gravar</strong> os documentos nos arquivos do <code>--dbpath</code>, com um motor de armazenamento que cuida de índices e de escrita segura;</li>
+  <li><strong>aplicar as regras</strong>: <code>_id</code> único, tipo dos valores, limite de 16 MB por documento;</li>
+  <li><strong>atender vários clientes</strong> ao mesmo tempo, um pedido depois do outro, sem que um derrube o outro;</li>
+  <li><strong>registrar</strong> o que aconteceu no log, inclusive o motivo quando algo falha.</li>
+</ul>
+
+<p>O que ele <strong>não</strong> faz: não tem tela, não tem menu, não abre janela. Também não "salva quando você manda": toda gravação que o cliente confirma (<code>acknowledged: true</code>) já foi entregue ao motor de armazenamento. E ele não decide o que é um bom dado — se você gravar <code>idade: "vinte"</code>, ele aceita, porque a regra de tipo é sua, não dele.</p>
+
+<p>Uma consequência prática: o <code>mongod</code> é <strong>um por pasta de dados</strong>. Dois processos apontando para a mesma pasta brigam pelo arquivo de trava (<code>mongod.lock</code>) e o segundo não sobe. Você pode ter quantos quiser, desde que cada um tenha a sua pasta, a sua porta e o seu log.</p>
+
+<hr>
+
+<h2>3. A anatomia da linha de comando</h2>
+
+<p>O comando de subida é uma linha comprida, e cada pedaço resolve um problema diferente. Vale decorar: você vai digitá-la muitas vezes.</p>
+
+<pre class="file" data-file="terminal">mongod --dbpath ~/mongodb/data \
+       --port 27017 \
+       --bind_ip 127.0.0.1 \
+       --logpath ~/mongodb/log/mongod.log \
+       --fork</pre>
+
+<dl class="anatomy">
+  <dt>mongod</dt><dd>o programa. Sozinho, ele tenta usar a porta 27017 e a pasta <code>/data/db</code>, que na maioria dos computadores não existe — e aí recusa subir.</dd>
+  <dt>--dbpath</dt><dd>a <strong>pasta dos dados</strong>. É o "fichário" de verdade: ali ficam os arquivos de cada banco. Tem de existir e ser gravável pelo seu usuário. Trocar essa pasta é trocar de banco inteiro.</dd>
+  <dt>--port</dt><dd>a <strong>porta de rede</strong> onde ele escuta. 27017 é o padrão; mudar permite rodar duas instâncias na mesma máquina.</dd>
+  <dt>--bind_ip 127.0.0.1</dt><dd>o <strong>endereço</strong> em que aceita conexão. <code>127.0.0.1</code> é o "localhost": só quem está na mesma máquina entra. É o ajuste mais importante de segurança em um banco sem senha.</dd>
+  <dt>--logpath</dt><dd>o <strong>arquivo de log</strong>. O servidor escreve lá em vez de encher o terminal. Sem ele, cada mensagem aparece na tela.</dd>
+  <dt>--fork</dt><dd>"separe o processo e devolva o terminal". Só funciona junto com <code>--logpath</code>; sem log, o servidor não teria onde escrever.</dd>
+  <dt>\</dt><dd>a barra invertida no fim da linha diz "o comando continua na linha de baixo". Serve só para legibilidade; você pode escrever tudo numa linha só.</dd>
+</dl>
+
+<div class="warning">
+<strong>Sem <code>--bind_ip</code>, cuidado</strong>
+<p>Um servidor aberto em <code>0.0.0.0</code> aceita conexão de qualquer lugar da rede — e, sem autenticação, isso significa que qualquer um lê e apaga os seus dados. Em versões antigas esse era o padrão; hoje o MongoDB já sobe escutando só local. Mesmo assim, escrever <code>--bind_ip 127.0.0.1</code> é um hábito que vale a pena, porque ele documenta a sua intenção.</p>
+</div>
+
+<hr>
+
+<h2>4. Subindo pela primeira vez</h2>
+
+<p>Com as pastas criadas (aula "Instalando o MongoDB"), é só rodar. Repare no que o terminal devolve:</p>
+
+<pre class="term">$ mongod --dbpath ~/mongodb/data --logpath ~/mongodb/log/mongod.log --bind_ip 127.0.0.1 --fork
+about to fork child process, waiting until server is ready for connections.
+forked process: 107970
+child process started successfully, parent exiting</pre>
+
+<p>As três linhas contam uma história:</p>
+
+<ul>
+  <li><code>about to fork child process…</code> — o comando que você digitou <strong>não é</strong> o servidor: ele é o "pai", que vai criar um processo filho e esperar até ele estar pronto. É por isso que o comando só retorna quando o banco já aceita conexão.</li>
+  <li><code>forked process: 107970</code> — o número do processo (pid) do servidor que ficou rodando. Guarde esse número: ele serve para <code>kill</code>, para conferir no <code>ps</code> e para casar com o que está no log.</li>
+  <li><code>child process started successfully, parent exiting</code> — o filho abriu a porta e respondeu; o pai pode sair. O terminal volta e você pode digitar de novo.</li>
+</ul>
+
+<p>Se você esquecer o <code>--fork</code>, o comportamento é outro: o servidor ocupa o terminal e imprime o log na tela. Para parar, <kbd>Ctrl</kbd>+<kbd>C</kbd>. Isso é útil para <strong>ver</strong> o que está acontecendo em tempo real; é ruim para trabalhar. Escolha conforme o momento: aprendendo, sem fork para ver as mensagens; usando, com fork para ter o terminal de volta.</p>
+
+<hr>
+
+<h2>5. O log: o diário que explica o erro</h2>
+
+<p>Toda vez que o servidor não sobe, a mensagem útil está no log — e não na tela. O formato é uma linha JSON por evento, o que parece feio no começo, mas é ótimo para procurar com <code>grep</code>. As três linhas mais importantes são estas:</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T22:57:26.264+00:00"},"s":"I","c":"CONTROL","id":4615611,"ctx":"initandlisten","msg":"MongoDB starting","attr":{"pid":107970,"port":27019,"dbPath":"/home/ana/mongodb/data","architecture":"64-bit","host":"notebook"}}
+{"t":{"$date":"2026-11-25T22:57:28.417+00:00"},"s":"I","c":"NETWORK","id":23016,"ctx":"listener","msg":"Waiting for connections","attr":{"port":27019,"ssl":"off"}}
+{"t":{"$date":"2026-11-25T22:57:30.323+00:00"},"s":"I","c":"NETWORK","id":22943,"ctx":"listener","msg":"Connection accepted","attr":{"remote":"127.0.0.1:59462","uuid":{"uuid":{"$uuid":"a8393c5f-2ffb-48d2-862b-57c51e97e9b6"}},"connectionId":1,"connectionCount":1}}</pre>
+
+<p>Leia só o que importa. <code>s</code> é a <strong>severidade</strong>: <code>I</code> de <em>info</em>, <code>W</code> de <em>warning</em>, <code>E</code> de <em>error</em>, <code>F</code> de <em>fatal</em>. Quando algo dá errado, procure <code>"s":"E"</code>. <code>msg</code> é a mensagem em si: <code>MongoDB starting</code> ("começando"), <code>Waiting for connections</code> ("esperando conexões" — chegou ao ponto de estar pronto) e <code>Connection accepted</code> ("conexão aceita", com o endereço de quem conectou e a contagem de conexões). <code>attr</code> traz os detalhes: porta, pasta de dados, pid.</p>
+
+<p>Para acompanhar sem abrir o arquivo, o clássico do Unix é o <code>tail -f</code> ("cauda, seguindo"): ele mostra as últimas linhas e vai imprimindo as novas conforme aparecem. Abra numa janela, use o banco na outra, e você vê cada conexão sendo registrada. Se preferir se achar entre centenas de linhas, o formato JSON ajuda: <code>grep '"s":"E"' mongod.log</code> mostra só os erros.</p>
+
+<div class="tip">
+<strong>O log cresce</strong>
+<p>Um servidor de verdade gira o log (cria <code>mongod.log.2024-03-10</code> e começa outro) para não encher o disco. O MongoDB faz isso sozinho com <code>--logRotate reopen</code> ou pelo comando <code>logRotate</code>. No seu servidor de treino, apagar o log de vez em quando não faz falta — ele é só o diário.</p>
+</div>
+
+<hr>
+
+<h2>6. Prova de vida: três perguntas ao servidor</h2>
+
+<p>Como saber se o servidor está mesmo respondendo? Não basta o processo existir: ele pode estar subindo, travado ou escutando em outra porta. Três comandos respondem em segundos.</p>
+
+<pre class="file" data-file="terminal">mongosh --quiet --eval 'db.adminCommand({ ping: 1 })'
+mongosh --quiet --eval 'db.version()'
+mongosh --quiet --eval 'const s = db.serverStatus(); print(s.uptime); print(s.connections.current); print(s.pid)'</pre>
+
+<dl class="anatomy">
+  <dt>db.adminCommand</dt><dd>manda um <strong>comando administrativo</strong> direto ao servidor. Ao contrário do <code>find()</code>, não é sobre uma coleção: é sobre o servidor em si.</dd>
+  <dt>({ ping: 1 })</dt><dd>o comando <code>ping</code> com o valor 1. Ele não faz nada além de responder; é o "alô" mais barato que existe.</dd>
+  <dt>ping</dt><dd>o nome do comando. Existe uma família enorme (<code>serverStatus</code>, <code>listDatabases</code>, <code>logRotate</code>), e cada um tem o seu objeto.</dd>
+  <dt>1</dt><dd>o valor de ligar. Zero desligaria; um liga. O servidor responde <code>{ ok: 1 }</code> quando entendeu.</dd>
+</dl>
+
+<pre class="term">$ mongosh --quiet --eval 'db.adminCommand({ ping: 1 })'
+{ ok: 1 }
+$ mongosh --quiet --eval 'db.version()'
+8.0.4
+$ mongosh --quiet --eval 'const s = db.serverStatus(); print(s.uptime); print(s.connections.current); print(s.pid)'
+57
+5
+Long('105328')</pre>
+
+<p>O <code>ping</code> devolveu <code>{ ok: 1 }</code>: está vivo. A versão é <code>8.0.4</code>. E o <code>serverStatus</code> contou que o servidor estava ligado havia <strong>57 segundos</strong>, com <strong>5 conexões</strong> abertas no momento, e que o processo é o <strong>105328</strong> — o mesmo tipo de número que apareceu no <code>forked process</code> da subida. O <code>Long('…')</code> em volta do pid é só o tipo de número que o shell usa para inteiros de 64 bits (aula "JSON e BSON").</p>
+
+<p>Esses três valores são a sua linha de base. Quando a Ana diz "o site está lento", a primeira pergunta é quantas conexões existem; quando diz "o banco reiniciou sozinho", a primeira é o <code>uptime</code> — se ele é pequeno, o servidor caiu e voltou. O <code>uptime</code> é o contador mais honesto do servidor.</p>
+
+<div class="trymongosh" data-goal="cmd:stats\(\);;out:collections: Long('3')">
+<p class="try-task"><strong>Missão:</strong> o servidor está no ar guardando o banco <code>loja</code>. Peça o <strong>resumo do banco</strong> (coleções, documentos e bytes) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db</pre>
+<pre class="solucao" data-file="mongosh">db.stats()</pre>
+</div>
+
+<hr>
+
+<h2>7. Duas instâncias: portas e pastas diferentes</h2>
+
+<p>Quem está aprendendo costuma precisar de dois bancos ao mesmo tempo: um para treinar e outro para não estragar. Dá para rodar dois <code>mongod</code> na mesma máquina, desde que cada um tenha <strong>pasta e porta próprias</strong>. A Ana subiu uma instância de treino na porta 27019, com uma pasta separada:</p>
+
+<pre class="file" data-file="terminal">mongod --dbpath ~/mongodb/data-treino \
+       --port 27019 \
+       --bind_ip 127.0.0.1 \
+       --logpath ~/mongodb/log/treino.log --fork
+mongosh --port 27019</pre>
+
+<p>O que acontece se ela esquecer de mudar uma das duas coisas? O servidor não sobe, mas a mensagem na tela é enganosa: só diz que o filho falhou. O motivo real fica no log da instância nova.</p>
+
+<pre class="term">$ mongod --dbpath ~/mongodb/data-treino --port 27019 --bind_ip 127.0.0.1 --logpath ~/mongodb/log/treino.log --fork
+about to fork child process, waiting until server is ready for connections.
+forked process: 105531
+ERROR: child process failed, exited with 1
+To see additional information in this output, start without the "--fork" option.</pre>
+
+<p>A dica está na última linha: rodar sem <code>--fork</code> mostra o log na tela. Fazendo isso, a mensagem verdadeira aparece:</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T22:56:26.910+00:00"},"s":"E","c":"CONTROL","id":20568,"ctx":"initandlisten","msg":"Error setting up listener","attr":{"error":{"code":9001,"codeName":"SocketException","errmsg":"127.0.0.1:27019 :: caused by :: setup bind :: caused by :: Address already in use"}}}</pre>
+
+<p><code>Address already in use</code> é "endereço já em uso": alguém — no caso, a instância anterior — já está escutando na 27019. Se o problema fosse a pasta repetida, a mensagem seria outra, e igualmente clara:</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T22:56:41.588+00:00"},"s":"E","c":"CONTROL","id":20557,"ctx":"initandlisten","msg":"DBException in initAndListen, terminating","attr":{"error":"DBPathInUse: Unable to lock the lock file: /home/ana/mongodb/data/mongod.lock (Resource temporarily unavailable). Another mongod instance is already running on the /home/ana/mongodb/data directory"}}</pre>
+
+<p><code>DBPathInUse</code> e <code>Another mongod instance is already running on the … directory</code>: "outra instância já está rodando nessa pasta". O arquivo <code>mongod.lock</code> é a trava que impede dois servidores de escreverem no mesmo lugar — e é bom que exista, porque dois processos gravando os mesmos arquivos corromperiam o banco.</p>
+
+<hr>
+
+<h2>8. Parando direito</h2>
+
+<p>Parar um banco não é fechar a janela. O servidor precisa terminar as gravações pendentes, fechar os arquivos e liberar a trava. Existem dois jeitos, e os dois são seguros.</p>
+
+<p>O primeiro é de fora, pelo próprio <code>mongod</code>:</p>
+
+<pre class="term">$ mongod --dbpath ~/mongodb/data --shutdown
+{"t":{"$date":"2026-11-25T22:56:22.370+00:00"},"s":"I","c":"CONTROL","id":23285,"ctx":"main","msg":"Automatically disabling TLS 1.0, to force-enable TLS 1.0 specify --sslDisabledProtocols 'none'"}
+Killing process with pid: 91107</pre>
+
+<p>O <code>--shutdown</code> procura o <code>mongod.lock</code> na pasta indicada, descobre o pid e manda o processo encerrar. As linhas com <code>{"t":…}</code> são o log dele subindo para procurar — pode ignorar. A linha que importa é <code>Killing process with pid: 91107</code>.</p>
+
+<p>O segundo é de dentro do <code>mongosh</code>, com o comando <code>shutdownServer</code>. Ele precisa ser executado no banco <code>admin</code>, que é o banco de administração do servidor:</p>
+
+<pre class="term">$ mongosh --quiet --eval 'db.getSiblingDB("admin").shutdownServer()'
+MongoNetworkError: connection 2 to 127.0.0.1:27019 closed</pre>
+
+<p>Parece erro, mas não é: o servidor fechou a conexão <em>porque</em> estava desligando. O driver reporta a queda do cabo, e não a causa. Quem confirma o desligamento é o log, com <code>"msg":"Shutting down"</code> e <code>"msg":"mongod shutdown complete"</code>. <strong>Nunca</strong> mate o processo com <code>kill -9</code>: isso não dá tempo de gravar e é a receita para um banco que precisa de reparo na próxima subida.</p>
+
+<div class="warning">
+<strong>Não copie a pasta de dados com o servidor ligado</strong>
+<p>Backup de verdade se faz com <code>mongodump</code> (aula "Backup e Restauração"), que fala com o servidor e tira uma foto consistente. Copiar a pasta <code>data</code> com o <code>mongod</code> rodando pega arquivos no meio da escrita — e o resultado pode não abrir.</p>
+</div>
+
+<hr>
+
+<h2>9. Quando o servidor não está lá</h2>
+
+<p>Com o servidor parado, qualquer cliente falha na conexão. A mensagem é sempre parecida, e vale reconhecê-la de longe:</p>
+
+<pre class="term">$ mongosh --quiet --eval 'db.usuarios.countDocuments()'
+MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27019</pre>
+
+<p><code>ECONNREFUSED</code> é a abreviação de <em>connection refused</em>, "conexão recusada". O sistema operacional respondeu no lugar do banco: "não tem ninguém escutando nessa porta". As causas, em ordem de frequência:</p>
+
+<ol>
+  <li>o <code>mongod</code> não está rodando — você reiniciou a máquina e ele não sobe sozinho no modo à mão (seção 10);</li>
+  <li>ele está rodando em <strong>outra porta</strong> — confira com <code>mongosh --port 27019</code> ou com o log;</li>
+  <li>ele está em outra máquina, e o cliente está tentando localhost;</li>
+  <li>ele está subindo ainda — espere dois segundos e tente de novo.</li>
+</ol>
+
+<p>Repare no que a mensagem <strong>não</strong> diz: nada sobre senha, nada sobre banco inexistente, nada sobre permissão. Conexão recusada é sempre "não tem ninguém do outro lado". Quando o problema é senha, a mensagem é <code>Authentication failed</code>; quando é permissão, é <code>not authorized</code>. Confundir os três faz a Ana procurar no lugar errado.</p>
+
+<div class="trymongosh" data-goal="out:switched to db admin;;cmd:use\s+admin">
+<p class="try-task"><strong>Missão:</strong> você está no banco <code>loja</code>. Troque para o banco de administração do servidor, <code>admin</code>, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db</pre>
+<pre class="solucao" data-file="mongosh">use admin</pre>
+</div>
+
+<hr>
+
+<h2>10. Servidor à mão × servidor como serviço</h2>
+
+<p>O jeito desta aula é "à mão": você digita o comando e o servidor roda até você parar. Funciona e é ótimo para aprender. Mas tem um custo claro: depois de reiniciar o computador, <strong>o banco não volta sozinho</strong>. Quem usa todo dia acaba migrando para o serviço do sistema, que é o <code>systemd</code> no Ubuntu.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>À mão (esta aula)</th><th>Como serviço (<code>systemd</code>)</th></tr>
+<tr><td>Quem inicia</td><td>você, digitando o comando</td><td>o sistema, no boot</td></tr>
+<tr><td>Quem reinicia se cair</td><td>ninguém</td><td>o <code>systemd</code>, sozinho</td></tr>
+<tr><td>Onde ficam dados e log</td><td>na sua pasta pessoal</td><td>em <code>/var/lib/mongodb</code> e <code>/var/log/mongodb</code></td></tr>
+<tr><td>Precisa de <code>sudo</code></td><td>não</td><td>sim, para instalar e para <code>systemctl</code></td></tr>
+<tr><td>Bom para</td><td>aprender, testar, ter duas versões</td><td>servir a loja de verdade</td></tr>
+</table>
+</div>
+
+<p>Repare que o <code>mongod</code> é o mesmo nos dois casos; o que muda é <strong>quem cuida dele</strong>. No serviço, existe um arquivo de configuração (<code>/etc/mongod.conf</code>) com o <code>dbPath</code>, a porta e o log, e o <code>systemd</code> lê esse arquivo em vez de você digitar as opções. Quando você aprender isso, a linha comprida desta aula vira uma linha curta no arquivo — e o servidor sobe sozinho.</p>
+
+<div class="trymongosh" data-goal="cmd:show\s+dbs;;outre:^admin\s">
+<p class="try-task"><strong>Missão final:</strong> confirme que o servidor responde listando os <strong>bancos</strong> dele, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db</pre>
+<pre class="solucao" data-file="mongosh">show dbs</pre>
+</div>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>As três mensagens abaixo saíram do MongoDB 8.0.4 em Ubuntu 24.04. Duas vêm do log do servidor, uma do cliente. Nenhuma delas diz "erro no seu comando": todas descrevem um estado do sistema.</p>
+
+<div class="cenario">
+<strong>Erro 1 — a porta já está ocupada</strong>
+<p>Subir uma segunda instância sem trocar a porta é o tropeço mais comum. O comando com <code>--fork</code> só devolve um aviso curto:</p>
+<pre class="file" data-file="terminal">mongod --dbpath ~/mongodb/data-treino --port 27019 --logpath ~/mongodb/log/treino.log --fork</pre>
+<pre class="out">about to fork child process, waiting until server is ready for connections.
+forked process: 105531
+ERROR: child process failed, exited with 1
+To see additional information in this output, start without the "--fork" option.</pre>
+<p>O motivo está no log: <code>"code":9001,"codeName":"SocketException"… "Address already in use"</code>. Traduzindo: o endereço <code>127.0.0.1:27019</code> já tem dono. <strong>Como consertar:</strong> troque a porta (<code>--port 27020</code>) ou pare a instância que já está lá. O <code>exited with 1</code> é o código de saída do filho: 1 significa falha.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — a pasta de dados já está em uso</strong>
+<p>Trocar a porta e esquecer a pasta dá outro erro, também no log:</p>
+<pre class="file" data-file="terminal">mongod --dbpath ~/mongodb/data --port 27020 --logpath ~/mongodb/log/outra.log --fork</pre>
+<pre class="out">{"t":{"$date":"2026-11-25T22:56:41.588+00:00"},"s":"E","c":"CONTROL","id":20557,"ctx":"initandlisten","msg":"DBException in initAndListen, terminating","attr":{"error":"DBPathInUse: Unable to lock the lock file: /home/ana/mongodb/data/mongod.lock (Resource temporarily unavailable). Another mongod instance is already running on the /home/ana/mongodb/data directory"}}</pre>
+<p><code>DBPathInUse</code> = "pasta de dados em uso"; <code>Unable to lock the lock file</code> = "não consegui travar o arquivo de trava"; <code>Resource temporarily unavailable</code> = "recurso temporariamente indisponível", que é como o sistema diz "já tem alguém usando". <strong>Como consertar:</strong> use outra pasta (<code>--dbpath ~/mongodb/data-treino</code>) ou pare o servidor que está rodando. <strong>Nunca</strong> apague o <code>mongod.lock</code> na mão com o servidor ligado.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — conexão recusada</strong>
+<p>O cliente responde na hora, sem esperar:</p>
+<pre class="file" data-file="terminal">mongosh --quiet --eval 'db.usuarios.countDocuments()'</pre>
+<pre class="out">MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27019</pre>
+<p><code>MongoNetworkError</code> é a família de erros de rede do driver; <code>connect ECONNREFUSED</code> diz que a tentativa de conexão foi recusada pelo sistema, e o endereço mostra onde ele tentou. Como o servidor não está escutando ali, não há o que responder. <strong>Como consertar:</strong> suba o <code>mongod</code> (seção 4) e confira a porta. Se você usa o serviço do sistema, <code>systemctl status mongod</code> mostra se ele está ativo.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção ou comando</th><th>O que faz</th><th>Padrão</th></tr>
+<tr><td><code>--dbpath</code></td><td>pasta onde ficam os dados</td><td><code>/data/db</code></td></tr>
+<tr><td><code>--port</code></td><td>porta de escuta</td><td>27017</td></tr>
+<tr><td><code>--bind_ip</code></td><td>endereço(s) que aceitam conexão</td><td>só local, nas versões atuais</td></tr>
+<tr><td><code>--logpath</code></td><td>arquivo de log</td><td>saída no terminal</td></tr>
+<tr><td><code>--fork</code></td><td>roda em segundo plano</td><td>desligado</td></tr>
+<tr><td><code>--shutdown</code></td><td>para o servidor daquela pasta</td><td>—</td></tr>
+<tr><td><code>db.adminCommand({ ping: 1 })</code></td><td>confirma que o servidor responde</td><td>—</td></tr>
+<tr><td><code>db.version()</code></td><td>versão do servidor</td><td>—</td></tr>
+<tr><td><code>db.serverStatus().uptime</code></td><td>segundos ligado</td><td>—</td></tr>
+<tr><td><code>db.serverStatus().connections.current</code></td><td>conexões abertas agora</td><td>—</td></tr>
+<tr><td><code>tail -f mongod.log</code></td><td>acompanha o log ao vivo</td><td>—</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que acontece se você rodar <code>mongod</code> sem <code>--fork</code>?</p><label><input type="radio" name="q1"> ele não sobe</label><label><input type="radio" name="q1"> ele ocupa o terminal até você apertar Ctrl+C</label><label><input type="radio" name="q1"> ele apaga os dados da pasta</label><label><input type="radio" name="q1"> ele abre uma janela gráfica</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Duas instâncias na mesma máquina precisam de quê?</p><label><input type="radio" name="q2"> a mesma pasta e a mesma porta</label><label><input type="radio" name="q2"> a mesma pasta e portas diferentes</label><label><input type="radio" name="q2"> pastas diferentes e portas diferentes</label><label><input type="radio" name="q2"> nada: o MongoDB divide sozinho</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que <code>ECONNREFUSED</code> quer dizer?</p><label><input type="radio" name="q3"> não há ninguém escutando naquele endereço: o servidor provavelmente está parado</label><label><input type="radio" name="q3"> a senha está errada</label><label><input type="radio" name="q3"> a coleção não existe</label><label><input type="radio" name="q3"> o documento é grande demais</label></div>
+
+<div class="exercise"><h2>Complete o código</h2>
+<p>Complete o comando que devolve a versão do servidor:</p>
+<div class="ex-code">db.<input data-answer="version" aria-label="método da versão">()</div>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O <code>mongod</code> é o <strong>processo servidor</strong>: fica rodando, escuta uma porta e responde aos clientes. Fechar o <code>mongosh</code> não o desliga.</li>
+  <li>A linha de subida tem quatro decisões: pasta (<code>--dbpath</code>), porta (<code>--port</code>), endereço (<code>--bind_ip</code>) e log (<code>--logpath</code>), mais o <code>--fork</code>.</li>
+  <li><code>--fork</code> devolve o terminal; o <code>forked process: N</code> é o pid do servidor que ficou de pé.</li>
+  <li>O log é uma linha JSON por evento; procure <code>"s":"E"</code> quando der errado. <code>Waiting for connections</code> é o "estou pronto".</li>
+  <li><code>ping</code>, <code>db.version()</code> e <code>serverStatus</code> provam que o servidor está vivo e dizem há quanto tempo e com quantas conexões.</li>
+  <li>Duas instâncias exigem <strong>pastas e portas diferentes</strong>; os erros são <code>Address already in use</code> e <code>DBPathInUse</code>.</li>
+  <li>Parar direito: <code>mongod --shutdown</code> ou <code>shutdownServer()</code> no banco <code>admin</code>. Nunca <code>kill -9</code>.</li>
+  <li><code>ECONNREFUSED</code> = servidor parado ou em outra porta; não é senha nem permissão.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
