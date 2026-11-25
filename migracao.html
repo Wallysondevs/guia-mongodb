@@ -274,7 +274,7 @@ while (true) {
   if (!lote.length) break;
 
   db.usuarios.updateMany(
-    { _id: { $in: lote.map(d => d._id) } },
+    { _id: { $in: lote.map(d =&gt; d._id) } },
     { $set: { versao: 1 } }
   );
 

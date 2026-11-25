@@ -371,7 +371,13 @@ loja> db.pedidos_ref.find({ cliente_id: 1 }).explain("queryPlanner").queryPlanne
 <strong>Erro 3 — a lista de ids que cresce sem limite</strong>
 <p>Aqui não há erro no comando; há um desenho que vai falhar um dia. A lista de pedidos no documento do cliente cresce a cada compra:</p>
 <pre class="file" data-file="cresce.js">db.usuarios_com_pedidos.updateOne({ _id: 1 }, { $push: { pedidos: 10 } })</pre>
-<pre class="out">{ acknowledged: true, insertedId: null, matchedCount: 1, modifiedCount: 1, upsertedCount: 0 }</pre>
+<pre class="out">{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}</pre>
 <p>O comando funciona mil vezes. Na vez 200 mil, o documento passa de 16 MB e a gravação falha com <code>BSONObj size … is invalid</code>. Pior: antes disso, o documento já está grande e cada <code>$push</code> reescreve o array inteiro. Se a lista não tem limite natural, o desenho correto é o terceiro: <code>cliente_id</code> em cada pedido, mais índice.</p>
 </div>
 

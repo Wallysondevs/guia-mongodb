@@ -303,10 +303,19 @@ MongoServerError: Document failed validation
   <dt>validationAction</dt><dd><code>"error"</code> recusa; <code>"warn"</code> grava e registra no log do servidor.</dd>
 </dl>
 
-<pre class="term">loja> db.runCommand({ collMod: "produtos", validationAction: "warn" })
-{ ok: 1 }</pre>
+<pre class="term">loja> db.runCommand({ collMod: "produtos", validator: { $jsonSchema: { bsonType: "object", required: ["nome", "preco", "categoria"], properties: { preco: { bsonType: "number", minimum: 0 } } } }, validationLevel: "strict", validationAction: "error" })     « tudo numa linha só
+{ ok: 1 }
 
-<p>O <code>{ ok: 1 }</code> quer dizer que o comando foi aceito. A partir daí, todo <code>insertOne</code> ou <code>updateOne</code> na coleção passa pela conferência. Com <code>validationAction: "warn"</code>, o documento inválido <strong>entra</strong> e o servidor apenas anota no log — útil para medir quantos documentos antigos violariam a regra antes de ligar o modo <code>"error"</code>.</p>
+loja> db.produtos.insertOne({ _id: 9, nome: "Moletom", preco: "99,90", categoria: "roupa" })
+MongoServerError: Document failed validation
+
+loja> db.runCommand({ collMod: "produtos", validationAction: "warn" })
+{ ok: 1 }
+
+loja> db.produtos.insertOne({ _id: 9, nome: "Moletom", preco: "99,90", categoria: "roupa" })
+{ acknowledged: true, insertedId: 9 }</pre>
+
+<p>O <code>{ ok: 1 }</code> quer dizer que o comando foi aceito. Na primeira tentativa de gravar o documento com preço em texto, o modo <code>"error"</code> recusou. Depois do <code>collMod</code> para <code>"warn"</code>, o mesmo documento <strong>entrou</strong> — e o servidor só anotou no log. É o modo útil para medir quantos documentos antigos violariam a regra antes de apertar o <code>"error"</code>.</p>
 
 <div class="tip">
 <strong>Ordem segura para ligar a validação num sistema em produção</strong>
@@ -322,13 +331,9 @@ MongoServerError: Document failed validation
 <pre class="file" data-file="procura.js">db.produtos.find({ $jsonSchema: { properties: { preco: { bsonType: "string" } } } })</pre>
 
 <pre class="term">loja> db.produtos.find({ $jsonSchema: { properties: { preco: { bsonType: "string" } } } })
-[
-  { _id: 9, nome: 'Moletom', preco: '99,90', categoria: 'roupa' },
-  { _id: 11, nome: 'Boné', preco: '39,90', categoria: 'roupa' },
-  { _id: 14, nome: 'Boné', preco: '39,90', categoria: 'roupa' }
-]</pre>
+[ { _id: 9, nome: 'Moletom', preco: '99,90', categoria: 'roupa' } ]</pre>
 
-<p>Três documentos com preço em texto, todos anteriores ao contrato (dois entraram no modo <code>"warn"</code>). Note que <code>properties</code> sem <code>required</code> casa com qualquer documento que <em>tenha</em> o campo no tipo indicado — documentos sem o campo passam. Para achar os que não têm o campo, use <code>$exists: false</code> (aula <a href="op-exists.html">$exists</a>).</p>
+<p>Um documento com preço em texto — exatamente o que entrou durante o modo <code>"warn"</code>. Note que <code>properties</code> sem <code>required</code> casa com qualquer documento que <em>tenha</em> o campo no tipo indicado; documentos sem o campo passam. Para achar os que não têm o campo, use <code>$exists: false</code> (aula <a href="op-exists.html">$exists</a>).</p>
 
 <p>Outro uso: <code>db.produtos_v.find({ $jsonSchema: { required: ["estoque"] } })</code> lista os documentos que têm <code>estoque</code> — útil para conferir a cobertura de um campo novo antes de torná-lo obrigatório.</p>
 

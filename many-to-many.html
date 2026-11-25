@@ -106,7 +106,16 @@ db.cursos_com_alunos.insertMany([
   <dt>alunos: [1, 2]</dt><dd>o array do lado do curso. Cada número é o <code>_id</code> de um aluno.</dd>
 </dl>
 
-<pre class="term">loja> db.cursos_com_alunos.findOne({ _id: 11 })
+<pre class="term">loja> db.cursos_com_alunos.updateOne({ _id: 11 }, { $addToSet: { alunos: 3 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+
+loja> db.cursos_com_alunos.findOne({ _id: 11 })
 { _id: 11, titulo: 'Modelagem de Dados', alunos: [ 1, 3 ] }
 
 loja> db.alunos_com_cursos.findOne({ _id: 3 })
@@ -242,7 +251,7 @@ db.matriculas.aggregate([{ $group: { _id: "$curso_id", quantos: { $sum: 1 } } }]
 <pre class="term">loja> db.matriculas.createIndex({ aluno_id: 1, curso_id: 1 }, { unique: true, name: "aluno_curso_unico" })
 aluno_curso_unico
 
-loja> db.matriculas.insertOne({ _id: 4, aluno_id: 1, curso_id: 10, nota: 10 })
+loja> db.matriculas.insertOne({ _id: 5, aluno_id: 1, curso_id: 10, nota: 10 })
 MongoServerError: E11000 duplicate key error collection: loja.matriculas index: aluno_curso_unico dup key: { aluno_id: 1, curso_id: 10 }</pre>
 
 <p>A mensagem tem quatro informações úteis: <code>E11000</code> é o código de chave duplicada; <code>loja.matriculas</code> é o banco e a coleção; <code>aluno_curso_unico</code> é o índice que recusou; e <code>dup key: { aluno_id: 1, curso_id: 10 }</code> é a combinação que já existia. Com isso você sabe exatamente qual documento tentou repetir o quê.</p>
@@ -284,7 +293,8 @@ db.matriculas.getIndexes()</pre>
     cursos: [ 'MongoDB Básico', 'Modelagem de Dados' ],
     quantos: 2
   },
-  { _id: 2, cursos: [ 'MongoDB Básico' ], quantos: 1 }
+  { _id: 2, cursos: [ 'MongoDB Básico' ], quantos: 1 },
+  { _id: 3, cursos: [ 'Modelagem de Dados' ], quantos: 1 }
 ]</pre>
 
 <p>O <code>$sort</code> no fim não é enfeite: sem ele, a ordem dos grupos não é garantida e a saída pode mudar entre execuções — o que atrapalha quem compara resultados. A ordem dos títulos dentro de <code>cursos</code> segue a ordem em que as matrículas foram encontradas; se a lista precisar ser alfabética, acrescente <code>{ $sort: { "curso.titulo": 1 } }</code> antes do <code>$group</code>.</p>
@@ -295,7 +305,7 @@ db.matriculas.getIndexes()</pre>
 [
   { _id: 1, nome: 'Ana', quantos: 2 },
   { _id: 2, nome: 'Bruno', quantos: 1 },
-  { _id: 3, nome: 'Carla', quantos: 0 }
+  { _id: 3, nome: 'Carla', quantos: 1 }
 ]</pre>
 
 <p>Aqui o <code>$lookup</code> parte do aluno e busca as matrículas; o <code>$project</code> com <code>$size</code> conta quantas vieram. Num relatório grande, esse <code>$lookup</code> é uma consulta por aluno — por isso o índice em <code>aluno_id</code> é obrigatório para o relatório não demorar uma eternidade.</p>
@@ -309,7 +319,7 @@ db.matriculas.getIndexes()</pre>
 <div class="cenario">
 <strong>Erro 1 — inserir uma matrícula repetida</strong>
 <p>O índice único está lá e o comando tenta gravar o mesmo par aluno/curso:</p>
-<pre class="file" data-file="repetida.js">db.matriculas.insertOne({ _id: 4, aluno_id: 1, curso_id: 10, nota: 10 })</pre>
+<pre class="file" data-file="repetida.js">db.matriculas.insertOne({ _id: 5, aluno_id: 1, curso_id: 10, nota: 10 })</pre>
 <pre class="out">MongoServerError: E11000 duplicate key error collection: loja.matriculas index: aluno_curso_unico dup key: { aluno_id: 1, curso_id: 10 }</pre>
 <p><code>E11000</code> é chave duplicada. O documento <strong>não</strong> foi gravado. Se o seu código trata erro de banco como "algo deu errado" e tenta de novo, ele vai falhar para sempre: a correção é verificar a matrícula antes de inserir ou usar <code>insertOne</code> com <code>upsert</code> via <code>updateOne</code> (aula <a href="updateOne.html">updateOne()</a>).</p>
 </div>

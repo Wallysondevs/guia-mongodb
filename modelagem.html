@@ -265,7 +265,7 @@ loja></pre>
 <p>Aqui a Ana tentou guardar um texto gigante (17 milhões de caracteres) num documento. O servidor recusou antes de gravar:</p>
 <pre class="file" data-file="grande.js">db.logs.insertOne({ _id: 1, texto: "x".repeat(17 * 1000 * 1000) })</pre>
 <pre class="out">MongoServerError: BSONObj size: 17000127 (0x10366BF) is invalid. Size must be between 0 and 16793600(16MB) First element: insert: "logs"</pre>
-<p>Traduzindo: o objeto BSON ficou com 17.000.127 bytes (o <code>0x10366BF</code> é o mesmo número em hexadecimal) e o tamanho tem de ficar entre 0 e 16.793.600 bytes. O "First element: insert" é a primeira chave do comando que o shell enviou. A correção não é aumentar o limite — ele não é configurável: é <strong>mudar o desenho</strong>, quebrando o texto em vários documentos ou usando GridFS (aula <a href="gridfs.html">GridFS</a>).</p>
+<p>Traduzindo: o objeto BSON ficou com 17.000.127 bytes (o <code>0x10366BF</code> é o mesmo número em hexadecimal) e o tamanho tem de ficar entre 0 e 16.793.600 bytes. O "First element: insert" é a primeira chave do comando que o shell enviou. A correção não é aumentar o limite — ele não é configurável: é <strong>mudar o desenho</strong>, quebrando o texto em vários documentos ou usando GridFS, o sistema de arquivos do MongoDB para documentos grandes.</p>
 </div>
 
 <div class="cenario">

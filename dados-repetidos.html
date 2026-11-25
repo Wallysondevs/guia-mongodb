@@ -320,26 +320,33 @@ db.pedidos_arquivo.find()</pre>
 <div class="cenario">
 <strong>Erro 2 — o nome copiado que ninguém atualizou</strong>
 <p>O cadastro mudou e a cópia ficou para trás:</p>
-<pre class="file" data-file="nome.js">db.usuarios.updateOne({ _id: 1 }, { $set: { nome: "Ana Paula" } })
+<pre class="file" data-file="nome.js">db.usuarios.updateOne({ _id: 1 }, { $set: { nome: "Ana Souza" } })
 db.pedidos_snap.find({ _id: 1 })</pre>
-<pre class="out">[
+<pre class="out">{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+[
   {
     _id: 1,
-    cliente: 'Ana',
-    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ],
-    total: 49.9
+    cliente: 'Ana Paula',
+    itens: [ { produto: 'Camiseta', qtd: 2, preco: 49.9 } ],
+    total: 99.8
   }
 ]</pre>
-<p>O pedido continua com <code>'Ana'</code>. A tela que lê o pedido mostra o nome velho; a que lê o cadastro, o novo. Não há erro, há duas verdades. A consulta de auditoria da seção 4 acha esses casos: aqui, <code>cliente: 'Ana'</code> não casa com nenhum <code>usuarios.nome</code>.</p>
+<p>O cadastro virou <code>'Ana Souza'</code> e o pedido continua <code>'Ana Paula'</code>. A tela que lê o pedido mostra o nome velho; a que lê o cadastro, o novo. Não há erro, há duas verdades. A consulta de auditoria da seção 4 acha esses casos: aqui, <code>cliente: 'Ana Paula'</code> não casa com nenhum <code>usuarios.nome</code>.</p>
 </div>
 
 <div class="cenario">
 <strong>Erro 3 — o total que ficou no passado</strong>
 <p>Alguém mudou a quantidade e esqueceu de recalcular:</p>
-<pre class="file" data-file="total-velho.js">db.pedidos_snap.updateOne({ _id: 1 }, { $set: { "itens.0.qtd": 2 } })
+<pre class="file" data-file="total-velho.js">db.pedidos_snap.updateOne({ _id: 1 }, { $set: { "itens.0.qtd": 3 } })
 db.pedidos_snap.aggregate([{ $match: { _id: 1 } }, { $project: { total: 1, calculado: { $sum: { $map: { input: "$itens", as: "i", in: { $multiply: ["$$i.qtd", "$$i.preco"] } } } } } }])</pre>
-<pre class="out">[ { _id: 1, total: 49.9, calculado: 99.8 } ]</pre>
-<p>Duas versões do mesmo fato, sem mensagem de erro. A gravação foi válida; o <strong>processo</strong> é que estava incompleto. A correção é sempre a mesma: calcular e gravar na mesma operação (seção 5) e manter a auditoria rodando.</p>
+<pre class="out">[ { _id: 1, total: 99.8, calculado: 149.7 } ]</pre>
+<p>Três camisetas a 49,90 dão 149,70; o <code>total</code> gravado continua 99,80, de quando eram duas. Duas versões do mesmo fato, sem mensagem de erro. A gravação foi válida; o <strong>processo</strong> é que estava incompleto. A correção é sempre a mesma: calcular e gravar na mesma operação (seção 5) e manter a auditoria rodando.</p>
 </div>
 
 <hr>
