@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB updateMany() — atualizando vários documentos | Guia MongoDB</title>
+<meta name="description" content="O updateMany() do MongoDB explicado do zero: mudar todos os documentos que casam com o filtro, o filtro vazio, o recibo com vários documentos e os erros reais traduzidos.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">updateMany()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> decidiu dar 10% de desconto em tudo o que é "casa" na lojinha de camisetas. São dois produtos: a caneca e o adesivo. Com o <code>updateOne()</code> da aula passada ela faria dois comandos, um por ficha — e no dia em que a promoção valesse para cinquenta produtos, seriam cinquenta comandos. Existe um jeito de dizer "mude <strong>todas</strong> as fichas que casarem com este filtro": é o <code>updateMany()</code> (<em>many</em> = muitos). Nesta aula você aprende quando ele é a ferramenta certa, como ler um recibo com vários documentos e por que o filtro vazio <code>{}</code> é a linha mais perigosa do MongoDB.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>updateMany()</code> faz de diferente do <code>updateOne()</code> — e o que ele faz igual.</li>
+  <li>A anatomia do comando, argumento por argumento.</li>
+  <li>Como ler um recibo em que <code>matchedCount</code> e <code>modifiedCount</code> passam de 1.</li>
+  <li>Por que o mesmo filtro muda uma ficha com <code>updateOne()</code> e duas com <code>updateMany()</code>.</li>
+  <li>O filtro vazio <code>{}</code>: a coleção inteira de uma vez, e o risco que ele carrega.</li>
+  <li>Por que <code>modifiedCount: 0</code> pode aparecer num lote de três documentos.</li>
+  <li>Como combinar o lote com outros operadores, como <code>$inc</code>, e com campos aninhados.</li>
+  <li>Os três erros reais desta aula, incluindo o de tentar mudar o <code>_id</code>.</li>
+  <li>Quanto custa atualizar muita coisa de uma vez — e quando vale a pena.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o banco <code>loja</code> e o <code>mongosh</code>, na máquina fictícia da Ana (<code>ana@notebook</code>). Cada exemplo parte das três coleções do começo do guia: <code>usuarios</code>, <code>produtos</code> e <code>pedidos</code>. As caixas "Experimente" rodam o mesmo banco num simulador dentro do navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: o carimbo em vez do corretivo</h2>
+
+<p>No fichário da Ana, mudar a cidade de um cliente é pegar a ficha e colar uma etiqueta nova. Mudar a cidade de <em>todos</em> os clientes de São Paulo é outro trabalho: com o corretivo, ela abre ficha por ficha. Com um <strong>carimbo</strong>, ela separa as fichas que interessam, empilha e carimba a pilha inteira de uma vez. O resultado é o mesmo; o tempo e o risco de esquecer uma ficha no meio, não.</p>
+
+<p>O <code>updateMany()</code> é esse carimbo. O filtro separa a pilha, a atualização é o carimbo, e o recibo diz quantas fichas estavam na pilha e quantas ficaram marcadas. O que não casa com o filtro fica fora da pilha e não é tocado.</p>
+
+<p>A diferença em relação ao <code>updateOne()</code> é só uma palavra no nome — e uma mudança grande de consequência. O <code>One</code> protege: no máximo uma ficha muda. O <code>Many</code> obedece: todas as que casarem mudam. Um filtro mal pensado que no <code>updateOne()</code> estragaria uma ficha, no <code>updateMany()</code> estraga a coleção.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>Separar as fichas de São Paulo</td><td>O filtro <code>{ cidade: "São Paulo" }</code></td></tr>
+<tr><td>O carimbo com o texto novo</td><td>A atualização <code>{ $set: { cidade: "Santos" } }</code></td></tr>
+<tr><td>Carimbar a pilha inteira</td><td>O <code>updateMany()</code> aplicando em todos os que casaram</td></tr>
+<tr><td>"carimbei duas fichas"</td><td><code>matchedCount: 2, modifiedCount: 2</code></td></tr>
+<tr><td>A gaveta inteira sobre a mesa</td><td>O filtro vazio <code>{}</code></td></tr>
+</table>
+</div>
+
+<div class="warning">
+<strong>O comando não pergunta "tem certeza?"</strong>
+<p>O <code>updateMany()</code> não pede confirmação e não tem botão de desfazer. Antes de rodar um lote, faça o mesmo filtro num <code>find()</code> e um <code>countDocuments()</code>: se a lista não for a que você espera, o lote também não será.</p>
+</div>
+
+<hr>
+
+<h2>2. O comando: filtro e atualização, iguais aos do <code>updateOne()</code></h2>
+
+<p>Os dois argumentos são os mesmos do <code>updateOne()</code>: um filtro e um objeto de atualização com operador. O que muda é o alcance.</p>
+
+<pre class="file" data-file="lote.js">db.usuarios.updateMany({ cidade: "São Paulo" }, { $set: { cidade: "Santos" } })</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual da sessão, <code>loja</code>. Ele é o mesmo em todos os comandos enquanto você não trocar com <code>use</code>.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> onde o lote vai acontecer. O comando só olha dentro dela; documentos de outras coleções não são afetados nem quando têm o mesmo campo.</dd>
+  <dt>.updateMany</dt><dd>o método de atualização em lote. O <code>Many</code> é a instrução "todos os que casarem", sem limite.</dd>
+  <dt>( … , … )</dt><dd>os parênteses recebem os dois argumentos obrigatórios: primeiro o filtro, depois a atualização. A ordem não é livre.</dd>
+  <dt>{ cidade: "São Paulo" }</dt><dd>o <strong>filtro</strong>. Casa com Ana e Carla. Se casasse com dez, seriam dez; com nenhum, o recibo viria zerado.</dd>
+  <dt>{ $set: … }</dt><dd>o <strong>operador</strong> da mudança, aplicado a <em>cada</em> documento que casou. O mesmo <code>$set</code>, repetido ficha por ficha, dentro de uma operação só.</dd>
+  <dt>{ cidade: "Santos" }</dt><dd>o campo e o valor novo. Nos dois documentos, a cidade passa a ser Santos; os outros campos de cada um continuam intactos.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.updateMany({ cidade: "São Paulo" }, { $set: { cidade: "Santos" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 2,
+  modifiedCount: 2,
+  upsertedCount: 0
+}
+loja> db.usuarios.find()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'Santos',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'Santos',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>Duas fichas casaram, duas mudaram: <code>matchedCount: 2</code>, <code>modifiedCount: 2</code>. O Bruno, do Rio, continua no Rio — ele não estava na pilha. E repare que cada documento manteve a sua individualidade: a Ana continua com <code>vip: true</code>, a Carla continua sem esse campo. O lote não copia um documento para os outros; ele aplica a <strong>mesma instrução</strong> em cada um.</p>
+
+<div class="trymongosh" data-goal="outre:'Adesivo'[\s\S]{0,140}desconto: 10 cmd:updateMany semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo dá desconto só na caneca, porque usa <code>updateOne()</code>. Faça <strong>os dois</strong> produtos da categoria <code>casa</code> receberem <code>desconto: 10</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.updateOne({ categoria: "casa" }, { $set: { desconto: 10 } })
+db.produtos.find()</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateMany({ categoria: "casa" }, { $set: { desconto: 10 } })
+db.produtos.find()</pre>
+</div>
+
+<hr>
+
+<h2>3. O recibo de um lote: <code>matchedCount</code> × <code>modifiedCount</code></h2>
+
+<p>Num lote, os dois números ganham um significado novo. <code>matchedCount</code> é o tamanho da pilha: quantos documentos o filtro separou. <code>modifiedCount</code> é quantos desses ficaram diferentes. Se você roda o mesmo lote duas vezes, o segundo recibo conta a história toda:</p>
+
+<pre class="file" data-file="duas-vezes.js">db.usuarios.updateMany({}, { $set: { cidade: "Campinas" } })
+db.usuarios.updateMany({}, { $set: { cidade: "Campinas" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateMany({}, { $set: { cidade: "Campinas" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 3,
+  upsertedCount: 0
+}
+loja> db.usuarios.updateMany({}, { $set: { cidade: "Campinas" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 0,
+  upsertedCount: 0
+}</pre>
+
+<p>Na segunda vez, o filtro continuou achando três documentos — <code>matchedCount: 3</code> — mas nenhum precisava mudar, porque todos já estavam em Campinas: <code>modifiedCount: 0</code>. O MongoDB compara o valor novo com o atual antes de contar como modificado. Isso é útil para saber se um trabalho repetido ainda faz diferença, e é a razão de um script de importação poder rodar duas vezes sem inflar contadores.</p>
+
+<p>Existe um detalhe de custo aqui: mesmo com <code>modifiedCount: 0</code>, o banco <strong>leu</strong> os três documentos para comparar. Atualizar em lote não é de graça — ele percorre os documentos que casam, um por um.</p>
+
+<hr>
+
+<h2>4. <code>updateOne()</code> × <code>updateMany()</code> no mesmo filtro</h2>
+
+<p>A comparação fica mais clara com produtos, porque são fáceis de contar. O filtro <code>{ categoria: "casa" }</code> casa com a caneca e com o adesivo. Veja o que acontece quando o comando é o <code>updateOne()</code>:</p>
+
+<pre class="file" data-file="so-um.js">db.produtos.updateOne({ categoria: "casa" }, { $set: { desconto: 10 } })</pre>
+
+<pre class="term">loja> db.produtos.updateOne({ categoria: "casa" }, { $set: { desconto: 10 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.find()
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa',
+    desconto: 10
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>A caneca ganhou o desconto; o adesivo, não. E o recibo diz <code>matchedCount: 1</code> — o <code>updateOne()</code> nem chegou a olhar o segundo documento. Quem lê só o recibo pode jurar que "a promoção foi aplicada"; quem lê a coleção vê que metade dela ficou de fora.</p>
+
+<p>Com o <code>updateMany()</code>, o mesmo filtro produz <code>matchedCount: 2</code> e os dois produtos com <code>desconto: 10</code>. Essa é a diferença inteira: <strong>um</strong> contra <strong>todos</strong>.</p>
+
+<div class="trymongosh" data-goal="outre:'Carla'[\s\S]{0,90}idade: 26 cmd:updateMany semerro">
+<p class="try-task"><strong>Missão:</strong> os dois paulistas devem envelhecer um ano. Abaixo só a Ana mudou (29). Faça a <strong>Carla</strong> aparecer com <code>idade: 26</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ cidade: "São Paulo" }, { $inc: { idade: 1 } })
+db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateMany({ cidade: "São Paulo" }, { $inc: { idade: 1 } })
+db.usuarios.find({ cidade: "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<h2>5. O filtro vazio <code>{}</code>: a coleção inteira</h2>
+
+<p>Um objeto vazio não tem condição nenhuma, então <strong>todo</strong> documento casa. No <code>find()</code>, isso significa "me mostre tudo" — inofensivo. No <code>updateMany()</code>, significa "mude tudo".</p>
+
+<pre class="file" data-file="todos.js">db.usuarios.updateMany({}, { $set: { ativo: true } })</pre>
+
+<pre class="term">loja> db.usuarios.updateMany({}, { $set: { ativo: true } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 3,
+  upsertedCount: 0
+}
+loja> db.usuarios.countDocuments({ ativo: true })
+3
+loja> db.usuarios.findOne({ nome: "Carla" })
+{
+  _id: 3,
+  nome: 'Carla',
+  idade: 25,
+  cidade: 'São Paulo',
+  tags: [ 'design' ],
+  ativo: true
+}</pre>
+
+<p>Os três documentos ganharam <code>ativo: true</code>, inclusive a Carla, que não tinha esse campo. Note que o campo novo entra no <strong>fim</strong> do documento. A ordem dos campos não muda o significado, mas muda a leitura — e o MongoDB mantém a ordem em que os campos foram gravados.</p>
+
+<p>O filtro vazio é legítimo em alguns casos: marcar todos os usuários como "aguardando migração", criar um campo novo em documentos antigos, preparar uma coleção para um teste. O problema é usar <code>{}</code> querendo dizer "só esse aqui". Antes de rodar, troque o <code>updateMany</code> por <code>find</code> e veja a lista; se ela for maior do que você esperava, o filtro está largo demais.</p>
+
+<div class="note">
+<strong>Um campo novo em todos os documentos é comum</strong>
+<p>Quando a loja começa a controlar estoque, ninguém tem o campo <code>estoque</code> no começo. Um <code>updateMany({}, { $set: { estoque: 0 } })</code> cria o campo em todos de uma vez, com valor inicial zero. É o tipo de operação para a qual o comando foi feito.</p>
+</div>
+
+<hr>
+
+<h2>6. Vários operadores, vários documentos</h2>
+
+<p>O lote não é exclusivo do <code>$set</code>. Qualquer operador de atualização funciona, e o efeito é aplicado documento por documento, sempre a partir do valor <strong>atual</strong> de cada um. O <code>$inc</code> (aula <a href="op-inc.html">$inc e $mul</a>) é o exemplo mais claro: somar 1 em idades diferentes não produz o mesmo resultado em todos.</p>
+
+<pre class="file" data-file="somar.js">db.usuarios.updateMany({ cidade: "São Paulo" }, { $inc: { idade: 1 } })</pre>
+
+<pre class="term">loja> db.usuarios.updateMany({ cidade: "São Paulo" }, { $inc: { idade: 1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 2,
+  modifiedCount: 2,
+  upsertedCount: 0
+}
+loja> db.usuarios.find({ cidade: "São Paulo" })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 29,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 26,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>A Ana foi de 28 para 29; a Carla, de 25 para 26. O mesmo <code>+1</code>, resultados diferentes, porque cada documento partiu do seu próprio valor. O <code>$set</code> faria o contrário: os dois ficariam com o número que você escreveu.</p>
+
+<p>Campos aninhados também entram no lote, com a notação de ponto (aula <a href="op-set.html">$set</a>). Aqui, todos os produtos ganham um objeto <code>medidas</code> com dois campos:</p>
+
+<pre class="file" data-file="aninhado.js">db.produtos.updateMany({}, { $set: { "medidas.peso": 100, "medidas.unidade": "g" } })</pre>
+
+<pre class="term">loja> db.produtos.updateMany({}, { $set: { "medidas.peso": 100, "medidas.unidade": "g" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 3,
+  upsertedCount: 0
+}
+loja> db.produtos.find()
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa',
+    medidas: { peso: 100, unidade: 'g' }
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa',
+    medidas: { peso: 100, unidade: 'g' }
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa',
+    medidas: { peso: 100, unidade: 'g' }
+  }
+]</pre>
+
+<p>Repare nas aspas em volta de <code>"medidas.peso"</code>. Sem elas, o ponto separaria duas instruções inválidas e o <code>mongosh</code> recusaria o código. Com aspas, o ponto vira um <strong>caminho</strong>: "dentro do campo <code>medidas</code>, o campo <code>peso</code>". O MongoDB cria o objeto do meio sozinho quando ele não existe.</p>
+
+<hr>
+
+<h2>7. Atualizar muita coisa custa tempo</h2>
+
+<p>Um <code>updateMany()</code> não é instantâneo: o servidor percorre os documentos que casam, aplica a mudança em cada um e grava. Em três documentos, você não percebe. Em trezentos mil, a diferença aparece — e aparecem também os efeitos colaterais: o arquivo de log cresce, os índices precisam ser atualizados e, se a operação for interrompida no meio, parte dos documentos já foi alterada.</p>
+
+<p>Por isso, em coleções grandes, o lote costuma ser feito em pedaços: filtrar por uma faixa (<code>{ _id: { $lt: 10000 } }</code>), rodar, conferir o recibo, seguir para a faixa seguinte. O guia volta a esse assunto no nível 2, com índices e operações em massa. No nível 1, guarde a regra simples: <strong>quanto maior o lote, mais tempo a coleção fica ocupada</strong>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Comando</th><th>Por quê</th></tr>
+<tr><td>Uma ficha identificada pelo nome ou <code>_id</code></td><td><code>updateOne()</code></td><td>o filtro aponta um documento só; o "One" protege de erro de filtro</td></tr>
+<tr><td>Um grupo com a mesma característica</td><td><code>updateMany()</code></td><td>todos precisam da mesma mudança</td></tr>
+<tr><td>A coleção inteira</td><td><code>updateMany({}, …)</code></td><td>é o único jeito de atingir todos; confirme com <code>find()</code> antes</td></tr>
+<tr><td>Trocar o documento inteiro</td><td><code>replaceOne()</code></td><td>o formato mudou; <code>$set</code> não serve (aula <a href="replaceOne.html">replaceOne()</a>)</td></tr>
+</table>
+</div>
+
+
+<div class="trymongosh" data-goal="outre:'Bruno'[\s\S]{0,120}cidade: 'Campinas' cmd:updateMany\(\s*\{\s*\} semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo muda só a primeira ficha. Use o filtro vazio <code>{}</code> com <code>updateMany()</code> para levar <strong>todos</strong> a Campinas — o Bruno também — e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({}, { $set: { cidade: "Campinas" } })
+db.usuarios.find({ cidade: "Campinas" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateMany({}, { $set: { cidade: "Campinas" } })
+db.usuarios.find({ cidade: "Campinas" })</pre>
+</div>
+
+<hr>
+
+<h2>8. O <code>upsert</code> em lote</h2>
+
+<p>O terceiro argumento do <code>updateOne()</code> também existe aqui: <code>{ upsert: true }</code> significa "atualize quem casar; se ninguém casar, crie". Em um lote a regra é a mesma — e o resultado é <strong>no máximo um</strong> documento criado, porque o MongoDB não tem como inventar vários documentos a partir de um filtro que não achou nada.</p>
+
+<pre class="file" data-file="upsert-lote.js">db.usuarios.updateMany({ cidade: "Salvador" }, { $set: { vip: true } }, { upsert: true })</pre>
+
+<pre class="term">loja> db.usuarios.updateMany({ cidade: "Salvador" }, { $set: { vip: true } }, { upsert: true })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076947bb075e5a3f4212ba'),
+  matchedCount: 0,
+  modifiedCount: 0,
+  upsertedCount: 1
+}
+loja> db.usuarios.find({ cidade: "Salvador" })
+[
+  {
+    _id: ObjectId('6b076947bb075e5a3f4212ba'),
+    cidade: 'Salvador',
+    vip: true
+  }
+]
+loja> db.usuarios.countDocuments()
+4</pre>
+
+<p>Nenhum documento casou com <code>{ cidade: "Salvador" }</code> — não havia nenhum soteropolitano na gaveta. Com <code>upsert: true</code>, o banco criou um documento com o campo de igualdade do filtro (<code>cidade: 'Salvador'</code>) mais o que o <code>$set</code> mandou (<code>vip: true</code>), e devolveu o <code>ObjectId</code> dele em <code>insertedId</code>. A coleção passou de três para quatro documentos.</p>
+
+<p>Cuidado com a expectativa: um <code>updateMany</code> com <code>upsert</code> e um filtro largo (por exemplo, <code>{ categoria: "casa" }</code>) <strong>não</strong> cria um documento por combinação. Se o filtro achar pelo menos um documento, ele só atualiza; se não achar nenhum, cria exatamente um.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três erros reais, copiados do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0. O primeiro é o mesmo do <code>updateOne()</code> e continua sendo o campeão:</p>
+
+<div class="cenario">
+<strong>Erro 1 — atualização sem operador</strong>
+<p>Escrever os campos direto, como se o segundo argumento fosse um documento novo:</p>
+<pre class="file" data-file="errado.js">db.usuarios.updateMany({ cidade: "São Paulo" }, { cidade: "Santos" })</pre>
+<pre class="out">loja&gt; db.usuarios.updateMany({ cidade: "São Paulo" }, { cidade: "Santos" })
+Uncaught MongoInvalidArgumentError: Update document requires atomic operators</pre>
+<p>"Update document requires atomic operators" — o objeto de atualização precisa de operadores (os que começam com <code>$</code>). No <code>updateMany()</code> isso é ainda mais importante: sem operador, o MongoDB não teria como distinguir "mude a cidade" de "troque o documento inteiro". A correção:</p>
+<pre class="file" data-file="certo.js">db.usuarios.updateMany({ cidade: "São Paulo" }, { $set: { cidade: "Santos" } })</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — tentar mudar o <code>_id</code></strong>
+<p>O <code>_id</code> é o identificador do documento: nasce com ele e não muda. Quem tenta reescrevê-lo recebe um erro do servidor (não do shell, porque a sintaxe está correta):</p>
+<pre class="file" data-file="errado2.js">db.usuarios.updateMany({}, { $set: { _id: 9 } })</pre>
+<pre class="out">loja&gt; db.usuarios.updateMany({}, { $set: { _id: 9 } })
+Uncaught MongoServerError: Performing an update on the path '_id' would modify the immutable field '_id'</pre>
+<p>"The immutable field '_id'": o campo imutável <code>_id</code>. Nenhum documento foi alterado — o servidor recusa o lote inteiro antes de aplicar. Se você precisa "renumerar" documentos, o caminho é inserir de novo com o <code>_id</code> novo e remover o antigo (aula <a href="_id.html">O Campo _id</a>), nunca um <code>$set</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — chamar o comando sem argumentos</strong>
+<p>Sem filtro e sem atualização, o <code>mongosh</code> nem tenta falar com o servidor:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.updateMany()</pre>
+<pre class="out">loja&gt; db.usuarios.updateMany()
+Uncaught MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Collection.updateMany)</pre>
+<p>"Missing required argument at position 0": falta o argumento da posição 0, o filtro. O <code>MongoshInvalidInputError</code> é do próprio shell, que conhece a assinatura do método. Se você passar só o filtro, o erro muda para o do cenário 1 — falta a atualização. E note: <code>updateMany({})</code>, com filtro vazio, é <strong>aceito</strong>; ele só não faz nada, porque não há segundo argumento. É o tipo de chamada que passa despercebida num script grande.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de fazer o mesmo lote</h2>
+
+<p>Há pelo menos três jeitos de atingir vários documentos. Os três dão o mesmo resultado; o custo e o risco é que mudam.</p>
+
+<pre class="file" data-file="formas.js">// 1) um lote só (o mais direto)
+db.usuarios.updateMany({ cidade: "São Paulo" }, { $set: { cidade: "Santos" } })
+
+// 2) um updateOne por documento, dentro de um laço
+db.usuarios.find({ cidade: "São Paulo" }).forEach(function (u) {
+  db.usuarios.updateOne({ _id: u._id }, { $set: { cidade: "Santos" } })
+})
+
+// 3) um updateMany por faixa, em pedaços
+db.usuarios.updateMany({ cidade: "São Paulo", _id: { $lt: 3 } }, { $set: { cidade: "Santos" } })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Quando usar</th><th>Cuidado</th></tr>
+<tr><td>Um <code>updateMany()</code></td><td>o caso normal</td><td>o filtro precisa ser o certo; não há confirmação</td></tr>
+<tr><td>Laço com <code>updateOne()</code></td><td>cada documento precisa de um valor diferente</td><td>uma ida ao servidor por documento: lento em coleção grande</td></tr>
+<tr><td><code>updateMany()</code> por faixa</td><td>coleções enormes, para não ocupar o banco muito tempo</td><td>é preciso controle para não repetir nem pular faixas</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida do <code>updateMany()</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que acontece</th></tr>
+<tr><td><code>db.col.updateMany(filtro, atualização)</code></td><td>muda todos os documentos que casarem</td></tr>
+<tr><td><code>db.col.updateMany({}, atualização)</code></td><td>muda a coleção inteira</td></tr>
+<tr><td><code>{ $set: { campo: valor } }</code></td><td>define o campo em cada documento</td></tr>
+<tr><td><code>{ $inc: { campo: 1 } }</code></td><td>soma ao valor atual de cada documento</td></tr>
+<tr><td><code>"a.b": valor</code></td><td>caminho aninhado: cria o objeto do meio se faltar</td></tr>
+<tr><td><code>matchedCount</code></td><td>quantos documentos o filtro achou</td></tr>
+<tr><td><code>modifiedCount</code></td><td>quantos ficaram realmente diferentes</td></tr>
+<tr><td><code>db.col.countDocuments(filtro)</code></td><td>o teste de segurança antes de rodar o lote</td></tr>
+<tr><td><code>db.col.bulkWrite([ … ])</code></td><td>várias operações numa chamada só (nível 2)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual é a diferença prática entre <code>updateOne()</code> e <code>updateMany()</code>?</p><label><input type="radio" name="q1"> o <code>updateMany()</code> só funciona com o filtro vazio</label><label><input type="radio" name="q1"> o <code>updateMany()</code> apaga os documentos que não casam</label><label><input type="radio" name="q1"> o <code>updateOne()</code> muda no máximo um; o <code>updateMany()</code> muda todos os que casarem</label><label><input type="radio" name="q1"> não há diferença, os dois fazem o mesmo</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que o filtro <code>{}</code> significa dentro de um <code>updateMany()</code>?</p><label><input type="radio" name="q2"> nenhum documento: o comando não faz nada</label><label><input type="radio" name="q2"> dá erro de sintaxe</label><label><input type="radio" name="q2"> só o primeiro documento da coleção</label><label><input type="radio" name="q2"> todos os documentos da coleção</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O lote devolveu <code>matchedCount: 3</code> e <code>modifiedCount: 0</code>. O que houve?</p><label><input type="radio" name="q3"> os três documentos já tinham o valor pedido</label><label><input type="radio" name="q3"> o filtro não achou ninguém</label><label><input type="radio" name="q3"> o servidor recusou a operação</label><label><input type="radio" name="q3"> os documentos foram apagados</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="updateMany">({ cidade: "São Paulo" }, { $set: { cidade: "Santos" } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>updateMany(filtro, atualização)</code> aplica a mesma mudança em <strong>todos</strong> os documentos que casarem com o filtro.</li>
+  <li>Os dois argumentos são iguais aos do <code>updateOne()</code>; o que muda é o alcance do comando.</li>
+  <li>O filtro vazio <code>{}</code> atinge a coleção inteira — confira com <code>find()</code> e <code>countDocuments()</code> antes de rodar.</li>
+  <li><code>matchedCount</code> é o tamanho da pilha; <code>modifiedCount</code> é quantos ficaram diferentes.</li>
+  <li>Rodar o mesmo lote duas vezes costuma dar <code>modifiedCount: 0</code> na segunda — e isso não é erro.</li>
+  <li>Operadores como <code>$inc</code> partem do valor de cada documento, então o resultado pode variar de um para outro.</li>
+  <li>A notação de ponto (<code>"medidas.peso"</code>) funciona no lote e cria o objeto do meio se ele não existir.</li>
+  <li>O <code>_id</code> é imutável: nenhum operador consegue trocá-lo, nem num lote.</li>
+  <li>Lote grande ocupa o banco por mais tempo; em coleções enormes, divida em faixas.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

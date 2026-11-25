@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB updateOne() — atualizando um documento | Guia MongoDB</title>
+<meta name="description" content="O updateOne() do MongoDB para quem nunca usou banco: o filtro, o operador $set, matchedCount e modifiedCount, o upsert e os erros reais traduzidos em português.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">updateOne()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abriu a gaveta <code>usuarios</code> e achou a ficha da Ana com o endereço velho: ela se mudou de São Paulo para Campinas na semana passada. Na planilha, isso era fácil — clicar na célula e digitar por cima. No MongoDB também é fácil, mas por outro caminho: você não "abre a ficha e edita"; você <strong>descreve a mudança</strong> e pede ao banco que a aplique. Quem faz isso é o <code>updateOne()</code> (<em>update</em> = atualizar, <em>one</em> = um). Nesta aula você aprende a montar esse pedido, a ler o recibo que ele devolve e a reconhecer os três erros que aparecem quando o pedido está mal escrito.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>updateOne()</code> faz e por que ele precisa de <strong>duas</strong> partes: o filtro e a mudança.</li>
+  <li>A anatomia completa: <code>db</code>, <code>.usuarios</code>, <code>.updateOne()</code>, o filtro e o objeto de atualização.</li>
+  <li>Por que a mudança tem de vir dentro de um operador, como <code>{ $set: { … } }</code>, e o que acontece sem ele.</li>
+  <li>O que significam <code>matchedCount</code> e <code>modifiedCount</code> — e por que os dois podem ser diferentes.</li>
+  <li>Por que o "One" do nome importa: só <strong>um</strong> documento muda, mesmo que vários casem com o filtro.</li>
+  <li>O que é <code>matchedCount: 0</code>: filtro que não achou ninguém, sem erro nenhum na tela.</li>
+  <li>O terceiro argumento <code>{ upsert: true }</code>, que atualiza se existir e cria se não existir.</li>
+  <li>Por que a resposta não traz o documento pronto — e por que você precisa ler de novo depois.</li>
+  <li>Os três erros reais desta aula: mudança sem operador, filtro em texto e comando sem argumento.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). Antes de mexer em qualquer coisa, a Ana rodou o script que recria as três coleções — <code>usuarios</code>, <code>produtos</code> e <code>pedidos</code> — com os mesmos dados do começo. As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador, com esse mesmo banco.</p>
+
+<hr>
+
+<h2>1. A ideia: a etiqueta nova sobre a ficha velha</h2>
+
+<p>Pense no fichário da Ana. Cada cliente tem uma ficha de papel com nome, idade, cidade e etiquetas coladas. Quando a Ana muda de cidade, o atendente <strong>não</strong> joga a ficha no lixo e escreve outra à mão: ele pega a ficha certa e cola uma etiqueta nova por cima da etiqueta "São Paulo". O resto da ficha continua igual — o nome, a idade, as etiquetas. Trocar a ficha inteira por uma nova seria mais trabalho e mais risco: qualquer campo esquecido na ficha nova viraria um dado perdido.</p>
+
+<p>O <code>updateOne()</code> trabalha exatamente assim. Você diz <strong>qual</strong> ficha (o filtro, igual ao do <code>find()</code> da aula <a href="find.html">find()</a>) e diz <strong>o que</strong> muda (o objeto de atualização). O que você não menciona fica intocado. O banco acha a ficha, aplica só a mudança pedida e devolve um <strong>recibo</strong> dizendo quantas fichas casaram com o filtro e quantas foram realmente modificadas.</p>
+
+<p>Repare no que isso significa na prática: atualizar é uma operação de <strong>escrita</strong>. O <code>find()</code> podia ser repetido mil vezes sem consequência; o <code>updateOne()</code> muda o banco na primeira vez. Por isso a aula começa pelo recibo e pelos erros: quem entende o que o comando devolve não apaga nem sobrescreve dado por engano.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>A ficha da Ana, dentro da gaveta "usuarios"</td><td>O documento <code>{ _id: 1, nome: "Ana", … }</code></td></tr>
+<tr><td>"é esta ficha aqui" — o dedo apontando</td><td>O filtro <code>{ nome: "Ana" }</code></td></tr>
+<tr><td>A etiqueta nova com o texto "Campinas"</td><td>A atualização <code>{ $set: { cidade: "Campinas" } }</code></td></tr>
+<tr><td>O resto da ficha, que ninguém tocou</td><td>Os campos que não aparecem na atualização</td></tr>
+<tr><td>O atendente dizendo "mudei uma ficha"</td><td>O recibo <code>{ matchedCount: 1, modifiedCount: 1, … }</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Atualizar não é reescrever</strong>
+<p>A diferença entre <code>updateOne()</code> e <code>replaceOne()</code> (aula <a href="replaceOne.html">replaceOne()</a>) é essa: o <code>updateOne()</code> cola etiqueta, o <code>replaceOne()</code> troca a ficha inteira. Guarde a comparação — ela volta na seção 9.</p>
+</div>
+
+<hr>
+
+<h2>2. O comando em duas partes: o filtro e a mudança</h2>
+
+<p>A chamada mais comum tem dois argumentos separados por vírgula. O primeiro é o mesmo objeto de filtro que você já conhece do <code>find()</code>. O segundo é um objeto com um <strong>operador</strong> dentro: uma palavra que começa com <code>$</code> e diz <em>que tipo</em> de mudança você quer. O operador desta seção é o <code>$set</code> (<em>set</em> = definir): "ponha este valor neste campo".</p>
+
+<pre class="file" data-file="mudar-cidade.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { cidade: "Campinas" } })</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco de dados atual</strong>, o que está aberto na sessão — aqui, <code>loja</code>. O nome dele aparece no começo do prompt do <code>mongosh</code>.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) onde estão as fichas que você quer mudar. Se você errar o nome, o MongoDB procura em outra gaveta, não acha nada e devolve um recibo de zero — sem erro.</dd>
+  <dt>.updateOne</dt><dd>o <strong>método</strong> de atualização. O "One" do fim não é enfeite: é a promessa de que <strong>no máximo um</strong> documento será alterado, mesmo que o filtro case com dez.</dd>
+  <dt>( … , … )</dt><dd>os parênteses <strong>chamam</strong> o método e recebem <strong>dois</strong> argumentos, nesta ordem: o filtro e a atualização. A vírgula entre eles separa as duas ideias.</dd>
+  <dt>{ nome: "Ana" }</dt><dd>o <strong>filtro</strong>: qual ficha. É idêntico ao filtro do <code>find()</code> — campo, dois-pontos, valor. Sem filtro válido, o comando nem chega ao servidor (seção 5).</dd>
+  <dt>{ $set: … }</dt><dd>o <strong>operador</strong> da mudança. O cifrão não é decorativo: é ele que avisa ao MongoDB "isto é uma instrução de atualização, não um documento novo".</dd>
+  <dt>{ cidade: "Campinas" }</dt><dd>o <strong>campo e o valor novo</strong>. Se o campo não existir na ficha, ele é criado; se existir, o valor antigo é trocado pelo novo. Nenhum outro campo é tocado.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.updateOne({ nome: "Ana" }, { $set: { cidade: "Campinas" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'Campinas',
+  tags: [ 'dev', 'leitura' ],
+  vip: true
+}</pre>
+
+<p>Duas coisas aconteceram. Primeiro, o <code>updateOne()</code> devolveu um objeto de recibo: <code>matchedCount: 1</code> (uma ficha casou com o filtro) e <code>modifiedCount: 1</code> (uma ficha ficou diferente depois da mudança). Segundo, o <code>findOne()</code> seguinte mostra a ficha com <code>cidade: 'Campinas'</code> e todo o resto no lugar. O <code>_id</code> continua <code>1</code>, as <code>tags</code> continuam lá, o <code>vip</code> continua <code>true</code>.</p>
+
+<p>Repare no <code>acknowledged: true</code> do começo do recibo. <em>Acknowledge</em> é "confirmar": o servidor está dizendo que recebeu e aplicou o pedido. Você quase nunca precisa olhar esse campo; ele existe para os casos em que o programador pede uma escrita "sem confirmação", o que foge do nível 1.</p>
+
+<div class="trymongosh" data-goal="outre:cidade: 'Campinas' semerro cmd:updateOne">
+<p class="try-task"><strong>Missão:</strong> o código abaixo muda a cidade da Ana para Santos. Faça o <code>findOne()</code> mostrar <code>cidade: 'Campinas'</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Ana" }, { $set: { cidade: "Santos" } })
+db.usuarios.findOne({ nome: "Ana" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Ana" }, { $set: { cidade: "Campinas" } })
+db.usuarios.findOne({ nome: "Ana" })</pre>
+</div>
+
+<hr>
+
+<h2>3. O recibo: <code>matchedCount</code> e <code>modifiedCount</code></h2>
+
+<p>O recibo tem quatro campos, e dois deles contam histórias diferentes. <strong><code>matchedCount</code></strong> é quantos documentos o filtro <em>encontrou</em>. <strong><code>modifiedCount</code></strong> é quantos desses documentos ficaram de fato <em>diferentes</em> depois da atualização. Quando a mudança pedida já está lá, o primeiro sobe e o segundo fica em zero.</p>
+
+<pre class="file" data-file="mesmo-valor.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { idade: 28 } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $set: { idade: 28 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 0,
+  upsertedCount: 0
+}</pre>
+
+<p>A Ana já tinha 28 anos, então o filtro casou (<code>matchedCount: 1</code>) mas nada mudou (<code>modifiedCount: 0</code>). Isso <strong>não é erro</strong>: é o banco sendo honesto. Se o seu programa olha só para <code>modifiedCount</code> e mostra "nada encontrado" quando ele é zero, ele vai mentir para o usuário — o documento existe, só não precisava de mudança. Olhe os dois números juntos.</p>
+
+<p>O quarto campo, <code>upsertedCount</code>, é zero em toda atualização normal: ele só fica diferente de zero quando o comando <em>cria</em> um documento novo (seção 6). E <code>insertedId</code> vem <code>null</code> pelo mesmo motivo — nenhum documento foi inserido.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo do recibo</th><th>O que conta</th><th>Quando muda</th></tr>
+<tr><td><code>acknowledged</code></td><td>o servidor confirmou a operação</td><td>é <code>true</code> em quase todo comando normal</td></tr>
+<tr><td><code>matchedCount</code></td><td>quantos documentos o filtro achou</td><td>0 quando o filtro não casa com ninguém</td></tr>
+<tr><td><code>modifiedCount</code></td><td>quantos ficaram diferentes</td><td>0 quando o valor pedido já era o valor atual</td></tr>
+<tr><td><code>upsertedCount</code></td><td>quantos documentos foram criados</td><td>1 quando o <code>upsert</code> criou a ficha</td></tr>
+<tr><td><code>insertedId</code></td><td>o <code>_id</code> do documento criado</td><td><code>null</code>, exceto quando o <code>upsert</code> criou</td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>Por que o recibo não traz o documento?</strong>
+<p>Porque o <code>updateOne()</code> responde sobre a <strong>operação</strong>, não sobre o dado. Ele não devolve a ficha alterada — se você quer ver o resultado, precisa buscar de novo, como a Ana fez com o <code>findOne()</code>. Quem quer o documento na mesma chamada usa <code>findOneAndUpdate()</code>, um comando do nível 2.</p>
+</div>
+
+<hr>
+
+<h2>4. Só o primeiro: o "One" do nome</h2>
+
+<p>Aqui está a diferença que mais causa susto em quem vem de planilha. O filtro <code>{ cidade: "São Paulo" }</code> casa com <strong>duas</strong> fichas: Ana e Carla. O <code>updateOne()</code> ignora a segunda e muda só a primeira que encontrar, na ordem em que os documentos estão armazenados.</p>
+
+<pre class="file" data-file="um-so.js">db.usuarios.updateOne({ cidade: "São Paulo" }, { $set: { cidade: "Santos" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ cidade: "São Paulo" }, { $set: { cidade: "Santos" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.find({ cidade: "Santos" })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'Santos',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+loja> db.usuarios.countDocuments({ cidade: "São Paulo" })
+1</pre>
+
+<p>A Ana foi para Santos; a Carla continua em São Paulo — a contagem final prova: sobrou <strong>uma</strong> paulista. Repare também que <code>matchedCount</code> veio <strong>1</strong>, e não 2: o número conta os documentos que o comando <em>considerou</em>, não os que o filtro casaria. Para mudar todas as fichas de uma vez existe o <code>updateMany()</code> (aula <a href="updateMany.html">updateMany()</a>), que você verá logo depois desta.</p>
+
+<p>Esse comportamento é uma proteção, não uma limitação. A maioria dos acidentes com banco de dados acontece porque um filtro largo demais atingiu uma coleção inteira. O <code>updateOne()</code> é o comando "cuidadoso": se o filtro estiver errado, o estrago é de uma ficha só.</p>
+
+<div class="trymongosh" data-goal="outre:'Carla'[\s\S]*cidade: 'Rio de Janeiro' semerro cmd:updateOne.{1,40}Carla">
+<p class="try-task"><strong>Missão:</strong> abaixo a mudança atinge a Ana. Faça o <code>findOne()</code> mostrar a <strong>Carla</strong> morando no <strong>Rio de Janeiro</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Ana" }, { $set: { cidade: "Rio de Janeiro" } })
+db.usuarios.findOne({ nome: "Carla" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Carla" }, { $set: { cidade: "Rio de Janeiro" } })
+db.usuarios.findOne({ nome: "Carla" })</pre>
+</div>
+
+<hr>
+
+<h2>5. Quando ninguém casa: <code>matchedCount: 0</code>, sem erro</h2>
+
+<p>Se o filtro não achar nenhum documento, o MongoDB <strong>não reclama</strong>. Ele devolve um recibo zerado, como quem diz "procurei, não achei, não mudei nada". Isso vale para nome errado, para cidade que ninguém tem, para coleção digitada no singular.</p>
+
+<pre class="file" data-file="ninguem.js">db.usuarios.updateOne({ nome: "Zeca" }, { $set: { idade: 99 } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Zeca" }, { $set: { idade: 99 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 0,
+  modifiedCount: 0,
+  upsertedCount: 0
+}
+loja> db.usuarios.countDocuments()
+3</pre>
+
+<p>Três documentos antes, três depois: nada foi criado. O <code>Zeca</code> não existe na gaveta e continuará não existindo. Se a sua intenção era <em>criar</em> a ficha que falta, o caminho é o <code>upsert</code> da próxima seção ou o <code>insertOne()</code> da aula <a href="insertOne.html">insertOne()</a>.</p>
+
+<p>Por isso a regra de ouro de quem está começando: <strong>depois de atualizar, leia</strong>. Um <code>find()</code> com o mesmo filtro mostra em um segundo se a mudança pegou. Confiar na memória — ou no silêncio da tela — é o que faz a Ana descobrir na sexta-feira que o endereço da cliente nunca foi trocado.</p>
+
+<hr>
+
+<h2>6. O terceiro argumento: <code>{ upsert: true }</code></h2>
+
+<p><em>Upsert</em> é a palavra inventada que junta <em>update</em> (atualizar) com <em>insert</em> (inserir). O terceiro argumento do comando é um objeto de opções, e <code>{ upsert: true }</code> diz: "se achar, atualize; se não achar, crie um documento novo com o filtro mais a atualização".</p>
+
+<pre class="file" data-file="upsert.js">db.usuarios.updateOne({ nome: "Davi" }, { $set: { idade: 41, cidade: "Santos" } }, { upsert: true })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Davi" }, { $set: { idade: 41, cidade: "Santos" } }, { upsert: true })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b07671abb075e5a3f4212b8'),
+  matchedCount: 0,
+  modifiedCount: 0,
+  upsertedCount: 1
+}
+loja> db.usuarios.find({ nome: "Davi" })
+[
+  {
+    _id: ObjectId('6b07671abb075e5a3f4212b8'),
+    nome: 'Davi',
+    cidade: 'Santos',
+    idade: 41
+  }
+]</pre>
+
+<p>Leia o recibo com atenção: <code>matchedCount: 0</code> (ninguém casou), <code>upsertedCount: 1</code> (um documento foi criado) e <code>insertedId</code> com um <code>ObjectId</code> — o identificador que o MongoDB inventou, porque o documento novo não tinha <code>_id</code>. Repare também que o <code>nome: 'Davi'</code> entrou no documento novo: o campo de igualdade do filtro é copiado para o documento criado. É por isso que o <code>upsert</code> serve para "cadastrar se não existir".</p>
+
+<p>Use com consciência: um <code>upsert</code> com filtro largo pode criar uma ficha repetida em vez de atualizar a existente. E o <code>_id</code> de um documento criado assim é um <code>ObjectId</code>, não o número <code>4</code> que a Ana usaria se tivesse digitado o <code>_id</code> à mão.</p>
+
+<hr>
+
+<h2>7. Depois de atualizar, leia de novo</h2>
+
+<p>Já apareceu duas vezes nesta aula, mas vale a seção própria: o <code>updateOne()</code> não devolve o documento. Quem precisa do documento atualizado faz uma segunda chamada, e essa segunda chamada é o que prova que a mudança pegou. Na prática, o ciclo é sempre <strong>ler, decidir, escrever, ler</strong>.</p>
+
+<pre class="file" data-file="ciclo.js">// 1. ler: como está hoje?
+db.usuarios.findOne({ nome: "Ana" })
+
+// 2. decidir e escrever: a mudança
+db.usuarios.updateOne({ nome: "Ana" }, { $set: { vip: true, cidade: "Campinas" } })
+
+// 3. ler de novo: o que ficou gravado?
+db.usuarios.findOne({ nome: "Ana" })</pre>
+
+<p>Duas mudanças no mesmo <code>$set</code> são aplicadas juntas, na mesma operação: ou as duas entram, ou nenhuma entra. Isso é o que o MongoDB chama de operação <strong>atômica</strong> por documento. Se o servidor cair no meio, você não fica com metade da mudança: o documento volta ao estado anterior.</p>
+
+<div class="trymongosh" data-goal="outre:vip: true cmd:updateOne.{1,40}Bruno semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana já é <code>vip</code>; quem precisa virar é o <strong>Bruno</strong>. Faça o <code>findOne()</code> do Bruno mostrar <code>vip: true</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Ana" }, { $set: { vip: true } })
+db.usuarios.findOne({ nome: "Bruno" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Bruno" }, { $set: { vip: true } })
+db.usuarios.findOne({ nome: "Bruno" })</pre>
+</div>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>Os três tropeços abaixo são os mais comuns de quem está começando. As mensagens foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala. Quando o erro acontece dentro do shell interativo, ele ainda vem com a palavra <code>Uncaught</code> na frente ("não capturado"): quer dizer que o erro estourou na tela em vez de ser tratado por um programa.</p>
+
+<div class="cenario">
+<strong>Erro 1 — esquecer o operador e passar os campos soltos</strong>
+<p>É o erro número um de quem vem de planilha: parece razoável escrever o campo e o valor novo direto, como se estivesse preenchendo a célula.</p>
+<pre class="file" data-file="errado.js">db.usuarios.updateOne({ nome: "Ana" }, { cidade: "Campinas" })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { cidade: "Campinas" })
+Uncaught MongoInvalidArgumentError: Update document requires atomic operators</pre>
+<p>"Update document requires atomic operators" quer dizer: o objeto de atualização precisa de operadores atômicos. O MongoDB tem dois tipos de segundo argumento — <em>atualização</em> (com <code>$set</code>, <code>$inc</code>, <code>$unset</code>…) e <em>substituição</em> (o documento inteiro, sem operador). Sem operador nenhum, ele não sabe qual dos dois você quis. A correção é uma palavra só:</p>
+<pre class="file" data-file="certo.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { cidade: "Campinas" } })</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — passar o filtro como texto, sem as chaves</strong>
+<p>"Busca a Ana" vira <code>"Ana"</code> entre parênteses, e o comando tenta adivinhar em qual campo procurar.</p>
+<pre class="file" data-file="errado2.js">db.usuarios.updateOne("Ana", { $set: { idade: 30 } })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne("Ana", { $set: { idade: 30 } })
+Uncaught MongoInvalidArgumentError: Selector must be a valid JavaScript object</pre>
+<p>"Selector must be a valid JavaScript object": o seletor (o filtro) tem de ser um objeto JavaScript válido. O driver recusa o texto antes de enviar qualquer coisa ao servidor — nada é alterado. O filtro certo é sempre um objeto, mesmo que tenha um campo só:</p>
+<pre class="file" data-file="certo2.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { idade: 30 } })</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — chamar o comando sem argumento nenhum</strong>
+<p>Acontece quando se está com pressa ou quando o comando veio copiado pela metade.</p>
+<pre class="file" data-file="errado3.js">db.usuarios.updateOne()</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne()
+Uncaught MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Collection.updateOne)</pre>
+<p>"Missing required argument at position 0" quer dizer: falta o argumento da posição 0, ou seja, <strong>o primeiro</strong> — o filtro. Repare no prefixo <code>MongoshInvalidInputError</code>: o erro nem veio do servidor, foi o próprio <code>mongosh</code> que recusou, porque ele sabe que esse método exige dois argumentos. A posição 0 é o filtro; a posição 1 é a atualização. Faltando a atualização, o erro volta a ser o do cenário 1.</p>
+</div>
+
+<hr>
+
+<h2>9. Formas diferentes de atualizar</h2>
+
+<p>Existe mais de um comando para mudar dados, e escolher o certo é metade do trabalho. A tabela abaixo compara os três do nível 1.</p>
+
+<pre class="file" data-file="comparar.js">// 1) um documento, mudando só o que você citar
+db.usuarios.updateOne({ nome: "Ana" }, { $set: { cidade: "Campinas" } })
+
+// 2) todos os que casarem, mudando só o que você citar
+db.usuarios.updateMany({ cidade: "São Paulo" }, { $set: { cidade: "Campinas" } })
+
+// 3) um documento, trocando a ficha inteira
+db.usuarios.replaceOne({ nome: "Ana" }, { nome: "Ana", idade: 28, cidade: "Campinas" })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Quantos documentos</th><th>O que acontece com os campos não citados</th><th>Use quando</th></tr>
+<tr><td><code>updateOne()</code></td><td>no máximo 1</td><td>continuam como estavam</td><td>você sabe que o filtro aponta uma ficha só</td></tr>
+<tr><td><code>updateMany()</code></td><td>todos os que casarem</td><td>continuam como estavam</td><td>a mudança vale para um grupo (todos os paulistas)</td></tr>
+<tr><td><code>replaceOne()</code></td><td>no máximo 1</td><td><strong>desaparecem</strong>, a menos que você os repita</td><td>o documento mudou de formato por inteiro</td></tr>
+</table>
+</div>
+
+<p>A escolha errada aqui não dá erro: dá estrago silencioso. Um <code>updateMany()</code> onde você queria <code>updateOne()</code> muda a coleção inteira; um <code>replaceOne()</code> onde você queria <code>updateOne()</code> apaga os campos que você esqueceu de repetir.</p>
+
+<hr>
+
+<h2>10. Referência rápida do <code>updateOne()</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que acontece</th></tr>
+<tr><td><code>db.col.updateOne(filtro, atualização)</code></td><td>muda o primeiro documento que casar com o filtro</td></tr>
+<tr><td><code>{ $set: { campo: valor } }</code></td><td>define o campo (cria se não existir, troca se existir)</td></tr>
+<tr><td><code>{ $unset: { campo: "" } }</code></td><td>remove o campo (aula <a href="op-unset.html">$unset</a>)</td></tr>
+<tr><td><code>{ $inc: { campo: 1 } }</code></td><td>soma ao valor numérico (aula <a href="op-inc.html">$inc e $mul</a>)</td></tr>
+<tr><td><code>{ upsert: true }</code></td><td>atualiza se existir, cria se não existir</td></tr>
+<tr><td><code>matchedCount</code></td><td>quantos documentos o filtro achou</td></tr>
+<tr><td><code>modifiedCount</code></td><td>quantos ficaram realmente diferentes</td></tr>
+<tr><td><code>db.col.findOne(filtro)</code></td><td>a leitura que prova se a mudança pegou</td></tr>
+<tr><td><code>db.col.updateMany(filtro, atualização)</code></td><td>a versão que muda todos os que casarem</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o <code>updateOne()</code> faz quando o filtro casa com três documentos?</p><label><input type="radio" name="q1"> dá erro, porque o filtro é ambíguo</label><label><input type="radio" name="q1"> altera os três documentos</label><label><input type="radio" name="q1"> altera só o primeiro que encontrar</label><label><input type="radio" name="q1"> apaga os outros dois</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O recibo veio com <code>matchedCount: 1</code> e <code>modifiedCount: 0</code>. O que aconteceu?</p><label><input type="radio" name="q2"> o comando falhou e nada foi enviado</label><label><input type="radio" name="q2"> o documento foi apagado</label><label><input type="radio" name="q2"> o filtro achou o documento, mas o valor pedido já era o atual</label><label><input type="radio" name="q2"> o MongoDB criou um documento novo</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Para que serve <code>{ upsert: true }</code> como terceiro argumento?</p><label><input type="radio" name="q3"> atualizar se existir e criar se não existir</label><label><input type="radio" name="q3"> apagar o documento depois de atualizar</label><label><input type="radio" name="q3"> atualizar todos os documentos da coleção</label><label><input type="radio" name="q3"> mostrar o documento atualizado na resposta</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="updateOne">({ nome: "Ana" }, { $set: { cidade: "Campinas" } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>updateOne(filtro, atualização)</code> muda <strong>no máximo um</strong> documento — o primeiro que casar com o filtro.</li>
+  <li>A atualização precisa vir dentro de um <strong>operador</strong>, como <code>$set</code>; sem ele, o erro é <em>Update document requires atomic operators</em>.</li>
+  <li><code>$set</code> define o campo: cria se não existir, troca o valor se existir, e não toca em nenhum outro campo.</li>
+  <li>O recibo traz <code>matchedCount</code> (quantos casaram) e <code>modifiedCount</code> (quantos mudaram); os dois podem ser diferentes.</li>
+  <li>Filtro que não acha ninguém devolve <code>matchedCount: 0</code> <strong>sem erro</strong> — e nada é criado.</li>
+  <li><code>{ upsert: true }</code> transforma o comando em "atualize ou crie"; o recibo então mostra <code>upsertedCount: 1</code>.</li>
+  <li>O <code>updateOne()</code> não devolve o documento: leia de novo com <code>findOne()</code> para conferir.</li>
+  <li>Para mudar um grupo inteiro, o comando é <code>updateMany()</code>; para trocar a ficha inteira, <code>replaceOne()</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
