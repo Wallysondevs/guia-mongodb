@@ -90,7 +90,7 @@
 
 <p>Repare que o nome da cliente está ali como texto: <code>cliente: 'Ana'</code>. Esse é um caso de embutir que costuma enganar. O nome não é do pedido — é da pessoa. Copiá-lo para o pedido é <strong>repetir dado</strong>, assunto da aula <a href="dados-repetidos.html">Quando Repetir Dados</a>. Há um motivo legítimo para repetir (o nome que estava na nota fiscal), mas não é o mesmo motivo de guardar os itens.</p>
 
-<p>A vantagem de embutir é direta: uma consulta, uma resposta, nenhuma coordenação. A desvantagem também é direta: o dado repetido precisa ser atualizado em todos os lugares, e o documento cresce. Um pedido com 20 itens e o endereço completo passa de 900 bytes — ainda pouco, mas é 14 vezes o pedido simples que você acabou de ver.</p>
+<p>A vantagem de embutir é direta: uma consulta, uma resposta, nenhuma coordenação. A desvantagem também é direta: o dado repetido precisa ser atualizado em todos os lugares, e o documento cresce. Um pedido com 20 itens passa de 1 KB (medimos 1.154 bytes) — ainda pouco, mas é quase dez vezes o pedido simples que você acabou de ver.</p>
 
 <div class="trymongosh" data-goal="cmd:insertOne outre:endereco: \{ semerro">
 <p class="try-task"><strong>Missão:</strong> o cliente abaixo guarda o endereço como um texto solto. Troque para um <strong>documento embutido</strong> com <code>rua</code> e <code>cidade</code>, e mostre a ficha gravada.</p>
@@ -486,7 +486,7 @@ db.pedidos_ref.insertOne({ _id: 4, cliente_id: "6650a1b2c3d4e5f60718293a", statu
 
 <div class="mc" data-answer="2"><p class="mc-q">1. O que significa <strong>referenciar</strong> um cliente dentro de um pedido?</p><label><input type="radio" name="q1"> copiar o nome e o endereço do cliente para o pedido</label><label><input type="radio" name="q1"> guardar no pedido o <code>_id</code> do cliente</label><label><input type="radio" name="q1"> criar uma cópia da coleção de clientes</label><label><input type="radio" name="q1"> apagar o cliente depois de usar</label></div>
 
-<div class="mc" data-answer="3"><p class="mc-q">2. Por que o <code>$lookup</code> pode ficar lento numa coleção grande?</p><label><input type="radio" name="q2"> porque ele apaga os documentos antigos</label><label><input type="radio" name="q2"> porque ele só funciona com <code>ObjectId</code></label><label><input type="radio" name="q2"> porque é uma segunda consulta para cada documento que chega ao estágio</label><label><input type="radio" name="q2"> porque o MongoDB não tem agregação</label></div>
+<div class="mc" data-answer="3"><p class="mc-q">2. Por que o <code>$lookup</code> pode ficar lento numa coleção grande?</p><label><input type="radio" name="q2"> porque ele reordena a coleção a cada consulta</label><label><input type="radio" name="q2"> porque ele só funciona com <code>ObjectId</code></label><label><input type="radio" name="q2"> porque é uma segunda consulta para cada documento que chega ao estágio</label><label><input type="radio" name="q2"> porque o resultado vem sempre em um array</label></div>
 
 <div class="mc" data-answer="1"><p class="mc-q">3. Um pedido aponta para <code>cliente_id: "abc"</code> (texto) e a coleção <code>clientes</code> tem <code>_id: ObjectId("abc…")</code>. O que o <code>$lookup</code> devolve?</p><label><input type="radio" name="q3"> um array vazio, sem mensagem de erro</label><label><input type="radio" name="q3"> um erro de tipo</label><label><input type="radio" name="q3"> o cliente certo, porque o texto é igual</label><label><input type="radio" name="q3"> todos os clientes da coleção</label></div>
 

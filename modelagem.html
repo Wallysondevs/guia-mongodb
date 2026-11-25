@@ -224,7 +224,7 @@ db.pedidos.findOne({ _id: 9 })</pre>
 <pre class="term">loja> db.pedidos.aggregate([{ $project: { tamanho: { $bsonSize: "$$ROOT" } } }])
 [ { _id: 1, tamanho: 118 }, { _id: 2, tamanho: 118 } ]</pre>
 
-<p>Cento e dezoito bytes para um pedido com um item. Um pedido com vinte itens teria uns 900 bytes. Para chegar aos 16 MB, seriam necessários quase 20 mil itens no <em>mesmo</em> pedido — algo que não acontece numa loja de camisetas, mas acontece num histórico de acessos, num chat ou num log. É por isso que a pergunta 3 ("quanto cresce?") decide o desenho.</p>
+<p>Cento e dezoito bytes para um pedido com um item. Medindo do mesmo jeito, um pedido com vinte itens deu <strong>1.154 bytes</strong> — cada item acrescenta uns 50 bytes. Para chegar aos 16 MB, seriam necessários uns 14 mil itens no <em>mesmo</em> pedido — algo que não acontece numa loja de camisetas, mas acontece num histórico de acessos, num chat ou num log. É por isso que a pergunta 3 ("quanto cresce?") decide o desenho.</p>
 
 <div class="warning">
 <strong>Lista sem limite é dívida</strong>
@@ -344,7 +344,7 @@ db.pedidos.findOne({ _id: 9 })</pre>
 
 <h2>Exercícios</h2>
 
-<div class="mc" data-answer="2"><p class="mc-q">1. Qual é o critério mais importante para decidir se um dado fica embutido no documento?</p><label><input type="radio" name="q1"> se o dado é bonito</label><label><input type="radio" name="q1"> se o dado é lido junto com o documento pai</label><label><input type="radio" name="q1"> se o dado tem acento</label><label><input type="radio" name="q1"> se o dado é um texto</label></div>
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual é o critério mais importante para decidir se um dado fica embutido no documento?</p><label><input type="radio" name="q1"> se o dado ocupa pouco espaço em disco</label><label><input type="radio" name="q1"> se o dado é lido junto com o documento pai</label><label><input type="radio" name="q1"> se o dado aparece em muitas telas diferentes</label><label><input type="radio" name="q1"> se o dado é um texto ou um número</label></div>
 
 <div class="mc" data-answer="3"><p class="mc-q">2. Um pedido guarda <code>itens: [ { produto: "Camiseta", qtd: 1 } ]</code>. Como buscar os pedidos que têm Camiseta?</p><label><input type="radio" name="q2"> <code>find({ item: "Camiseta" })</code></label><label><input type="radio" name="q2"> <code>find({ itens: "Camiseta.qtd" })</code></label><label><input type="radio" name="q2"> <code>find({ "itens.produto": "Camiseta" })</code></label><label><input type="radio" name="q2"> não é possível buscar dentro de um array</label></div>
 

@@ -396,7 +396,7 @@ db.pedidos_snap.aggregate([{ $match: { _id: 1 } }, { $project: { total: 1, calcu
 
 <h2>Exercícios</h2>
 
-<div class="mc" data-answer="3"><p class="mc-q">1. Por que o pedido antigo continua com o preço de 49,90 depois que o produto subiu para 59,90?</p><label><input type="radio" name="q1"> porque o MongoDB não atualiza documentos antigos</label><label><input type="radio" name="q1"> porque o preço do item é um retrato do dia da venda</label><label><input type="radio" name="q1"> porque o índice bloqueou a atualização</label><label><input type="radio" name="q1"> porque o campo é somente leitura</label></div>
+<div class="mc" data-answer="2"><p class="mc-q">1. Por que o pedido antigo continua com o preço de 49,90 depois que o produto subiu para 59,90?</p><label><input type="radio" name="q1"> porque o MongoDB não atualiza documentos antigos</label><label><input type="radio" name="q1"> porque o preço do item é um retrato do dia da venda</label><label><input type="radio" name="q1"> porque o índice bloqueou a atualização</label><label><input type="radio" name="q1"> porque o campo é somente leitura</label></div>
 
 <div class="mc" data-answer="2"><p class="mc-q">2. Como achar os pedidos cujo nome de cliente não existe mais no cadastro?</p><label><input type="radio" name="q2"> <code>find({ cliente: null })</code></label><label><input type="radio" name="q2"> <code>$lookup</code> seguido de <code>$match</code> com <code>$size: 0</code></label><label><input type="radio" name="q2"> <code>countDocuments()</code></label><label><input type="radio" name="q2"> não é possível descobrir</label></div>
 
