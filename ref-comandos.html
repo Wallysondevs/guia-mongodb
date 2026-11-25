@@ -236,7 +236,7 @@ loja> db.usuarios.find().sort({ idade: -1 }).limit(2).toArray().map(u =&gt; u.no
 </table>
 </div>
 
-<p>Existe ainda a documentação de uma função específica: digitar <code>db.usuarios.insertOne</code> <strong>sem</strong> parênteses mostra o código-fonte da função no shell. É pouco legível, mas resolve a dúvida de "essa função existe nesta versão?". Já <code>db.usuarios.insertOne()</code> com parênteses vazios dá erro de argumento — e a mensagem de erro costuma listar o que faltou.</p>
+<p>Existe ainda a documentação de uma função específica: digitar <code>db.usuarios.insertOne</code> <strong>sem</strong> parênteses mostra a função e seus metadados — versões de servidor suportadas, se devolve promessa, em quais topologias funciona. É pouco legível, mas resolve a dúvida de "essa função existe nesta versão?". Já <code>db.usuarios.insertOne()</code> com parênteses vazios dá erro de argumento — e a mensagem de erro costuma listar o que faltou.</p>
 
 <hr>
 

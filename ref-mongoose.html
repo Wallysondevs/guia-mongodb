@@ -57,7 +57,7 @@
 </table>
 </div>
 
-<p>O custo também é real. O Mongoose é uma camada a mais: cada operação passa por código dele antes de virar comando do MongoDB. Em consultas de milhões de linhas, ele pode ser 10% a 30% mais lento que o driver puro — e o <code>lean()</code> existe justamente para reduzir isso. Além disso, Schema rígido atrapalha quando os documentos realmente variam (catálogo com campos diferentes por categoria); nesse caso, o tipo <code>Mixed</code> ou <code>strict: false</code> abre a porta, ao preço de perder a validação.</p>
+<p>O custo também é real. O Mongoose é uma camada a mais: cada operação passa por código dele antes de virar comando do MongoDB. Em consultas de milhões de linhas, ele tende a ser mais lento que o driver puro, porque cada documento é instanciado e validado — e o <code>lean()</code> existe justamente para reduzir isso. Além disso, Schema rígido atrapalha quando os documentos realmente variam (catálogo com campos diferentes por categoria); nesse caso, o tipo <code>Mixed</code> ou <code>strict: false</code> abre a porta, ao preço de perder a validação.</p>
 
 <hr>
 
@@ -302,7 +302,7 @@ toJSON tem virtual? false</pre>
 <pre class="term">$ node app.js
 doc é do Model? true | lean é objeto puro? true</pre>
 
-<p>A diferença aparece quando você mede. Em uma leitura de 10.000 documentos, <code>lean()</code> costuma ser de 2 a 5 vezes mais rápido, porque pula a construção de 10.000 instâncias. O que você perde: métodos (<code>.save()</code> não existe), virtuals e getters. Para API que só serializa, é o ganho mais fácil do Mongoose.</p>
+<p>A diferença aparece quando você mede. Em uma leitura de 10.000 documentos, <code>lean()</code> é sensivelmente mais rápido, porque pula a construção de 10.000 instâncias — meça no seu caso com <code>console.time()</code> antes de escolher. O que você perde: métodos (<code>.save()</code> não existe), virtuals e getters. Para API que só serializa, é o ganho mais fácil do Mongoose.</p>
 
 <div class="tip">
 <strong>A dupla que resolve a maioria das leituras</strong>

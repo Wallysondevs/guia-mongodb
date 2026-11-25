@@ -282,7 +282,7 @@ MongoServerError: Document failed validation</pre>
   ok: 1
 }</pre>
 
-<p>O código <code>121</code> é o "documento inválido" do MongoDB. O <code>errInfo</code> diz qual regra falhou (<code>$jsonSchema</code> → <code>properties</code>), e o <code>[Array]</code> aparece porque o shell limita a profundidade da impressão — para ver, use <code>printjson()</code> com <code>EJSON.stringify</code> ou consulte a coleção <code>system.validator</code> do banco. A aula <a href="json-schema.html">Validação com JSON Schema</a> mostra as regras uma por uma.</p>
+<p>O código <code>121</code> é o "documento inválido" do MongoDB. O <code>errInfo</code> diz qual regra falhou (<code>$jsonSchema</code> → <code>properties</code>), e o <code>[Array]</code> aparece porque o shell limita a profundidade da impressão — para ver o validador inteiro, use <code>db.getCollectionInfos({ name: "vinhos" })</code>, que devolve as opções da coleção. A aula <a href="json-schema.html">Validação com JSON Schema</a> mostra as regras uma por uma.</p>
 
 <div class="table-wrap">
 <table class="ref">

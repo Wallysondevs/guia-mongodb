@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glossário do MongoDB — os termos explicados em português | Guia MongoDB</title>
+<meta name="description" content="Glossário completo do MongoDB: coleção, documento, cursor, índice, shard, replica set, upsert, projeção e mais. Cada termo explicado e ligado à aula certa.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1><span class="hl">Glossário</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abriu a documentação do MongoDB e parou na terceira linha: <em>"a shard key determina a distribuição dos documentos entre os shards do cluster"</em>. Três palavras desconhecidas numa frase só. O problema não é ela: é que o MongoDB usa nomes próprios para coisas que já existem, e a documentação oficial assume que você já sabe. Este glossário é a tradução: cada termo em ordem alfabética, explicado em português simples, com a página onde ele é ensinado a fundo.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Como usar o glossário sem ler tudo: pelo índice de letras ou pela tabela de tradução.</li>
+  <li>Os 60 termos que aparecem na documentação e nos fóruns.</li>
+  <li>A diferença entre os dez pares que mais confundem (banco × coleção, embutir × referenciar…).</li>
+  <li>O que cada termo em inglês quer dizer em português.</li>
+  <li>Os erros reais que acontecem quando você confunde um termo com outro.</li>
+  <li>Onde cada assunto é ensinado, com link direto para a aula.</li>
+</ul>
+</div>
+
+<hr>
+
+<h2>1. Como usar este glossário</h2>
+
+<p>Há dois caminhos. Se você <strong>encontrou uma palavra</strong> e não sabe o que é, use o índice de letras abaixo e desça até a seção daquela letra. Se você sabe o que quer fazer e não sabe o <strong>nome</strong> da coisa, vá direto para a seção 11, a tabela "inglês → português": ela vai de "buscar" a "juntar coleções" e mostra o termo oficial de cada ação.</p>
+
+<div class="indice-letras" aria-label="Índice de letras">
+<a href="#letra-a">A–C</a><a href="#letra-d">D–F</a><a href="#letra-g">G–I</a><a href="#letra-j">J–M</a><a href="#letra-n">N–P</a><a href="#letra-q">Q–S</a><a href="#letra-t">T–Z</a>
+</div>
+
+<p>Cada verbete tem o termo em negrito, a explicação em uma ou duas frases e, quando existe, o link para a aula. Termos em inglês aparecem como o pessoal fala no dia a dia ("collection", "upsert"), porque é assim que você vai encontrá-los em código e em respostas de fórum. A definição é sempre em português e começa pelo que a coisa <strong>faz</strong>, não pelo que ela é.</p>
+
+<div class="tip">
+<strong>Três palavras que você pode usar sem medo</strong>
+<p>Se você só aprendeu três termos desta página, aprenda estes: <strong>coleção</strong> (a gaveta), <strong>documento</strong> (a ficha) e <strong>campo</strong> (a etiqueta da ficha). Com eles, você já consegue ler 80% das mensagens de erro e das explicações. O resto é detalhe que se aprende conforme a necessidade.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia de um termo: <code>cursor</code></h2>
+
+<p>Um exemplo de como ler um verbete. O termo mais maltratado por quem começa é <strong>cursor</strong>, porque ele aparece na saída sem aparecer na tela. Pegue a busca mais simples:</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.find()</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual, <code>loja</code>. Não é o "servidor": é um dos bancos dentro dele.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong>: a gaveta onde ficam os documentos de cliente.</dd>
+  <dt>.find()</dt><dd>o método de busca. Ele <strong>não devolve documentos</strong>: devolve um <strong>cursor</strong>.</dd>
+  <dt>cursor</dt><dd>um objeto que sabe onde os resultados estão e entrega um de cada vez. O <code>mongosh</code> percorre o cursor sozinho e imprime os 20 primeiros.</dd>
+  <dt>it</dt><dd>o comando que pede o próximo lote ao mesmo cursor, quando ele avisa <code>Type "it" for more</code>.</dd>
+  <dt>.toArray()</dt><dd>converte o cursor numa lista de verdade, para você usar <code>.length</code> ou <code>.map()</code>.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+« …mais dois documentos (Bruno e Carla)
+]</pre>
+
+<p>Agora você sabe três coisas que a documentação diz em uma linha: o resultado é uma lista porque o shell consumiu o cursor; a lista pode ser maior que a tela e vir em lotes; e <code>.toArray()</code> existe porque nem sempre você quer o cursor. Esse é o formato de todo verbete desta página — só que mais curto.</p>
+
+<hr>
+
+<h2 id="letra-a">3. Termos de A a C</h2>
+
+<dl class="glossario">
+  <dt><strong>agregação</strong> (aggregation)</dt>
+  <dd>Conjunto de estágios que transformam documentos em um resultado resumido — somas, médias, agrupamentos. É o "relatório" do MongoDB. Roda no servidor, sem trazer os documentos para o seu programa. <a href="ref-agregacao.html">Operadores de Agregação</a></dd>
+
+  <dt><strong>array</strong></dt>
+  <dd>Lista ordenada de valores dentro de um documento, escrita entre colchetes: <code>[ "dev", "leitura" ]</code>. Pode conter qualquer tipo, inclusive outros arrays e objetos. Buscar dentro de array tem operadores próprios. <a href="op-arrays.html">Arrays</a></dd>
+
+  <dt><strong>Atlas</strong></dt>
+  <dd>O serviço de MongoDB gerenciado na nuvem. Você não instala nem administra servidor: cria um cluster pelo site e recebe uma URL de conexão. Tem plano gratuito pequeno. <a href="atlas.html">Atlas</a></dd>
+
+  <dt><strong>autenticação</strong></dt>
+  <dd>O processo de provar quem você é (usuário e senha) antes de o banco aceitar comandos. Desligada por padrão em instalação local — e é o erro de segurança mais comum em servidor exposto. <a href="autenticacao.html">Ativando a Autenticação</a></dd>
+
+  <dt><strong>BSON</strong> (Binary JSON)</dt>
+  <dd>O formato binário em que o MongoDB grava os documentos. É parecido com JSON, mas carrega o tipo de cada valor e o tamanho de cada campo. Explica por que existem <code>int32</code>, <code>decimal</code> e <code>date</code>. <a href="ref-tipos.html">Tipos BSON</a></dd>
+
+  <dt><strong>bucket</strong></dt>
+  <dd>Faixa de valores usada para agrupar, no estágio <code>$bucket</code>. "De 0 a 250 pontos, de 250 a 500…" — cada faixa é um bucket. <a href="ref-agregacao.html">Operadores de Agregação</a></dd>
+
+  <dt><strong>capped collection</strong></dt>
+  <dd>Coleção de tamanho fixo que, ao encher, descarta o documento mais antigo para gravar o novo. Serve para log e histórico recente. Não aceita remoção nem crescimento além do limite. <a href="capped-collection.html">Capped Collections</a></dd>
+
+  <dt><strong>cardinalidade</strong></dt>
+  <dd>Quantos valores distintos um campo tem. Um campo <code>status</code> com 3 valores possíveis tem cardinalidade baixa; um <code>email</code>, alta. Índice em campo de baixa cardinalidade ajuda pouco, porque metade da coleção casa com o filtro.</dd>
+
+  <dt><strong>chave de shard</strong> (shard key)</dt>
+  <dd>O campo (ou campos) que decide em qual servidor cada documento vai ficar num cluster particionado. Escolher mal a shard key é o erro mais caro de corrigir — exige reescrever os dados. <a href="sharding.html">Sharding</a></dd>
+
+  <dt><strong>cluster</strong></dt>
+  <dd>Conjunto de servidores que trabalham como um só banco. Pode ser um <em>replica set</em> (cópias dos mesmos dados) ou um cluster particionado com <em>shards</em> (pedaços diferentes). Um <code>mongod</code> sozinho <strong>não</strong> é cluster. <a href="cluster.html">Cluster e o mongos</a></dd>
+
+  <dt><strong>coleção</strong> (collection)</dt>
+  <dd>O agrupamento de documentos dentro de um banco — a "gaveta" do fichário. Equivale à tabela do SQL, mas sem esquema fixo: cada documento pode ter campos diferentes. Nasce no primeiro <code>insert</code>. <a href="primeira-colecao.html">Primeira coleção</a></dd>
+
+  <dt><strong>collation</strong></dt>
+  <dd>Conjunto de regras de comparação de texto: se "Ana" é igual a "ana", se "ação" ordena antes de "zebra". Precisa ser declarada na consulta ou no índice, senão o MongoDB compara byte a byte. <a href="sort.html">sort()</a></dd>
+
+  <dt><strong>comando</strong> (command)</dt>
+  <dd>A forma crua de pedir algo ao servidor: um documento com o nome do comando e seus parâmetros, enviado por <code>db.runCommand()</code>. Todo método do shell (<code>find</code>, <code>insert</code>) vira um comando por baixo. <a href="ref-comandos.html">Comandos do mongosh</a></dd>
+
+  <dt><strong>compound index</strong></dt>
+  <dd>Índice com mais de um campo, como <code>{ cidade: 1, idade: -1 }</code>. Só ajuda se a busca usar um prefixo das colunas, começando pela primeira. A ordem das colunas é a decisão mais importante. <a href="ref-indices.html">Índices</a></dd>
+
+  <dt><strong>CRUD</strong></dt>
+  <dd>Sigla de <em>Create, Read, Update, Delete</em> — criar, ler, atualizar, apagar. As quatro operações básicas de qualquer banco. No MongoDB: <code>insertOne</code>, <code>find</code>, <code>updateOne</code>, <code>deleteOne</code>. <a href="primeiro-documento.html">Primeiro documento</a></dd>
+
+  <dt><strong>cursor</strong></dt>
+  <dd>O objeto que o <code>find()</code> devolve: sabe onde estão os resultados e os entrega um de cada vez, em lotes. É o motivo de existirem <code>.sort()</code>, <code>.limit()</code> e o comando <code>it</code>. <a href="find.html">find()</a></dd>
+</dl>
+
+<hr>
+
+<h2 id="letra-d">4. Termos de D a F</h2>
+
+<dl class="glossario">
+  <dt><strong>database</strong> (banco de dados)</dt>
+  <dd>O nível mais alto dentro de um servidor: contém coleções. O MongoDB tem três bancos internos (<code>admin</code>, <code>config</code> e <code>local</code>), mais o <code>test</code>, que serve de rascunho, e os seus. Trocar de banco é <code>use nome</code>, e isso <strong>não cria</strong> o banco. <a href="usar-banco.html">Usar banco</a></dd>
+
+  <dt><strong>Decimal128</strong></dt>
+  <dd>Tipo numérico de 128 bits com 34 dígitos decimais exatos. É o tipo certo para dinheiro, porque <code>double</code> não representa 49,90 exatamente. Escreve-se <code>NumberDecimal("49.90")</code>, sempre com string. <a href="ref-tipos.html">Tipos BSON</a></dd>
+
+  <dt><strong>denormalização</strong></dt>
+  <dd>Copiar dados que existem em outro lugar para evitar uma junção na leitura. No MongoDB é o padrão, não a exceção: o pedido guarda o nome do produto, mesmo que ele também esteja na coleção de produtos. O custo é manter as cópias iguais. <a href="dados-repetidos.html">Quando Repetir Dados</a></dd>
+
+  <dt><strong>documento</strong> (document)</dt>
+  <dd>A unidade de dado do MongoDB: um objeto BSON com pares campo/valor, delimitado por chaves. Equivale à linha do SQL, mas pode ter estrutura própria e documentos embutidos. Todo documento tem um <code>_id</code>. <a href="documentos-vs-tabelas.html">Documentos × tabelas</a></dd>
+
+  <dt><strong>driver</strong></dt>
+  <dd>A biblioteca que o seu programa usa para falar com o MongoDB: <code>mongodb</code> no Node, <code>pymongo</code> no Python, <code>mongo-go-driver</code> no Go. O <code>mongosh</code> é um programa que usa o driver de Node por baixo. <a href="mongoose.html">Node + MongoDB</a></dd>
+
+  <dt><strong>embed</strong> (embutir)</dt>
+  <dd>Guardar um documento dentro de outro, em vez de criar uma referência. Bom quando o dado é lido sempre junto e não cresce sem limite: os itens do pedido dentro do pedido. <a href="embed-vs-ref.html">Embutir × Referenciar</a></dd>
+
+  <dt><strong>explain</strong></dt>
+  <dd>O comando que mostra <em>como</em> o servidor executou uma consulta: se usou índice (<code>IXSCAN</code>) ou varreu a coleção (<code>COLLSCAN</code>), quantos documentos leu e quanto tempo levou. É a ferramenta número um de desempenho. <a href="explain.html">explain()</a></dd>
+
+  <dt><strong>esquema</strong> (schema)</dt>
+  <dd>A descrição formal dos campos e tipos de uma coleção. O MongoDB não exige; você pode impor com validador (<code>$jsonSchema</code>) ou com um Schema do Mongoose. <a href="json-schema.html">Validação com JSON Schema</a></dd>
+
+  <dt><strong>field</strong> (campo)</dt>
+  <dd>Um par chave/valor dentro do documento. Equivale à coluna do SQL, com duas diferenças: o nome pode variar de documento para documento, e o valor pode ser um objeto ou uma lista. <a href="primeiro-documento.html">Primeiro documento</a></dd>
+
+  <dt><strong>find</strong></dt>
+  <dd>O método de busca. Recebe um filtro e uma projeção opcional, devolve um cursor. É a operação mais usada de todas — se você só aprender uma, aprenda esta. <a href="find.html">find()</a></dd>
+
+  <dt><strong>foreign key</strong> (chave estrangeira)</dt>
+  <dd>No SQL, a garantia de que o valor de uma coluna existe em outra tabela. No MongoDB <strong>não existe</strong>: a integridade é responsabilidade do seu programa, ou se resolve embutindo o dado. <a href="ref-sql-mongo.html">SQL × MongoDB</a></dd>
+</dl>
+
+<hr>
+
+<h2 id="letra-g">5. Termos de G a I</h2>
+
+<dl class="glossario">
+  <dt><strong>GridFS</strong></dt>
+  <dd>Especificação para guardar arquivos maiores que o limite de 16 MB de um documento. Ela fatia o arquivo em pedaços de 255 KB (coleção <code>fs.chunks</code>) e guarda os metadados em <code>fs.files</code>. Não é um recurso do servidor: é um padrão que os drivers implementam. <a href="gridfs.html">GridFS</a></dd>
+
+  <dt><strong>hashed index</strong></dt>
+  <dd>Índice que guarda o hash do valor em vez do valor. Serve para distribuir documentos em shards; não serve para ordenar nem para busca por intervalo, porque o hash destrói a ordem. <a href="ref-indices.html">Índices</a></dd>
+
+  <dt><strong>hidden index</strong></dt>
+  <dd>Índice que existe e é atualizado, mas o planejador ignora. Serve para testar a remoção com segurança: esconda, observe, e apague só se nada piorar. <a href="ref-indices.html">Índices</a></dd>
+
+  <dt><strong>índice</strong> (index)</dt>
+  <dd>Estrutura ordenada que aponta para os documentos, como o índice remissivo de um livro. Troca espaço em disco e escrita mais lenta por leitura muito mais rápida. Toda coleção tem pelo menos o índice <code>_id</code>. <a href="ref-indices.html">Índices</a></dd>
+
+  <dt><strong>índice composto</strong></dt>
+  <dd>O mesmo que <em>compound index</em>. Um índice com vários campos, onde a <strong>ordem</strong> define quais buscas ele atende. A regra prática é igualdade → ordenação → intervalo.</dd>
+
+  <dt><strong>índice multikey</strong></dt>
+  <dd>Índice sobre um campo que é array. Guarda uma entrada por item, então fica maior que o número de documentos. É o que faz <code>{ tags: "dev" }</code> ser rápido. <a href="ref-indices.html">Índices</a></dd>
+
+  <dt><strong>insert</strong> (inserir)</dt>
+  <dd>Criar documento novo. <code>insertOne()</code> grava um; <code>insertMany()</code> grava uma lista. Devolvem <code>insertedId</code> (ou a lista de ids) — e é a única forma de a coleção nascer. <a href="insertOne.html">insertOne()</a></dd>
+</dl>
+
+<hr>
+
+<h2 id="letra-j">6. Termos de J a M</h2>
+
+<dl class="glossario">
+  <dt><strong>journaling</strong></dt>
+  <dd>O registro em disco das operações antes de aplicá-las, para o banco conseguir se recuperar de uma queda de energia. Fica em arquivos <code>journal</code> na pasta de dados; o WiredTiger usa <em>checkpoints</em> junto. Você raramente mexe nisso, mas é o que explica por que uma escrita confirmada não se perde. <a href="write-concern.html">Write Concern</a></dd>
+
+  <dt><strong>join</strong></dt>
+  <dd>Juntar dados de duas coleções por um campo em comum. O MongoDB faz com <code>$lookup</code>, e o Mongoose com <code>populate()</code> — mas a recomendação é <strong>embutir</strong> o dado lido junto e evitar a junção. <a href="ref-sql-mongo.html">SQL × MongoDB</a></dd>
+
+  <dt><strong>lean</strong></dt>
+  <dd>Opção do Mongoose que devolve objetos puros em vez de documentos do Model. Mais rápido e sem métodos; você não pode chamar <code>.save()</code> no resultado. <a href="ref-mongoose.html">Mongoose</a></dd>
+
+  <dt><strong>middleware</strong> (hook)</dt>
+  <dd>Função que roda antes (<code>pre</code>) ou depois (<code>post</code>) de uma operação no Mongoose. Serve para aparar texto, gerar slug ou registrar log. Não roda em todas as operações — <code>pre("save")</code>, por exemplo, não roda em <code>updateOne</code>. <a href="ref-mongoose.html">Mongoose</a></dd>
+
+  <dt><strong>Mixed</strong></dt>
+  <dd>Tipo de Schema do Mongoose que aceita qualquer valor, sem validação. Útil para estrutura variável; perigoso porque alterações dentro dele não são detectadas sem <code>markModified()</code>. <a href="ref-mongoose.html">Mongoose</a></dd>
+
+  <dt><strong>mongod</strong></dt>
+  <dd>O processo do servidor MongoDB. É ele que guarda os dados, atende as conexões e responde às consultas. Sem um <code>mongod</code> rodando, o <code>mongosh</code> dá <code>ECONNREFUSED</code>. <a href="mongod.html">O mongod</a></dd>
+
+  <dt><strong>mongos</strong></dt>
+  <dd>O roteador de um cluster particionado. O programa fala com o <code>mongos</code>, e ele decide em qual shard o dado está. Em servidor único não existe <code>mongos</code> — e é por isso que <code>sh.status()</code> falha no laboratório. <a href="sharding.html">Sharding</a></dd>
+
+  <dt><strong>mongosh</strong></dt>
+  <dd>O shell oficial: um programa de terminal em que você digita comandos em JavaScript para conversar com o banco. Substituiu o antigo <code>mongo</code>. Suas saídas são formatadas com aspas simples e <code>ISODate(…)</code>. <a href="mongosh.html">Abrindo o mongosh</a></dd>
+
+  <dt><strong>multikey</strong></dt>
+  <dd>Adjetivo para índice em campo de array (veja <em>índice multikey</em>). Um índice composto com dois campos de array no mesmo documento é recusado com <code>cannot index parallel arrays</code>.</dd>
+</dl>
+
+<hr>
+
+<h2 id="letra-n">7. Termos de N a P</h2>
+
+<dl class="glossario">
+  <dt><strong>normalização</strong></dt>
+  <dd>O processo de SQL de tirar dados repetidos para tabelas próprias. No MongoDB a prática é o oposto: repetir o dado que é lido junto (denormalizar), aceitando o custo de manter as cópias iguais. <a href="dados-repetidos.html">Quando Repetir Dados</a></dd>
+
+  <dt><strong>ObjectId</strong></dt>
+  <dd>O tipo do <code>_id</code> gerado pelo driver: 12 bytes, escritos como 24 caracteres hexadecimais. Os primeiros bytes são o instante da criação, então ele ordena por data. Não é número nem texto — comparar com string não funciona. <a href="_id.html">O Campo _id</a></dd>
+
+  <dt><strong>ODM</strong></dt>
+  <dd><em>Object-Document Mapper</em>: biblioteca que mapeia documentos para objetos do seu programa, com schema e validação. O Mongoose é o ODM de Node. O equivalente no SQL se chama ORM. <a href="ref-mongoose.html">Mongoose</a></dd>
+
+  <dt><strong>oplog</strong></dt>
+  <dd>O registro das operações que os <em>secondary</em> de um replica set leem para se manter atualizados. É uma coleção especial do banco <code>local</code>, interna do servidor. Não é para o usuário consultar: para reagir a mudanças, use Change Streams. <a href="replica-set.html">Replica Set</a></dd>
+
+  <dt><strong>ORM</strong></dt>
+  <dd><em>Object-Relational Mapper</em>: o equivalente do ODM no mundo SQL (Sequelize, Prisma, Hibernate). Mapeia tabelas e linhas para objetos. O conceito é o mesmo; o alvo é diferente.</dd>
+
+  <dt><strong>pipeline</strong></dt>
+  <dd>A lista de estágios de uma agregação, executada em ordem. O resultado de um estágio é a entrada do próximo — como uma linha de montagem. <a href="aggregate.html">aggregate()</a></dd>
+
+  <dt><strong>populate</strong></dt>
+  <dd>Método do Mongoose que troca um <code>ObjectId</code> referenciado pelo documento correspondente. Faz o papel do <code>$lookup</code>, com uma consulta extra por coleção. <a href="populate.html">populate()</a></dd>
+
+  <dt><strong>projeção</strong> (projection)</dt>
+  <dd>Escolher quais campos aparecem no resultado. É o segundo argumento do <code>find</code>: <code>{ nome: 1, _id: 0 }</code>. Reduz dados trafegados e às vezes permite um índice "cobridor" que evita ler o documento. <a href="projecao.html">Projeção</a></dd>
+
+  <dt><strong>primary</strong></dt>
+  <dd>O servidor do replica set que aceita escrita. Os <em>secondary</em> só replicam e, por padrão, só atendem leitura se você permitir. Se o primary cai, uma eleição escolhe outro. <a href="eleicao.html">Eleição e Failover</a></dd>
+</dl>
+
+<hr>
+
+<h2 id="letra-q">8. Termos de Q a S</h2>
+
+<dl class="glossario">
+  <dt><strong>read concern</strong></dt>
+  <dd>Quanto de "confirmação" a sua leitura exige: se o dado pode ser lido antes de estar na maioria dos servidores, ou só depois. A escolha troca consistência por velocidade. <a href="read-concern.html">Read Concern</a></dd>
+
+  <dt><strong>reference</strong> (referência)</dt>
+  <dd>Guardar o <code>_id</code> de outro documento em vez de copiar o documento. Bom para dado grande e compartilhado; exige uma segunda consulta (ou <code>$lookup</code>) para ler. <a href="embed-vs-ref.html">Embutir × Referenciar</a></dd>
+
+  <dt><strong>replica set</strong></dt>
+  <dd>Conjunto de servidores com cópias dos mesmos dados: um primary e dois ou mais secondary. Dá alta disponibilidade e permite transações. Exige pelo menos três instâncias e não se monta num servidor sozinho. <a href="replica-set.html">Replica Set</a></dd>
+
+  <dt><strong>schema</strong></dt>
+  <dd>Veja <em>esquema</em>. No Mongoose, o termo tem nome próprio: é o objeto <code>new mongoose.Schema({ … })</code> que define campos, tipos e validadores. <a href="schema.html">Schema</a></dd>
+
+  <dt><strong>secondary</strong></dt>
+  <dd>Servidor de um replica set que mantém uma cópia e obedece ao primary. Pode atender leitura, ao custo de poder estar um instante atrasado. <a href="replica-set.html">Replica Set</a></dd>
+
+  <dt><strong>shard</strong></dt>
+  <dd>Cada pedaço de um cluster particionado. Um shard é, ele mesmo, um replica set. Os documentos são distribuídos entre shards pela shard key. <a href="sharding.html">Sharding</a></dd>
+
+  <dt><strong>shard key</strong></dt>
+  <dd>Veja <em>chave de shard</em>. Escolher mal (por exemplo, um campo que cresce sempre, como data) concentra toda a escrita num shard só. <a href="sharding.html">Sharding</a></dd>
+
+  <dt><strong>sparse index</strong></dt>
+  <dd>Índice que simplesmente ignora os documentos sem o campo. Hoje é preferível usar índice parcial (<code>partialFilterExpression</code>), que permite uma condição explícita. <a href="ref-indices.html">Índices</a></dd>
+</dl>
+
+<hr>
+
+<h2 id="letra-t">9. Termos de T a Z</h2>
+
+<dl class="glossario">
+  <dt><strong>timestamp</strong></dt>
+  <dd>Tipo BSON de 64 bits com segundos e um contador de ordem, usado internamente na replicação. <strong>Não</strong> é data de negócio: para isso existe o tipo <code>date</code>. <a href="ref-tipos.html">Tipos BSON</a></dd>
+
+  <dt><strong>transação</strong> (transaction)</dt>
+  <dd>Conjunto de operações que valem todas ou nenhuma. No MongoDB, exige replica set — em servidor único, o comando falha com <code>Transaction numbers are only allowed on a replica set member or mongos</code>. <a href="transacoes.html">Transações</a></dd>
+
+  <dt><strong>TTL</strong> (<em>time to live</em>)</dt>
+  <dd>Índice especial que apaga documentos depois de um tempo, contado a partir de um campo <code>date</code>. A limpeza roda a cada 60 segundos, aproximadamente — não é cronômetro exato. <a href="ref-indices.html">Índices</a></dd>
+
+  <dt><strong>upsert</strong></dt>
+  <dd>Junção de <em>update</em> + <em>insert</em>: se o documento casar com o filtro, atualiza; se não, cria. É a opção <code>{ upsert: true }</code>. O relatório mostra <code>upsertedCount: 1</code> quando criou. <a href="updateOne.html">updateOne()</a></dd>
+
+  <dt><strong>virtual</strong></dt>
+  <dd>Campo calculado do Mongoose que não existe no banco: é produzido na leitura por uma função. Não aparece no <code>toJSON()</code> a menos que você ligue <code>virtuals: true</code>. <a href="ref-mongoose.html">Mongoose</a></dd>
+
+  <dt><strong>WiredTiger</strong></dt>
+  <dd>O motor de armazenamento padrão do MongoDB desde a versão 3.0. É quem cuida de compressão, cache e escrita em disco. Você o encontra nos logs quando há problema de espaço ou memória. <a href="logs.html">Lendo os Logs</a></dd>
+
+  <dt><strong>write concern</strong></dt>
+  <dd>Quanto de confirmação a sua escrita exige antes de responder "ok": só o primary (<code>w: 1</code>) ou a maioria do replica set (<code>w: "majority"</code>). Mais garantia, mais latência. <a href="write-concern.html">Write Concern</a></dd>
+</dl>
+
+<div class="trymongosh" data-goal="outre:upsertedCount: 1">
+<p class="try-task"><strong>Missão:</strong> o comando abaixo tenta atualizar a Dora, que não existe na coleção: casa zero documentos e nada é criado. Acrescente a opção <code>upsert</code> para o MongoDB criar o documento e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Dora" }, { $set: { cidade: "Santos" } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Dora" }, { $set: { cidade: "Santos" } }, { upsert: true })</pre>
+</div>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Dora" }, { $set: { cidade: "Santos" } }, { upsert: true })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b0770f446eadc1198575e0c'),
+  matchedCount: 0,
+  modifiedCount: 0,
+  upsertedCount: 1
+}
+loja> db.usuarios.findOne({ nome: "Dora" })
+{
+  _id: ObjectId('6b0770f446eadc1198575e0c'),
+  nome: 'Dora',
+  cidade: 'Santos'
+}</pre>
+
+<p>Este é o <strong>upsert</strong> funcionando: <code>matchedCount: 0</code> (não achou ninguém com o nome Dora), <code>upsertedCount: 1</code> (criou um) e o <code>insertedId</code> é o <code>ObjectId</code> novo — prova de que o documento foi criado, não atualizado. Repare que o documento criado ganhou <code>nome: "Dora"</code>: o MongoDB copia para o novo documento os campos de igualdade do filtro. É um comportamento que surpreende e que evita criar documento sem as chaves de busca.</p>
+
+<hr>
+
+<h2>10. Os pares que mais confundem</h2>
+
+<p>Dez pares de termos que parecem a mesma coisa e não são. Cada linha já apareceu em pergunta de fórum, e a confusão sempre leva a comando errado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Par</th><th>A diferença em uma frase</th><th>Como não errar</th></tr>
+<tr><td>banco × coleção</td><td>o banco contém coleções; a coleção contém documentos</td><td><code>show dbs</code> e depois <code>show collections</code></td></tr>
+<tr><td>coleção × view</td><td>view é um resultado salvo de consulta, não guarda documentos</td><td><code>getCollectionInfos()</code> mostra o tipo</td></tr>
+<tr><td>documento × campo</td><td>o documento é a ficha; o campo é uma etiqueta dela</td><td><code>findOne()</code> mostra o documento inteiro</td></tr>
+<tr><td>embutir × referenciar</td><td>embutir copia; referenciar aponta</td><td>lido sempre junto? embuta</td></tr>
+<tr><td>índice × coleção</td><td>índice é estrutura paralela, não guarda o documento</td><td><code>getIndexes()</code> lista, <code>find()</code> lê</td></tr>
+<tr><td>primary × secondary</td><td>só o primary escreve</td><td><code>rs.status()</code> mostra quem é quem</td></tr>
+<tr><td>replica set × shard</td><td>replica set copia; shard divide</td><td>cópia = disponibilidade; divisão = escala</td></tr>
+<tr><td>mongod × mongos</td><td><code>mongod</code> guarda; <code>mongos</code> roteia</td><td>servidor único não tem <code>mongos</code></td></tr>
+<tr><td>upsert × insert</td><td>upsert atualiza <em>ou</em> cria; insert sempre cria</td><td>olhe <code>upsertedCount</code></td></tr>
+<tr><td>projeção × filtro</td><td>filtro escolhe documentos; projeção escolhe campos</td><td>1º argumento × 2º argumento</td></tr>
+</table>
+</div>
+
+<p>O par que mais causa prejuízo é <strong>filtro × projeção</strong>. Trocar os argumentos não dá erro — dá um resultado vazio ou campos errados. O filtro é <em>quais documentos</em>; a projeção é <em>quais campos dos documentos escolhidos</em>. Se você escrever <code>find({ nome: 1 })</code> pensando em projeção, está pedindo "documentos cujo campo <code>nome</code> vale 1", e a resposta será vazia.</p>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, _id: 0 })
+[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]
+loja> db.usuarios.find().explain().queryPlanner.winningPlan.stage
+COLLSCAN
+loja> db.usuarios.getIndexes()
+[ { v: 2, key: { _id: 1 }, name: '_id_' } ]</pre>
+
+<p>As três linhas acima ilustram três termos seguidos: a primeira é <strong>projeção</strong> (o segundo argumento cortando campos), a segunda é <strong>explain</strong> mostrando <code>COLLSCAN</code> (varredura completa, sem índice) e a terceira é <strong>índice</strong> — só o <code>_id_</code>, que nasce com toda coleção. Em uma coleção de três documentos, varrer tudo é instantâneo; em 50 mil, é a diferença entre 27 ms e 0 ms.</p>
+
+<hr>
+
+<h2>11. Inglês → português: a tabela de tradução</h2>
+
+<p>Quando você sabe o que quer fazer mas não lembra o nome oficial, comece por aqui. A coluna da direita é o termo que aparece nos livros e na documentação.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer…</th><th>Termo oficial</th><th>Onde aprender</th></tr>
+<tr><td>guardar um documento novo</td><td>insert</td><td><a href="insertOne.html">insertOne()</a></td></tr>
+<tr><td>buscar documentos</td><td>find / query</td><td><a href="find.html">find()</a></td></tr>
+<tr><td>escolher só alguns campos</td><td>projection</td><td><a href="projecao.html">Projeção</a></td></tr>
+<tr><td>mudar um campo</td><td>update</td><td><a href="updateOne.html">updateOne()</a></td></tr>
+<tr><td>criar se não existir</td><td>upsert</td><td><a href="updateOne.html">updateOne()</a></td></tr>
+<tr><td>apagar documento</td><td>delete</td><td><a href="deleteOne.html">deleteOne()</a></td></tr>
+<tr><td>contar</td><td>countDocuments</td><td><a href="count.html">countDocuments()</a></td></tr>
+<tr><td>listar valores sem repetir</td><td>distinct</td><td><a href="find.html">find()</a></td></tr>
+<tr><td>somar, agrupar, calcular</td><td>aggregation</td><td><a href="ref-agregacao.html">Operadores de Agregação</a></td></tr>
+<tr><td>juntar duas coleções</td><td>lookup / populate</td><td><a href="populate.html">populate()</a></td></tr>
+<tr><td>acelerar uma busca</td><td>index</td><td><a href="ref-indices.html">Índices</a></td></tr>
+<tr><td>ver por que está lento</td><td>explain</td><td><a href="explain.html">explain()</a></td></tr>
+<tr><td>obrigar campos no documento</td><td>validation / schema</td><td><a href="json-schema.html">JSON Schema</a></td></tr>
+<tr><td>converter tipo</td><td>casting</td><td><a href="ref-tipos.html">Tipos BSON</a></td></tr>
+<tr><td>guardar arquivo grande</td><td>GridFS</td><td><a href="gridfs.html">GridFS</a></td></tr>
+<tr><td>reagir a uma mudança</td><td>Change Streams</td><td><a href="change-streams.html">Change Streams</a></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>12. Quando dá errado: o termo errado vira comando errado</h2>
+
+<p>Confundir termos não é só questão de vocabulário: cada confusão tem um comando correspondente que falha. As quatro abaixo foram provocadas no laboratório, e as mensagens são reais.</p>
+
+<div class="cenario">
+<strong>Erro 1 — pedir sharding num servidor único</strong>
+<pre class="file" data-file="errado.js">sh.status()</pre>
+<pre class="out">Warning: MongoshWarning: [SHAPI-10003] You are not connected to a mongos. This command may not work as expected.
+MongoshInvalidInputError: [SHAPI-10003] This db does not have sharding enabled. Be sure you are connecting to a mongos from the shell and not to a mongod.</pre>
+<p><em>You are not connected to a mongos</em> é "você não está conectado a um <code>mongos</code>". A segunda linha explica: <em>this db does not have sharding enabled</em>, "este banco não tem sharding habilitado". É a confirmação prática do par <strong>mongod × mongos</strong>: no servidor único do laboratório não existe roteador, então não há o que dividir. Sharding é assunto de cluster real, com pelo menos dois shards — e não dá para testar sem eles.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — transação sem replica set</strong>
+<pre class="file" data-file="errado2.js">const s = db.getMongo().startSession();
+s.startTransaction();
+s.getDatabase("loja").usuarios.insertOne({ _id: 51, nome: "Fabio" });
+s.commitTransaction()</pre>
+<pre class="out">MongoServerError: Transaction numbers are only allowed on a replica set member or mongos</pre>
+<p><em>Transaction numbers are only allowed on a replica set member or mongos</em> é "números de transação só são permitidos num membro de replica set ou num <code>mongos</code>". Transação precisa de mais de um servidor para coordenar o "tudo ou nada" — num <code>mongod</code> sozinho, não há com quem combinar. A mensagem é literal: o recurso existe, mas não naquele tipo de servidor.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — achar que <code>unique</code> é validação</strong>
+<pre class="file" data-file="errado3.js">db.usuarios.createIndex({ nome: 1 }, { unique: true });
+db.usuarios.insertOne({ _id: 4, nome: "Ana" })</pre>
+<pre class="out">nome_1
+MongoServerError: E11000 duplicate key error collection: loja.usuarios index: nome_1 dup key: { nome: "Ana" }</pre>
+<p>Aqui a confusão é entre <strong>índice</strong> e <strong>validação</strong>. O <code>unique</code> não é uma regra do Schema (como no Mongoose): é um índice, e a violação aparece como <code>E11000</code> do servidor, não como erro de validação. Quem espera "campo duplicado" recebe "duplicate key" e não entende.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — trocar banco por coleção no comando</strong>
+<pre class="file" data-file="errado4.js">db.loja.find()</pre>
+<pre class="out">« nenhuma linha de saída: a lista veio vazia</pre>
+<p>Não há erro — e é o pior caso. <code>db.loja</code> procura uma <strong>coleção</strong> chamada <code>loja</code> dentro do banco atual, e não acha nada. A confusão é entre <strong>banco × coleção</strong>. O conserto é <code>use loja</code> e depois <code>db.usuarios.find()</code>. Quando a lista vier vazia sem motivo, o reflexo deve ser <code>db.getName()</code> e <code>show collections</code>.</p>
+</div>
+
+<hr>
+
+<h2>13. Apelidos e nomes antigos</h2>
+
+<p>Boa parte da confusão vem de tutoriais velhos: o método mudou de nome e o exemplo não. A tabela abaixo é a tradução do que você vai encontrar em código de 2018 para o MongoDB 8.0 de hoje. Todos os nomes da direita funcionam; os da esquerda estão obsoletos ou foram removidos.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Nome antigo</th><th>Hoje</th><th>O que aconteceu</th></tr>
+<tr><td><code>mongo</code></td><td><code>mongosh</code></td><td>o shell antigo foi substituído; as saídas mudaram de formato</td></tr>
+<tr><td><code>ensureIndex()</code></td><td><code>createIndex()</code></td><td>apelido antigo, mesma função</td></tr>
+<tr><td><code>count()</code></td><td><code>countDocuments()</code></td><td>o antigo não contava direito com filtro e réplica</td></tr>
+<tr><td><code>insert()</code></td><td><code>insertOne()</code> / <code>insertMany()</code></td><td>separaram um de vários para deixar o retorno claro</td></tr>
+<tr><td><code>update()</code></td><td><code>updateOne()</code> / <code>updateMany()</code></td><td>o antigo exigia <code>multi: true</code> para atualizar todos</td></tr>
+<tr><td><code>remove()</code></td><td><code>deleteOne()</code> / <code>deleteMany()</code></td><td>mesma separação, do lado do apagar</td></tr>
+<tr><td><code>save()</code> (driver)</td><td><code>insertOne()</code> ou <code>updateOne()</code></td><td>fazia duas coisas e escondia qual delas</td></tr>
+<tr><td><code>findAndModify()</code></td><td><code>findOneAndUpdate()</code> / <code>findOneAndDelete()</code></td><td>o comando do servidor continua; os métodos do shell se dividiram</td></tr>
+<tr><td><code>group()</code></td><td><code>aggregate([ { $group: … } ])</code></td><td>removido; a agregação faz tudo e mais</td></tr>
+<tr><td><code>mapReduce()</code></td><td><code>aggregate()</code></td><td>obsoleto: a agregação é mais rápida e mais simples</td></tr>
+<tr><td><code>db.eval()</code></td><td>(não existe)</td><td>executar JavaScript no servidor foi removido por segurança</td></tr>
+<tr><td><code>slaveOk()</code></td><td><code>readPreference</code></td><td>o nome mudou junto com o conceito de primary/secondary</td></tr>
+<tr><td><code>explain(true)</code></td><td><code>explain("executionStats")</code></td><td>a verbosidade virou texto com três opções</td></tr>
+</table>
+</div>
+
+<p>Se você encontrar um tutorial que usa <code>db.collection.count()</code> ou <code>db.collection.save()</code>, desconfie do resto também: provavelmente o exemplo foi escrito para uma versão que não existe mais. O método antigo pode até funcionar (vários são mantidos como apelido), mas o retorno costuma ser diferente — e é aí que o código "que estava funcionando" começa a devolver valores estranhos.</p>
+
+<h2>14. Como continuar a partir daqui</h2>
+
+<p>Um glossário serve para desbloquear a leitura, não para ensinar. Se você chegou até aqui e encontrou cinco termos que não conhecia, o próximo passo é escolher <strong>um</strong> deles e ler a aula. Sugestão de ordem, para quem está começando:</p>
+
+<ol>
+  <li><a href="documentos-vs-tabelas.html">Documentos × tabelas</a> — a base de tudo: entender que o dado é um objeto, não uma linha.</li>
+  <li><a href="find.html">find()</a> — a operação que você vai usar todos os dias.</li>
+  <li><a href="ref-operadores.html">Todos os operadores</a> — para fazer perguntas melhores que "igual a".</li>
+  <li><a href="ref-indices.html">Índices</a> — quando a coleção crescer e a busca começar a demorar.</li>
+  <li><a href="ref-agregacao.html">Agregação</a> — quando a pergunta virar "quanto" e "quantos por".</li>
+  <li><a href="ref-mongoose.html">Mongoose</a> — quando você sair do shell e for programar em Node.</li>
+  <li><a href="replica-set.html">Replica Set</a> e <a href="sharding.html">Sharding</a> — quando precisar de disponibilidade e escala, em servidor de verdade.</li>
+</ol>
+
+<p>Duas palavras deste glossário só fazem sentido quando você as vê funcionando: <strong>cursor</strong> e <strong>explain</strong>. O cursor, porque a diferença entre ele e uma lista só aparece quando a coleção cresce; o <code>explain</code>, porque ele conta a história de uma consulta que você já rodou. Se você chegar ao fim do guia sabendo usar esses dois, terá aprendido mais do que a média.</p>
+
+<div class="trymongosh" data-goal="cmd:distinct outre:São Paulo">
+<p class="try-task"><strong>Missão:</strong> o verbo <em>distinct</em> significa "sem repetir". O código abaixo lista as cidades de todos os usuários, com São Paulo repetida. Use <code>distinct</code> para trazer cada cidade uma vez só e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({}, { cidade: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.distinct("cidade")</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que é um <strong>cursor</strong>?</p><label><input type="radio" name="q1"> o ponteiro do mouse no shell</label><label><input type="radio" name="q1"> o objeto que o <code>find()</code> devolve e entrega os resultados em lotes</label><label><input type="radio" name="q1"> um índice especial</label><label><input type="radio" name="q1"> o nome do banco atual</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">2. <code>upsert: true</code> faz o quê?</p><label><input type="radio" name="q2"> apaga o documento antes de atualizar</label><label><input type="radio" name="q2"> exige confirmação de dois servidores</label><label><input type="radio" name="q2"> cria um índice único</label><label><input type="radio" name="q2"> atualiza se existir e cria se não existir</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">3. Qual é a diferença entre filtro e projeção?</p><label><input type="radio" name="q3"> filtro é para <code>find</code>, projeção é para <code>aggregate</code></label><label><input type="radio" name="q3"> filtro escolhe campos e projeção escolhe documentos</label><label><input type="radio" name="q3"> filtro escolhe documentos e projeção escolhe campos</label><label><input type="radio" name="q3"> são sinônimos</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="distinct">("cidade")</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><strong>Coleção</strong> é a gaveta; <strong>documento</strong> é a ficha; <strong>campo</strong> é a etiqueta da ficha.</li>
+  <li><strong>Cursor</strong> é o que o <code>find()</code> devolve: entrega resultados em lotes, e <code>it</code> pede o próximo.</li>
+  <li><strong>Índice</strong> é estrutura paralela ordenada; toda coleção tem ao menos o <code>_id</code>.</li>
+  <li><strong>Projeção</strong> escolhe campos (2º argumento); <strong>filtro</strong> escolhe documentos (1º argumento).</li>
+  <li><strong>Upsert</strong> atualiza ou cria; o relatório mostra <code>upsertedCount</code>.</li>
+  <li><strong>Embutir</strong> copia o dado; <strong>referenciar</strong> guarda o id. Embutir é o padrão para o que se lê junto.</li>
+  <li><strong>mongod</strong> guarda dados; <strong>mongos</strong> roteia shards; <strong>mongosh</strong> é o shell.</li>
+  <li><strong>Replica set</strong> copia (disponibilidade); <strong>shard</strong> divide (escala).</li>
+  <li><strong>BSON</strong> é o formato binário com tipos; <strong>ObjectId</strong> é o identificador gerado.</li>
+  <li><strong>explain</strong> mostra se a consulta usou índice (<code>IXSCAN</code>) ou varreu tudo (<code>COLLSCAN</code>).</li>
+  <li>Transação e sharding só funcionam em servidor real com replica set ou cluster — não no servidor único.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

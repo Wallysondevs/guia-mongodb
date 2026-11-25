@@ -355,7 +355,12 @@ loja> db.produtos.find({ preco: { $type: 16 } }, { nome: 1, preco: 1, _id: 0 })
 loja> db.usuarios.find({ tags: { $type: "array" } }, { nome: 1, _id: 0 })
 [ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]</pre>
 
-<p>Os dois comandos devolvem os três usuários, e os dois estão "certos". Se você quer <strong>só</strong> os que têm lista, use <code>$type: "array"</code>; se quer saber se há um texto dentro da lista, use <code>$type: "string"</code>. Para exigir que a lista <em>inteira</em> seja de textos, não existe operador direto: combine <code>$type: "array"</code> com <code>$not: { $elemMatch: { $not: { $type: "string" } } }</code> — ou valide na escrita, com JSON Schema (aula <a href="json-schema.html">Validação com JSON Schema</a>).</p>
+<p>Os dois comandos devolvem os três usuários, e os dois estão "certos". Se você quer <strong>só</strong> os que têm lista, use <code>$type: "array"</code>; se quer saber se há um texto dentro da lista, use <code>$type: "string"</code>. Para exigir que a lista <em>inteira</em> seja de textos, não existe operador direto: combine <code>$type: "array"</code> com <code>$not: { $elemMatch: { $not: { $type: "string" } } }</code> (a leitura é: "é array e não tem nenhum item que não seja texto"). Funciona:
+
+<pre class="term">loja> db.usuarios.find({ tags: { $type: "array", $not: { $elemMatch: { $not: { $type: "string" } } } } }, { nome: 1, _id: 0 })
+[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]</pre>
+
+<p>Outro caminho, mais legível, é validar na escrita com JSON Schema (aula <a href="json-schema.html">Validação com JSON Schema</a>): aí o documento errado nem entra.</p></p>
 
 <hr>
 
