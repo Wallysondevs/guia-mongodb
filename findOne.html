@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB findOne() — um documento só | Guia MongoDB</title>
+<meta name="description" content="O findOne() do MongoDB para quem nunca usou banco: pegar um único documento, receber null quando nada casa, acessar o campo direto e a diferença para o find() que devolve lista.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">findOne()</span></h1>
+
+<p class="intro">Na aula de <code>find()</code>, a <strong>Ana</strong> pediu "todos os clientes de São Paulo" e recebeu uma <strong>lista</strong>, com colchetes e tudo. Agora ela precisa de outra coisa: conferir se a Carla já está cadastrada, e mostrar só o nome dela na tela. Uma lista de um item serve, mas obriga a lembrar que existe um colchete no caminho. O <code>findOne()</code> ("buscar um") devolve <strong>um documento</strong>, direto — e devolve <code>null</code> quando não acha nada. Nesta aula você vê quando usar um e quando usar outro, o que fazer com o <code>null</code> e o erro que aparece quando você esquece de tratá-lo.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>findOne()</code> devolve, e por que não tem colchetes.</li>
+  <li>A diferença prática entre <code>find()</code> e <code>findOne()</code>.</li>
+  <li>Como usar filtro dentro do <code>findOne()</code>.</li>
+  <li>O que é <code>null</code> e como testar se o documento existe.</li>
+  <li>Como acessar um campo direto: <code>findOne(…).nome</code>.</li>
+  <li>Por que o mesmo acesso em <code>find()</code> não funciona.</li>
+  <li>Como pedir só alguns campos no <code>findOne()</code>.</li>
+  <li>Como pedir o "primeiro" segundo uma ordem, com a opção <code>sort</code>.</li>
+  <li>O custo: quando o <code>findOne()</code> é mais barato que o <code>find()</code>.</li>
+  <li>Os três erros reais: o <code>null</code> sem tratamento, o campo no cursor e a expectativa de "último".</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), no banco <code>loja</code> com o shell <code>mongosh</code>. A coleção <code>usuarios</code> tem a Ana (28), o Bruno (34) e a Carla (25).</p>
+
+<hr>
+
+<h2>1. A ideia: pedir uma ficha, não a gaveta</h2>
+
+<p>No balcão do fichário, há dois pedidos diferentes. "Me traz todas as fichas de quem mora na rua das Acácias" — o atendente volta com um maço. "Me traz a ficha da Ana" — ele volta com <strong>uma</strong> ficha na mão, e você já pode ler o telefone sem tirar nada de um envelope.</p>
+
+<p>O <code>find()</code> é o primeiro pedido: sempre devolve um maço, mesmo que o maço tenha um papel só. O <code>findOne()</code> é o segundo: devolve a ficha, e para por aí. Se houver dez fichas que obedecem ao critério, ele traz a primeira e não se importa com as outras nove. Essa diferença de formato é o que muda o seu código: com uma ficha na mão, você acessa um campo direto; com um maço, precisa dizer <em>qual</em> ficha do maço.</p>
+
+<p>E o caso de não achar nada? O atendente não inventa uma ficha em branco: ele diz "não tem". No MongoDB, essa resposta é <code>null</code> — um valor que significa "nada aqui". Saber lidar com ele é metade desta aula, porque <code>null</code> não é um documento e não tem campos para acessar.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No balcão</th><th>No MongoDB</th></tr>
+<tr><td>"Todas as fichas da rua das Acácias"</td><td><code>db.usuarios.find({ cidade: "São Paulo" })</code></td></tr>
+<tr><td>O maço de fichas na mesa</td><td>A lista (cursor) de documentos</td></tr>
+<tr><td>"A ficha da Ana"</td><td><code>db.usuarios.findOne({ nome: "Ana" })</code></td></tr>
+<tr><td>A ficha na mão, dá para ler o telefone direto</td><td><code>db.usuarios.findOne(…).nome</code></td></tr>
+<tr><td>"Não tem essa ficha"</td><td><code>null</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Regra de bolso</strong>
+<p>Se o campo do filtro é único (<code>_id</code>, e-mail, CPF, código do pedido), use <code>findOne()</code>. Se o filtro pode casar com vários (cidade, categoria, status), use <code>find()</code> — senão você escolhe um resultado arbitrário e nem percebe.</p>
+</div>
+
+<hr>
+
+<h2>2. O <code>findOne()</code> mais simples</h2>
+
+<p>Sem argumento nenhum, ele devolve o primeiro documento da coleção, na ordem em que o motor o encontra:</p>
+
+<pre class="file" data-file="primeiro.js">db.usuarios.findOne()</pre>
+
+<pre class="term">loja> db.usuarios.findOne()
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ],
+  vip: true
+}</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual, <code>loja</code>. Não é uma variável sua: o shell entrega pronto.</dd>
+  <dt>.usuarios</dt><dd>a coleção (a gaveta) onde procurar. Se o nome estiver errado, o <code>findOne()</code> devolve <code>null</code> — sem erro, como no <code>find()</code>.</dd>
+  <dt>.findOne</dt><dd>o método que busca <strong>um</strong> documento ("find" = buscar; "One" = um). Ele existe em toda coleção, junto com o <code>find()</code>.</dd>
+  <dt>( )</dt><dd>chamam o método. Vazios significam "sem filtro", e o resultado é o primeiro documento que aparecer.</dd>
+</dl>
+
+<p>Compare com o mesmo pedido feito com <code>find()</code>:</p>
+
+<pre class="file" data-file="com-find.js">db.usuarios.find().limit(1)</pre>
+
+<pre class="term">loja> db.usuarios.find().limit(1)
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<p>Mesmo documento, mesma ordem, mas com colchetes em volta: é uma lista de um item. O <code>limit(1)</code> só corta a lista depois que ela é montada; o <code>findOne()</code> nem monta lista. Para exibir na tela, tanto faz; para usar o valor no código, a diferença é grande (seção 6).</p>
+
+<div class="trymongosh" data-goal="cmd:findOne outre:^\{\s*_id: 1 semerro">
+<p class="try-task"><strong>Missão:</strong> a busca abaixo devolve uma <strong>lista</strong>, com colchetes. Troque por <code>findOne()</code> para receber <strong>um documento só</strong> e a saída começar com <code>{</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: "Ana" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.findOne({ nome: "Ana" })</pre>
+</div>
+
+<hr>
+
+<h2>3. Filtro dentro do <code>findOne()</code></h2>
+
+<p>O primeiro argumento é o mesmo filtro do <code>find()</code>: um objeto com pares <code>campo: valor</code>. Tudo o que você aprendeu em <a href="filtro.html">Filtro { campo: valor }</a> vale aqui — igualdade, dois campos, operadores, caminho com ponto.</p>
+
+<pre class="file" data-file="filtro.js">db.usuarios.findOne({ cidade: "São Paulo" })</pre>
+
+<pre class="term">loja> db.usuarios.findOne({ cidade: "São Paulo" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ],
+  vip: true
+}</pre>
+
+<p>Duas pessoas moram em São Paulo (Ana e Carla), e o <code>findOne()</code> trouxe a Ana. Não é "a mais nova" nem "a mais importante": é a <strong>primeira que o motor encontrou</strong>. Essa é a informação mais importante da seção: <code>findOne()</code> não escolhe, ele para no primeiro. Se a ordem importa, veja a seção 8.</p>
+
+<p>Com dois campos no filtro, vale o mesmo "E" do <code>find()</code>:</p>
+
+<pre class="file" data-file="dois-campos.js">db.usuarios.findOne({ cidade: "São Paulo", idade: 25 })</pre>
+
+<pre class="term">loja> db.usuarios.findOne({ cidade: "São Paulo", idade: 25 })
+{ _id: 3, nome: 'Carla', idade: 25, cidade: 'São Paulo', tags: [ 'design' ] }</pre>
+
+<p>Só a Carla tem as duas coisas, então não há dúvida de qual documento vem. Quando o filtro é único, o <code>findOne()</code> é previsível.</p>
+
+<hr>
+
+<h2>4. Quando não acha nada: <code>null</code></h2>
+
+<p>Esta é a diferença que mais quebra código de quem começa. O <code>find()</code> devolve lista vazia (<code>[]</code>); o <code>findOne()</code> devolve <code>null</code>:</p>
+
+<pre class="file" data-file="nao-acha.js">db.usuarios.findOne({ cidade: "Curitiba" })</pre>
+
+<pre class="term">loja> db.usuarios.findOne({ cidade: "Curitiba" })
+null</pre>
+
+<p><code>null</code> não é um documento em branco. É a ausência de documento. Você não pode acessar campo nenhum nele, e é aí que o erro aparece (seção 11). O jeito de trabalhar com ele é testar antes de usar:</p>
+
+<pre class="file" data-file="trata-null.js">const u = db.usuarios.findOne({ cidade: "Curitiba" })
+if (u === null) {
+  print("não achei")
+}</pre>
+
+<pre class="term">loja> if (db.usuarios.findOne({ cidade: "Curitiba" }) === null) { print("não achei") }
+não achei</pre>
+
+<p>O <code>===</code> é a comparação "é exatamente igual" do JavaScript (três sinais de igual, não um). O <code>if</code> executa o bloco entre chaves só quando a comparação é verdadeira. Com um <code>else</code>, você cobre os dois caminhos: imprimir o nome quando achou e avisar quando não achou.</p>
+
+<p>Uma alternativa ao <code>null</code>: contar quantos casam. <code>db.usuarios.countDocuments({ cidade: "Curitiba" })</code> devolve <code>0</code>, e um número é mais fácil de testar do que um objeto ou nada. Para "existe?", os dois caminhos servem; a aula <a href="count.html">countDocuments()</a> mostra o resto.</p>
+
+<div class="trymongosh" data-goal="out:não achei semerro">
+<p class="try-task"><strong>Missão:</strong> o código acessa <code>.nome</code> de um resultado que é <code>null</code> e quebra. Guarde o resultado numa variável e, com <code>if</code>, imprima <code>não achei</code> quando ele for <code>null</code>.</p>
+<pre class="script" data-file="mongosh">const u = db.usuarios.findOne({ cidade: "Curitiba" })
+print(u.nome)</pre>
+<pre class="solucao" data-file="mongosh">const u = db.usuarios.findOne({ cidade: "Curitiba" })
+if (u === null) {
+  print("não achei")
+}</pre>
+</div>
+
+<hr>
+
+<h2>5. O documento é um objeto: acesse o campo direto</h2>
+
+<p>Como o <code>findOne()</code> devolve um documento, o resultado tem campos acessíveis com um ponto — igual a qualquer objeto do JavaScript:</p>
+
+<pre class="file" data-file="campo-direto.js">db.usuarios.findOne({ nome: "Ana" }).nome</pre>
+
+<pre class="term">loja> db.usuarios.findOne({ nome: "Ana" }).nome
+Ana</pre>
+
+<p>Saiu o texto <code>Ana</code>, sem aspas — porque o <code>mongosh</code> imprime texto puro quando o resultado é uma string. Esse acesso é o que permite usar o valor em contas, comparações e mensagens:</p>
+
+<pre class="file" data-file="comparar.js">db.usuarios.findOne({ nome: "Ana" }).idade &gt; 18</pre>
+
+<pre class="term">loja> db.usuarios.findOne({ nome: "Ana" }).idade &gt; 18
+true</pre>
+
+<p>E quando o campo não existe? O resultado é <code>undefined</code> ("indefinido"), que não é erro e não aparece na tela:</p>
+
+<pre class="file" data-file="campo-ausente.js">db.usuarios.findOne({ nome: "Bruno" }).vip</pre>
+
+<pre class="term">loja> db.usuarios.findOne({ nome: "Bruno" }).vip
+
+loja> </pre>
+
+<p>A linha em branco é o <code>undefined</code> sendo impresso. Se você usar esse valor numa conta, o resultado vira <code>NaN</code> ("not a number", não é número) e o erro aparece longe da causa. Para checar antes, use <code>if (u.vip !== undefined)</code> ou <code>$exists</code> no filtro.</p>
+
+<hr>
+
+<h2>6. Um documento × uma lista de documentos</h2>
+
+<p>Este é o motivo de o guia insistir tanto na diferença. O <code>findOne()</code> devolve um documento; o <code>find()</code> devolve um cursor, que o shell imprime como lista. Um cursor <strong>não tem</strong> os campos dos documentos:</p>
+
+<pre class="file" data-file="cursor-nao-tem-campo.js">print(db.usuarios.find({ nome: "Ana" }).nome)</pre>
+
+<pre class="term">loja> print(db.usuarios.find({ nome: "Ana" }).nome)
+
+loja> </pre>
+
+<p>Nada é impresso: <code>find().nome</code> é <code>undefined</code>, porque o cursor não tem um campo chamado <code>nome</code>. O campo está <em>dentro</em> dos documentos que o cursor entrega. Para chegar lá, você precisa pedir um item — e é exatamente isso que o <code>findOne()</code> faz por você.</p>
+
+<p>Se você precisa da lista como uma lista de verdade (para percorrer com <code>for</code>, contar ou pegar o primeiro item), existe o <code>toArray()</code>, que transforma o cursor num vetor de documentos: <code>const lista = db.usuarios.find().toArray()</code>. Aí <code>lista[0].nome</code> funciona. Mas repare no que você fez: pegou <em>todos</em> os documentos para usar um. Se a pergunta admite uma resposta só, o <code>findOne()</code> é o caminho curto e barato.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>find()</code></th><th><code>findOne()</code></th></tr>
+<tr><td>Devolve</td><td>um cursor (lista) de documentos</td><td>um documento</td></tr>
+<tr><td>Saída na tela</td><td>começa com <code>[</code></td><td>começa com <code>{</code></td></tr>
+<tr><td>Se nada casar</td><td><code>[]</code></td><td><code>null</code></td></tr>
+<tr><td><code>.nome</code> no resultado</td><td><code>undefined</code></td><td>o valor do campo</td></tr>
+<tr><td>Quantos documentos</td><td>todos (ou o limite do cursor)</td><td>no máximo um</td></tr>
+<tr><td>Para percorrer com <code>for</code></td><td>sim</td><td>não faz sentido</td></tr>
+<tr><td>Usar quando</td><td>pode haver mais de um</td><td>o filtro é único</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. Pedir só alguns campos: a projeção no <code>findOne()</code></h2>
+
+<p>O segundo argumento é a projeção, igual à do <code>find()</code>. Ela é útil justamente no <code>findOne()</code>, porque você já sabe que vem um documento e pode escolher o que ele traz:</p>
+
+<pre class="file" data-file="projecao.js">db.usuarios.findOne({}, { nome: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.findOne({}, { nome: 1, _id: 0 })
+{ nome: 'Ana' }</pre>
+
+<p>O primeiro argumento é <code>{}</code> ("qualquer documento"), o segundo pede só o <code>nome</code> e esconde o <code>_id</code>. Saiu um documento enxuto, com um campo. Isso economiza tráfego quando o documento é grande: você não traz 200 campos para usar um.</p>
+
+<p>As regras são as mesmas da aula <a href="projecao.html">Projeção</a>: <code>1</code> inclui, <code>0</code> exclui, não misture os dois (fora o <code>_id</code>), e caminho com ponto funciona para campo aninhado. Se você pedir um campo que não existe, ele simplesmente não aparece — sem erro:</p>
+
+<pre class="file" data-file="campo-que-nao-existe.js">db.usuarios.findOne({}, { altura: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.findOne({}, { altura: 1, _id: 0 })
+{}</pre>
+
+<hr>
+
+<h2>8. "O primeiro" segundo uma ordem: a opção <code>sort</code></h2>
+
+<p>O <code>findOne()</code> para no primeiro documento que encontra, e "primeiro" depende da ordem natural da coleção. Quando você quer o primeiro <em>segundo um critério</em> — o mais velho, o mais caro, o mais recente —, passe um terceiro argumento com a opção <code>sort</code>:</p>
+
+<pre class="file" data-file="mais-velho.js">db.usuarios.findOne({}, { nome: 1, cidade: 1, _id: 0 }, { sort: { idade: -1 } })</pre>
+
+<pre class="term">loja> db.usuarios.findOne({}, { nome: 1, cidade: 1, _id: 0 }, { sort: { idade: -1 } })
+{ nome: 'Bruno', cidade: 'Rio de Janeiro' }</pre>
+
+<p>O <code>sort: { idade: -1 }</code> manda ordenar do maior para o menor antes de pegar o primeiro; por isso veio o Bruno (34), e não a Ana. O <code>-1</code> é decrescente, o <code>1</code> é crescente — a aula <a href="sort.html">sort()</a> explica em detalhe.</p>
+
+<p>Sem o terceiro argumento, o resultado seria o primeiro documento da coleção, que pode ser qualquer um. A armadilha é achar que o <code>findOne()</code> devolve "o último inserido": ele devolve o primeiro que o motor encontra, e não há garantia de que seja o mais novo. Para "o mais recente", ordene pelo <code>_id</code> decrescente (aula <a href="_id.html">O Campo _id</a>).</p>
+
+<hr>
+
+<h2>9. O custo: por que o <code>findOne()</code> é mais barato</h2>
+
+<p>Um <code>findOne()</code> para no primeiro documento que casa. Um <code>find()</code> monta um cursor que pode varrer a coleção inteira, mesmo que você só olhe o primeiro item. Em coleção de três documentos ninguém nota; em coleção de três milhões, a diferença é a diferença entre esperar milissegundos e esperar segundos.</p>
+
+<p>Isso não quer dizer que o <code>findOne()</code> seja sempre rápido: se o campo filtrado não tem índice, o MongoDB ainda varre os documentos até achar o primeiro que casa — e, se não houver nenhum, varre todos. O que o <code>findOne()</code> economiza é a <strong>continuacão</strong>: ele não precisa saber se há mais resultados.</p>
+
+<p>Uma consequência prática para quem escreve tela de loja: use <code>findOne()</code> para buscar o produto pelo código e <code>find()</code> para listar a categoria. O primeiro é uma pergunta com uma resposta; o segundo é uma lista.</p>
+
+<p>No <code>mongosh</code> tudo parece instantâneo: você digita, o resultado aparece. Num programa em Node.js ou Python, o <code>findOne()</code> vira uma <strong>promessa</strong> (a resposta que chega depois) e você precisa esperar por ela com <code>await</code> ou com uma função de retorno. O formato do resultado não muda — continua sendo um documento ou <code>null</code> —, mas o código em volta muda. Guarde isso: metade dos erros de "veio <code>undefined</code>" em aplicação vem de esquecer de esperar a resposta.</p>
+
+<div class="warning">
+<strong><code>findOne()</code> não substitui verificação de unicidade</strong>
+<p>Buscar com <code>findOne()</code> antes de inserir não impede que duas gravações simultâneas criem dois documentos iguais. Quem garante unicidade é o índice único (aula <a href="indice-unico.html">Índice único</a>). Use o <code>findOne()</code> para avisar o usuário com uma mensagem amigável; use o índice para o banco não aceitar a duplicata.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de pegar um documento</h2>
+
+<p>Há mais de um caminho para chegar a um documento só, e vale conhecer os três para não se perder ao ler código dos outros:</p>
+
+<pre class="file" data-file="formas.js">// 1) findOne com filtro: o jeito direto
+db.usuarios.findOne({ _id: 3 })
+
+// 2) find com limit(1): devolve uma lista de um item
+db.usuarios.find({ _id: 3 }).limit(1)
+
+// 3) findOne com projeção: um documento enxuto
+db.usuarios.findOne({ _id: 3 }, { nome: 1, _id: 0 })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Devolve</th><th>Quando usar</th></tr>
+<tr><td><code>findOne(filtro)</code></td><td>documento ou <code>null</code></td><td>o filtro é único e você quer o campo direto</td></tr>
+<tr><td><code>find(filtro).limit(1)</code></td><td>lista de 0 ou 1</td><td>você já trabalha com listas e quer manter o mesmo formato</td></tr>
+<tr><td><code>findOne(filtro, projeção)</code></td><td>documento enxuto</td><td>só alguns campos importam</td></tr>
+<tr><td><code>findOne(filtro, projeção, { sort })</code></td><td>o primeiro segundo uma ordem</td><td>"o mais velho", "o mais caro"</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Três cenários reais, com a mensagem como o <code>mongosh</code> devolve. Os dois primeiros são erros de JavaScript, não do MongoDB — e é por isso que a mensagem fala em <code>properties</code>.</p>
+
+<div class="cenario">
+<strong>Erro 1 — acessar campo de <code>null</code></strong>
+<p>Procurar alguém que não existe e ler o nome na mesma linha:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.findOne({ cidade: "Curitiba" }).nome</pre>
+<pre class="out">TypeError: Cannot read properties of null (reading 'nome')</pre>
+<p>"Erro de tipo: não é possível ler propriedades de <code>null</code> (lendo 'nome')". O <code>findOne()</code> devolveu <code>null</code>, e <code>null</code> não tem campo <code>nome</code>. <strong>Como consertar:</strong> guarde o resultado numa variável e teste com <code>if (u === null)</code> antes de acessar qualquer campo. Outra opção é filtrar de um jeito que sempre exista: <code>findOne({ _id: 3 })</code> só devolve <code>null</code> se o documento realmente não existir.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o campo que não existe no documento</strong>
+<p>Ler <code>vip</code> de um cliente que não é vip:</p>
+<pre class="file" data-file="errado2.js">print(db.usuarios.findOne({ nome: "Bruno" }).vip)</pre>
+<pre class="out">(linha em branco)</pre>
+<p>Nada aparece, e não há erro. O valor é <code>undefined</code>: o campo não existe naquele documento. Se esse valor entrar numa conta, o total vira <code>NaN</code> e o erro só aparece depois, longe daqui. <strong>Como consertar:</strong> teste antes — <code>if (u.vip !== undefined)</code> — ou trate o padrão: <code>const vip = u.vip || false</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — esperar o "último" e receber o primeiro</strong>
+<p>A Ana quis o cliente mais velho e usou o <code>findOne()</code> sem ordenar:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.findOne({}, { nome: 1, idade: 1, _id: 0 })</pre>
+<pre class="out">{ nome: 'Ana', idade: 28 }</pre>
+<p>Veio a Ana, que é a primeira da coleção, e não o Bruno, que tem 34. O <code>findOne()</code> não sabe o que é "mais velho": ele para no primeiro que encontra. <strong>Como consertar:</strong> diga a ordem — <code>findOne({}, { nome: 1, idade: 1, _id: 0 }, { sort: { idade: -1 } })</code> —, que devolve <code>{ nome: 'Bruno', idade: 34 }</code>.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que acontece</th></tr>
+<tr><td><code>db.c.findOne()</code></td><td>o primeiro documento da coleção</td></tr>
+<tr><td><code>db.c.findOne({ campo: valor })</code></td><td>o primeiro que casa com o filtro, ou <code>null</code></td></tr>
+<tr><td><code>db.c.findOne({ a: 1, b: 2 })</code></td><td>o primeiro que tem <strong>a E b</strong></td></tr>
+<tr><td><code>db.c.findOne({}, { nome: 1, _id: 0 })</code></td><td>um documento com só o campo pedido</td></tr>
+<tr><td><code>db.c.findOne(…, …, { sort: { idade: -1 } })</code></td><td>o primeiro segundo a ordem dada</td></tr>
+<tr><td><code>db.c.findOne(…).nome</code></td><td>o valor do campo (ou <code>undefined</code>)</td></tr>
+<tr><td><code>db.c.findOne(…) === null</code></td><td><code>true</code> quando não achou nada</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem / sintoma</th><th>Causa provável</th><th>Como resolver</th></tr>
+<tr><td><code>TypeError: Cannot read properties of null</code></td><td>acessou campo de um <code>null</code></td><td>teste <code>if (u === null)</code> antes</td></tr>
+<tr><td>Linha em branco ao ler um campo</td><td>o campo não existe no documento</td><td>teste <code>!== undefined</code> ou defina um padrão</td></tr>
+<tr><td>Veio o documento errado</td><td><code>findOne()</code> sem <code>sort</code></td><td>passe a opção <code>sort</code></td></tr>
+<tr><td>Resultado com colchetes</td><td>usou <code>find()</code> em vez de <code>findOne()</code></td><td>troque o método ou pegue o item 0</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>findOne({ cidade: "Curitiba" })</code> devolve quando não há ninguém em Curitiba?</p><label><input type="radio" name="q1"> uma lista vazia <code>[]</code></label><label><input type="radio" name="q1"> <code>null</code></label><label><input type="radio" name="q1"> um erro</label><label><input type="radio" name="q1"> um documento em branco <code>{}</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Como acessar o campo <code>nome</code> do documento que o <code>findOne()</code> devolveu?</p><label><input type="radio" name="q2"> <code>db.usuarios.find({ nome: "Ana" }).nome</code></label><label><input type="radio" name="q2"> <code>db.usuarios.findOne().[nome]</code></label><label><input type="radio" name="q2"> <code>db.usuarios.findOne({ nome: "Ana" }).nome</code></label><label><input type="radio" name="q2"> <code>db.usuarios.findOne({ nome: "Ana" })[nome]</code></label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. O que o terceiro argumento <code>{ sort: { idade: -1 } }</code> muda no <code>findOne()</code>?</p><label><input type="radio" name="q3"> nada: o <code>findOne()</code> ignora ordenação</label><label><input type="radio" name="q3"> ordena a coleção no disco</label><label><input type="radio" name="q3"> devolve todos, ordenados</label><label><input type="radio" name="q3"> escolhe qual documento é "o primeiro"</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="findOne">({ nome: "Ana" }).nome</div></div>
+
+<h3>Missão final: só o nome da Carla</h3>
+
+<div class="trymongosh" data-goal="cmd:_id: 0 out:{ nome: 'Carla' } semerro">
+<p class="try-task"><strong>Missão:</strong> a busca abaixo devolve a ficha inteira da Carla. Peça <strong>um documento só com o campo <code>nome</code></strong> e <strong>sem o <code>_id</code></strong>, para a saída ficar exatamente <code>{ nome: 'Carla' }</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.findOne({ nome: "Carla" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.findOne({ nome: "Carla" }, { nome: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>findOne()</code> devolve <strong>um documento</strong> (começa com <code>{</code>) ou <code>null</code>; <code>find()</code> devolve uma lista (começa com <code>[</code>).</li>
+  <li>O filtro é o mesmo do <code>find()</code>: <code>{ campo: valor }</code>, dois campos valem como <strong>E</strong>.</li>
+  <li>Nada encontrado é <code>null</code>, não <code>{}</code> e não <code>[]</code>. Teste com <code>if (u === null)</code> antes de acessar campos.</li>
+  <li>O documento devolvido tem campos acessíveis com ponto: <code>findOne(…).nome</code>. No cursor do <code>find()</code>, o mesmo acesso dá <code>undefined</code>.</li>
+  <li>Campo que não existe no documento devolve <code>undefined</code>, sem erro.</li>
+  <li>O segundo argumento é a projeção: <code>{ nome: 1, _id: 0 }</code> traz só o nome.</li>
+  <li>O terceiro argumento aceita <code>{ sort: { campo: 1 ou -1 } }</code> para escolher qual é "o primeiro".</li>
+  <li>Sem <code>sort</code>, o <code>findOne()</code> devolve o primeiro que o motor encontra — não o último inserido nem o maior.</li>
+  <li><code>findOne()</code> para no primeiro resultado; é mais barato que varrer a coleção inteira, mas continua lento se o filtro não tiver índice.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

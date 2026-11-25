@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB tipos de dados — string, int, double, date | Guia MongoDB</title>
+<meta name="description" content="Os tipos de dados do MongoDB para quem nunca usou banco: texto, int, double, decimal, data e booleano, como descobrir o tipo com $type e por que 29.9 difere de &quot;29.9&quot;.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">tipos de dados</span></h1>
+
+<p class="intro">A <strong>Ana</strong> somou a coluna de preços da planilha e o total deu <em>049.929.95.0</em>: três preços tinham sido digitados como texto e a planilha juntou as letras em vez de somar. O problema não era a conta, era o <strong>tipo</strong> do dado. No MongoDB acontece o mesmo: <code>49.9</code> e <code>"49.9"</code> são valores de tipos diferentes, e a busca por um nunca encontra o outro. Nesta aula você conhece os tipos que o banco guarda, aprende a descobrir o tipo de um campo já gravado e vê por que a data é o tipo mais traiçoeiro de todos.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um tipo de dado e por que ele muda o resultado da busca.</li>
+  <li>Por que o MongoDB guarda em BSON, e não em JSON puro.</li>
+  <li>Os tipos do dia a dia: <code>string</code>, <code>int</code>, <code>long</code>, <code>double</code>, <code>decimal</code>, <code>bool</code>, <code>date</code> e <code>null</code>.</li>
+  <li>Como o <code>mongosh</code> decide se um número vira <code>int</code> ou <code>double</code>.</li>
+  <li>Como gravar dinheiro com <code>NumberDecimal()</code> e por quê.</li>
+  <li>Como gravar datas com <code>new Date()</code> e o que é o <code>Z</code> no fim.</li>
+  <li>Como descobrir o tipo de um valor: <code>$type</code> e <code>typeof</code>.</li>
+  <li>O que é "comparação dentro do mesmo tipo" e por que <code>$gt</code> devolve vazio às vezes.</li>
+  <li>Os erros reais: preço como texto, data inválida virando 1970 e decimal que não casa com double.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), no banco <code>loja</code> com o shell <code>mongosh</code>. Os valores e as mensagens são exatamente os que o servidor devolveu.</p>
+
+<hr>
+
+<h2>1. A ideia: a etiqueta de tipo na gaveta</h2>
+
+<p>Numa oficina, cada caixa de parafuso tem uma etiqueta: "M4", "M5", "M6". O tamanho não está escrito no parafuso, está na etiqueta — e é a etiqueta que faz a pessoa pegar a caixa certa. Se alguém colar a etiqueta "M4" numa caixa de M5, a oficina inteira passa a montar errado, mesmo com os parafusos certos lá dentro.</p>
+
+<p>O tipo é a etiqueta do valor. <code>49.9</code> com etiqueta de número pode ser somado, comparado, arredondado. <code>"49.9"</code> com etiqueta de texto pode ser cortado, concatenado, procurado por trecho — mas não somado. O MongoDB guarda a etiqueta junto com o valor, em cada campo de cada documento. Essa etiqueta acompanha o dado para sempre e é consultada em toda busca.</p>
+
+<p>Na planilha, a etiqueta é a formatação da célula: dá para digitar <code>49,90</code> numa célula formatada como texto e a planilha vai tratar como texto, mesmo parecendo número. A diferença é que, no MongoDB, essa etiqueta não é visual: é o tipo de verdade, e a busca compara tipo por tipo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na oficina / na planilha</th><th>No MongoDB</th></tr>
+<tr><td>A etiqueta "M4" na caixa</td><td>O tipo do valor: <code>int</code>, <code>string</code>, <code>date</code>…</td></tr>
+<tr><td>Célula formatada como texto</td><td><code>"49.9"</code> — tipo <code>string</code></td></tr>
+<tr><td>Célula formatada como número</td><td><code>49.9</code> — tipo <code>double</code></td></tr>
+<tr><td>Duas caixas com a mesma etiqueta e conteúdos diferentes</td><td>Dois valores iguais em texto, mas de tipos diferentes</td></tr>
+<tr><td>Conferir a etiqueta antes de usar</td><td><code>$type</code> e <code>typeof</code> antes de filtrar</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Quem escolhe o tipo é você, na hora de gravar</strong>
+<p>Não existe "conversão automática" na busca: o MongoDB não transforma <code>"49.9"</code> em número para facilitar. Se o dado foi gravado como texto, ele é texto até alguém atualizar o documento. Por isso vale conferir o tipo logo depois de importar uma planilha — é o momento em que os erros entram.</p>
+</div>
+
+<hr>
+
+<h2>2. JSON × BSON: por que o banco tem mais tipos</h2>
+
+<p>Você já viu que um documento do MongoDB se parece com JSON: chaves, dois-pontos, valores. Mas o que o <code>mongod</code> grava no disco é <strong>BSON</strong> (de <em>Binary JSON</em>, "JSON binário"). O JSON é um formato de texto e só conhece seis tipos: texto, número, booleano, nulo, lista e objeto. O BSON é binário e conhece muitos mais — inclusive data, inteiro de 32 bits, inteiro de 64 bits, decimal e identificador de objeto.</p>
+
+<p>Por que a diferença? Porque um banco de dados precisa de coisas que um arquivo de texto não precisa. Data em JSON é sempre texto, e texto não ordena direito ("31/12/2024" vem antes de "01/01/2025" em ordem alfabética). Número em JSON é sempre "número", sem distinguir inteiro de decimal — e dinheiro não pode ser guardado em ponto flutuante binário sem perder centavos. O BSON resolve os dois com tipos próprios.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>JSON</th><th>BSON (o que o MongoDB grava)</th></tr>
+<tr><td><code>"Camiseta"</code></td><td><code>string</code></td></tr>
+<tr><td><code>28</code></td><td><code>int</code> (32 bits) ou <code>long</code> (64 bits), conforme o tamanho</td></tr>
+<tr><td><code>49.9</code></td><td><code>double</code> (ponto flutuante) ou <code>decimal</code></td></tr>
+<tr><td><code>true</code></td><td><code>bool</code></td></tr>
+<tr><td><code>null</code></td><td><code>null</code></td></tr>
+<tr><td>data escrita como texto</td><td><code>date</code>: um número de milissegundos desde 1970</td></tr>
+<tr><td>—</td><td><code>objectId</code>, o identificador padrão (aula <a href="_id.html">O Campo _id</a>)</td></tr>
+</table>
+</div>
+
+<p>Um detalhe prático: o documento BSON tem limite de <strong>16 megabytes</strong>. Não é o tipo que costuma estourar esse limite, e sim listas gigantes dentro de um documento — o assunto da seção 10 da aula <a href="campos-aninhados.html">Documentos Aninhados</a>.</p>
+
+<hr>
+
+<h2>3. Os tipos na prática: um documento com todos</h2>
+
+<p>Vamos gravar um documento com um valor de cada tipo e ver como o <code>mongosh</code> mostra cada um. Repare que os tipos "especiais" precisam de uma função em volta do valor. Cada seção desta aula recomeça com a coleção vazia: rode <code>db.tipos.drop()</code> antes do primeiro comando de cada uma, como fizemos no laboratório, para a saída bater com a sua.</p>
+
+<pre class="file" data-file="tipos.js">db.tipos.insertOne({
+  texto: "Camiseta",
+  inteiro: NumberInt(28),
+  longo: NumberLong("9000000000"),
+  preco: NumberDecimal("49.90"),
+  criadoEm: new Date("2024-03-15T12:00:00Z"),
+  ativo: true,
+  nada: null
+})</pre>
+
+<pre class="term">loja> db.tipos.insertOne({
+...   texto: "Camiseta",
+...   inteiro: NumberInt(28),
+...   longo: NumberLong("9000000000"),
+...   preco: NumberDecimal("49.90"),
+...   criadoEm: new Date("2024-03-15T12:00:00Z"),
+...   ativo: true,
+...   nada: null
+... })
+{ acknowledged: true, insertedId: 1 }</pre>
+
+<p>O <code>...</code> no começo das linhas é o <code>mongosh</code> dizendo "continue digitando, o comando ainda não fechou". Ele sabe disso porque os parênteses e chaves ainda não foram fechados. Agora o documento como ele fica guardado:</p>
+
+<pre class="file" data-file="ver.js">db.tipos.find()</pre>
+
+<pre class="term">loja> db.tipos.find()
+[
+  {
+    _id: 1,
+    texto: 'Camiseta',
+    inteiro: 28,
+    longo: Long('9000000000'),
+    preco: Decimal128('49.90'),
+    criadoEm: ISODate('2024-03-15T12:00:00.000Z'),
+    ativo: true,
+    nada: null
+  }
+]</pre>
+
+<p>Cada tipo tem a sua "cara" na tela. Texto sai entre aspas simples; <code>int</code> sai como número puro; <code>long</code> sai embrulhado em <code>Long('…')</code>; decimal em <code>Decimal128('…')</code>; data em <code>ISODate('…')</code>; booleano como <code>true</code>; e <code>null</code> como <code>null</code>. Quando você vir um embrulho desses, é o <code>mongosh</code> avisando "este valor não é um texto nem um número comum".</p>
+
+<dl class="anatomy">
+  <dt>NumberInt(28)</dt><dd>inteiro de <strong>32 bits</strong>: de −2.147.483.648 a 2.147.483.647. É o tipo dos contadores comuns (idade, quantidade em estoque).</dd>
+  <dt>NumberLong("9000000000")</dt><dd>inteiro de <strong>64 bits</strong>, para números que não cabem em 32 bits (nove bilhões, por exemplo). O valor vai <strong>entre aspas</strong> de propósito: o <code>mongosh</code> avisa que passar número solto pode perder precisão.</dd>
+  <dt>NumberDecimal("49.90")</dt><dd>decimal de precisão exata, com as casas que você escrever. É o tipo para <strong>dinheiro</strong>. Também vai entre aspas.</dd>
+  <dt>new Date("2024-03-15T12:00:00Z")</dt><dd>uma <strong>data</strong>, gravada como o número de milissegundos desde 1º de janeiro de 1970 (o "epoch"). O <code>Z</code> no fim diz que a hora informada é UTC.</dd>
+</dl>
+
+<div class="note">
+<strong>O <code>_id</code> também tem tipo</strong>
+<p>No exemplo, o <code>_id</code> ficou <code>1</code> porque o documento já existia com esse valor. Se você não escrevesse <code>_id</code>, o MongoDB criaria um <code>objectId</code> — outro tipo. Misturar <code>_id</code> numérico e <code>_id</code> de <code>ObjectId</code> na mesma coleção é permitido, mas confunde na hora de buscar; escolha um e mantenha.</p>
+</div>
+
+<hr>
+
+<h2>4. Texto: o tipo mais comum (e o mais abusado)</h2>
+
+<p><code>string</code> é uma sequência de caracteres, sem limite prático de tamanho (o limite é o do documento, 16 MB). Aceita acento, espaço, emoji e qualquer letra. O <code>mongosh</code> mostra entre aspas simples, mesmo que você tenha digitado com duplas: é só a forma de exibir.</p>
+
+<p>Duas armadilhas com texto. A primeira é a <strong>ordem alfabética</strong>: o MongoDB compara texto pelo valor dos bytes, então letra maiúscula vem antes de minúscula e letra acentuada vem depois de <code>Z</code>. <code>"Zeca"</code> vem antes de <code>"Ágata"</code>. Para ordenar como um dicionário de português, existe a <em>collation</em>, que aparece na aula <a href="sort.html">sort()</a>.</p>
+
+<p>A segunda é confundir texto com número. <code>"Camiseta"</code> é texto porque tem letras. Mas <code>"29.9"</code> também é texto, e é aí que a Ana se machuca: parece número, soma não funciona, e a busca por <code>29.9</code> não encontra. Se o dado é uma quantidade ou um preço, grave como número, mesmo que venha de uma planilha.</p>
+
+<p>Um caso legítimo de número como texto: o CEP. <code>"01234-000"</code> tem hífen e zero à esquerda; como número, o zero desapareceria e o hífen não caberia. O mesmo vale para telefone e CPF. A pergunta que decide é: <em>eu vou fazer conta com isso?</em> Se não, é texto.</p>
+
+<hr>
+
+<h2>5. Números: <code>int</code>, <code>long</code>, <code>double</code> e <code>decimal</code></h2>
+
+<p>O MongoDB tem quatro tipos numéricos principais. O <code>mongosh</code> escolhe por você quando o número é escrito solto, seguindo uma regra simples: <strong>se o número é inteiro e cabe em 32 bits, é <code>int</code>; se tem casas decimais, é <code>double</code></strong>. Veja a regra em ação nos preços da loja:</p>
+
+<pre class="file" data-file="tipo-do-preco.js">db.produtos.aggregate([{ $project: { _id: 0, preco: 1, tipo: { $type: "$preco" } } }])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $project: { _id: 0, preco: 1, tipo: { $type: "$preco" } } }])
+[
+  { preco: 49.9, tipo: 'double' },
+  { preco: 29.9, tipo: 'double' },
+  { preco: 5, tipo: 'int' }
+]</pre>
+
+<p>O terceiro produto foi gravado como <code>5.0</code> e ficou <code>int</code>: em JavaScript, <code>5.0</code> e <code>5</code> são o mesmo número, e não sobrou casa decimal nenhuma para guardar. É por isso que o <code>tipo</code> do Adesivo saiu <code>'int'</code>, e não <code>'double'</code>. Parece detalhe, mas muda a busca: <code>{ preco: { $type: "double" } }</code> traz dois produtos, não três.</p>
+
+<p>Quando o inteiro passa do limite de 32 bits, o <code>mongosh</code> grava como <code>double</code> — que perde precisão acima de 2^53. Para números grandes de verdade, use <code>NumberLong()</code>:</p>
+
+<pre class="file" data-file="int-ou-long.js">db.tipos.insertMany([
+  { _id: 1, n: 5.0 },
+  { _id: 2, n: 2147483648 },
+  { _id: 3, n: NumberLong("2147483648") }
+])</pre>
+
+<pre class="term">loja> db.tipos.aggregate([{ $project: { _id: 0, n: 1, tipo: { $type: "$n" } } }])
+[
+  { n: 5, tipo: 'int' },
+  { n: 2147483648, tipo: 'double' },
+  { n: Long('2147483648'), tipo: 'long' }
+]</pre>
+
+<p>Repare: o mesmo número 2147483648 virou <code>double</code> quando escrito solto e <code>long</code> quando embrulhado em <code>NumberLong()</code>. Eles são iguais em valor e diferentes em tipo — e, para a busca por igualdade, são iguais (o MongoDB compara números entre si, mesmo de tipos diferentes). Já a comparação com texto não acontece de jeito nenhum (seção 9).</p>
+
+<p>E o dinheiro? <code>double</code> é ponto flutuante binário: não representa 0,10 exatamente, e depois de muitas somas aparece o famoso <code>0.30000000000000004</code>. Para preço, use <code>NumberDecimal("29.90")</code>, que guarda os dígitos como você escreveu e soma exato:</p>
+
+<pre class="file" data-file="decimal.js">db.tipos.insertOne({ nome: "Caneca", preco: NumberDecimal("29.90") })</pre>
+
+<pre class="term">loja> db.tipos.find()
+[ { _id: 1, nome: 'Caneca', preco: Decimal128('29.90') } ]</pre>
+
+<p>O custo do decimal: ele ocupa mais espaço e as contas com ele são mais lentas que com <code>double</code>. Para preço de vitrine, o ganho de exatidão compensa; para coordenadas de mapa ou médias, <code>double</code> basta.</p>
+
+<div class="trymongosh" data-goal="cmd:NumberDecimal out:preco: Decimal128('29.90') semerro">
+<p class="try-task"><strong>Missão:</strong> a Caneca foi gravada com o preço <code>29.9</code> como <code>double</code>. Troque para <strong><code>NumberDecimal("29.90")</code></strong> e mostre a ficha, para o preço sair como <code>Decimal128</code>.</p>
+<pre class="script" data-file="mongosh">db.tipos.insertOne({ _id: 1, nome: "Caneca", preco: 29.9 })
+db.tipos.find({ _id: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.tipos.insertOne({ _id: 1, nome: "Caneca", preco: NumberDecimal("29.90") })
+db.tipos.find({ _id: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>6. Datas: o tipo que mais confunde</h2>
+
+<p>Uma data no MongoDB é um <strong>instante</strong>: um número de milissegundos desde 1º de janeiro de 1970, em UTC. O <code>mongosh</code> mostra esse número como <code>ISODate('2024-03-15T12:00:00.000Z')</code>, no formato internacional: ano-mês-dia, a letra <code>T</code> separando a hora, e o <code>Z</code> no fim dizendo "isto está em UTC".</p>
+
+<pre class="file" data-file="data.js">db.tipos.insertOne({ nome: "Ana", cadastro: new Date("2024-03-15T12:00:00Z") })</pre>
+
+<pre class="term">loja> db.tipos.findOne()
+{ _id: 1, nome: 'Ana', cadastro: ISODate('2024-03-15T12:00:00.000Z') }</pre>
+
+<dl class="anatomy">
+  <dt>new Date(</dt><dd>a função do JavaScript que cria uma data. No <code>mongosh</code> ela e <code>ISODate()</code> fazem a mesma coisa; o guia usa <code>new Date()</code> porque é o que você encontra em código de verdade.</dd>
+  <dt>"2024-03-15T12:00:00Z"</dt><dd>o texto no formato internacional: <strong>ano-mês-dia</strong>, depois <code>T</code>, depois hora:minuto:segundo. Não é <code>15/03/2024</code> — o formato com barras não é reconhecido. O <code>Z</code> no fim é o fuso UTC.</dd>
+  <dt>)</dt><dd>fecha a chamada. O valor que vai para o banco é a data, não o texto.</dd>
+</dl>
+
+<p>Duas consequências práticas. A primeira: <strong>data é sempre comparável</strong>. <code>{ cadastro: { $gte: new Date("2024-01-01") } }</code> funciona porque as duas pontas são datas; se uma delas for texto, a comparação não acha nada. A segunda: <strong>o fuso é do momento da exibição</strong>. O instante é único; 12:00 UTC são 9:00 em São Paulo. Se a Ana quer "as vendas do dia 15 no Brasil", ela precisa pensar no intervalo em UTC — assunto de outra aula, não desta.</p>
+
+<p>O erro clássico é escrever a data no formato brasileiro. O JavaScript não reconhece <code>"31/12/2024"</code> e devolve um valor inválido:</p>
+
+<pre class="file" data-file="data-invalida.js">new Date("31/12/2024")</pre>
+
+<pre class="term">loja> new Date("31/12/2024")
+Invalid Date</pre>
+
+<p><code>Invalid Date</code> quer dizer "data inválida". O perigo é que esse valor <strong>não dá erro</strong> ao ser gravado: ele vira o instante zero, 1º de janeiro de 1970. Você vê o resultado na seção 11.</p>
+
+<div class="trymongosh" data-goal="cmd:\$gte: new Date out:ISODate('2024-03-15T12:00:00.000Z') semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana foi gravada com a data de cadastro como <em>texto</em>. Troque por uma data de verdade, com <code>new Date("2024-03-15T12:00:00Z")</code>, e filtre quem se cadastrou a partir de 1º de janeiro de 2024 comparando com <code>new Date(...)</code>.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertOne({ _id: 1, nome: "Ana", cadastro: "2024-03-15" })
+db.clientes.find({ cadastro: { $gte: "2024-01-01" } })</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertOne({ _id: 1, nome: "Ana", cadastro: new Date("2024-03-15T12:00:00Z") })
+db.clientes.find({ cadastro: { $gte: new Date("2024-01-01") } })</pre>
+</div>
+
+<hr>
+
+<h2>7. Booleano, <code>null</code> e campo ausente</h2>
+
+<p><code>bool</code> tem só dois valores: <code>true</code> e <code>false</code>, sem aspas. Com aspas, <code>"true"</code> é texto, e a busca por <code>true</code> não encontra:</p>
+
+<pre class="file" data-file="booleano.js">db.tipos.insertOne({ _id: 1, ativo: true })</pre>
+
+<pre class="term">loja> db.tipos.find({ ativo: true })
+[ { _id: 1, ativo: true } ]</pre>
+
+<p><code>null</code> é o "nada explícito": o campo existe, mas não tem valor. Ele é diferente de campo ausente na hora de <code>$exists</code>, mas igual na hora da busca por igualdade — quem não tem o campo também casa com <code>null</code> (a seção 9 da aula <a href="campos-aninhados.html">Documentos Aninhados</a> mostra isso em detalhe).</p>
+
+<p>Uma confusão comum: <code>false</code>, <code>0</code> e <code>""</code> (texto vazio) <strong>não</strong> são <code>null</code>. São valores que existem. E cuidado com o inverso: filtrar <code>{ vip: false }</code> não traz "todos os que não são vip" — traz só os documentos em que o campo existe e vale <code>false</code>. Para "não é vip, ou não tem o campo", use <code>$ne</code> ou <code>$exists</code> (aulas de operadores).</p>
+
+<hr>
+
+<h2>8. Como descobrir o tipo do que está gravado</h2>
+
+<p>Antes de brigar com uma busca que não acha nada, descubra o tipo. Há dois caminhos. O primeiro é o <code>typeof</code> do JavaScript, que responde na hora e é útil no dia a dia:</p>
+
+<pre class="file" data-file="typeof.js">typeof db.tipos.findOne({ _id: 1 }).preco</pre>
+
+<pre class="term">loja> typeof db.tipos.findOne({ _id: 1 }).preco
+number</pre>
+
+<p><code>typeof</code> devolve <code>'number'</code>, <code>'string'</code>, <code>'boolean'</code>, <code>'object'</code> ou <code>'undefined'</code>. Duas pegadinhas: data responde <code>'object'</code> (porque no JavaScript data é objeto) e <code>null</code> também responde <code>'object'</code>. Ou seja, <code>typeof</code> separa número de texto, mas não distingue data de objeto nem <code>null</code> de lista.</p>
+
+<p>O segundo caminho é o <code>$type</code>, que fala a língua do BSON e não tem essas ambiguidades:</p>
+
+<pre class="file" data-file="tipo-com-type.js">db.tipos.aggregate([{ $project: { _id: 0, nome: 1, tipo: { $type: "$preco" } } }])</pre>
+
+<pre class="term">loja> db.tipos.aggregate([{ $project: { _id: 0, nome: 1, tipo: { $type: "$preco" } } }])
+[ { nome: 'Caneca', tipo: 'string' } ]</pre>
+
+<p>O <code>$type</code> devolve o nome do tipo como texto: <code>'string'</code>, <code>'int'</code>, <code>'long'</code>, <code>'double'</code>, <code>'decimal'</code>, <code>'bool'</code>, <code>'date'</code>, <code>'null'</code>, <code>'objectId'</code>, <code>'array'</code>, <code>'object'</code>. E ele também serve de filtro, para você achar todos os documentos com um tipo específico:</p>
+
+<pre class="file" data-file="filtrar-por-tipo.js">db.produtos.find({ preco: { $type: "double" } })</pre>
+
+<pre class="term">loja> db.produtos.find({ preco: { $type: "double" } })
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>Esse filtro é a ferramenta de auditoria: rode <code>{ campo: { $type: "string" } }</code> numa coluna que deveria ser número e você encontra, em um comando, todas as linhas importadas erradas. O atalho <code>$type: "number"</code> pega qualquer tipo numérico — no caso dos produtos, os três:</p>
+
+<pre class="file" data-file="numero.js">db.produtos.find({ preco: { $type: "number" } }).count()</pre>
+
+<pre class="term">loja> db.produtos.find({ preco: { $type: "number" } }).count()
+3</pre>
+
+<hr>
+
+<h2>9. Por que o tipo muda o resultado da busca</h2>
+
+<p>O MongoDB compara valores <strong>do mesmo tipo</strong> por padrão. Isso se chama <em>type bracketing</em> (algo como "separar por tipo"): número só casa com número, texto só com texto. Veja o efeito com um preço gravado como texto e outro como número:</p>
+
+<pre class="file" data-file="texto-nao-e-numero.js">db.tipos.find({ preco: 49.9 })</pre>
+
+<pre class="term">loja> db.tipos.find({ preco: 49.9 })
+[
+  {
+    _id: 2,
+    texto: 'Caneca',
+    inteiro: 28,
+    preco: 49.9,
+    criadoEm: '2024-03-15',
+    ativo: 'true'
+  }
+]</pre>
+
+<p>Voltou só o documento em que o preço é um <code>double</code>, isto é, o número <code>49.9</code>. O outro documento da coleção tem <code>Decimal128('49.90')</code>: também é número, mas de outro tipo, e a igualdade exige o mesmo tipo (o cenário 3 volta a isso). Se você buscar pelo texto, acontece o contrário:</p>
+
+<pre class="file" data-file="texto.js">db.tipos.find({ preco: "49.9" })</pre>
+
+<pre class="term">loja> db.tipos.find({ preco: "49.9" })
+
+loja> </pre>
+
+<p>Nada, porque nenhum documento tem o <em>texto</em> "49.9" no campo <code>preco</code>: um tem <code>double</code>, o outro tem <code>decimal</code>. E a comparação de ordem segue a mesma regra, <code>$gt</code> com texto só compara com textos:</p>
+
+<pre class="file" data-file="maior-que.js">db.tipos.find({ preco: { $gt: "10" } })</pre>
+
+<pre class="term">loja> db.tipos.find({ preco: { $gt: "10" } })
+
+loja> </pre>
+
+<p>Vazio. O filtro pede "preço maior que o texto 10", e nenhum preço é texto. Se fosse <code>$gt: 10</code>, os preços numéricos apareceriam. A lição: <strong>ao montar um filtro, copie o tipo do valor que está gravado</strong> — inclusive as aspas. Um <code>findOne()</code> antes de escrever o filtro resolve 90% dos casos.</p>
+
+<hr>
+
+<h2>10. Escolher o tipo certo: um guia de bolso</h2>
+
+<p>A tabela abaixo não é uma regra do MongoDB; é o que a prática mostra. Ela serve para você não precisar decidir do zero a cada campo novo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O dado</th><th>Tipo</th><th>Como gravar</th><th>Por quê</th></tr>
+<tr><td>Nome, cidade, e-mail</td><td><code>string</code></td><td><code>"São Paulo"</code></td><td>não se faz conta com texto</td></tr>
+<tr><td>Idade, quantidade</td><td><code>int</code></td><td><code>28</code></td><td>cabe em 32 bits e soma</td></tr>
+<tr><td>Preço, total</td><td><code>decimal</code></td><td><code>NumberDecimal("49.90")</code></td><td>centavos exatos</td></tr>
+<tr><td>Média, coordenada</td><td><code>double</code></td><td><code>49.9</code></td><td>precisão aproximada basta</td></tr>
+<tr><td>Data de cadastro</td><td><code>date</code></td><td><code>new Date("2024-03-15T12:00:00Z")</code></td><td>ordena e compara de verdade</td></tr>
+<tr><td>Ativo/inativo</td><td><code>bool</code></td><td><code>true</code></td><td>duas opções, sem texto</td></tr>
+<tr><td>CEP, telefone, CPF</td><td><code>string</code></td><td><code>"01234-000"</code></td><td>zero à esquerda e hífen</td></tr>
+<tr><td>"Não informado"</td><td><code>null</code></td><td><code>null</code></td><td>campo existe, valor não</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Três cenários reais, todos silenciosos: nenhum deles impede a gravação.</p>
+
+<div class="cenario">
+<strong>Erro 1 — preço gravado como texto</strong>
+<p>O valor veio da planilha entre aspas e ficou texto:</p>
+<pre class="file" data-file="errado1.js">db.tipos.insertOne({ nome: "Caneca", preco: "29.9" })</pre>
+<pre class="out">{ acknowledged: true, insertedId: 1 }</pre>
+<p>A inserção "deu certo", mas o campo é <code>string</code>. Some com esse preço e o total não fecha, ou o total vira <code>"29.929.9"</code>. <strong>Como consertar:</strong> atualize o campo com o número, sem aspas — <code>db.tipos.updateOne({ nome: "Caneca" }, { $set: { preco: 29.9 } })</code> — e confirme com <code>typeof</code>. Para uma coleção inteira, filtre por <code>{ preco: { $type: "string" } }</code> e corrija um por um.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — data inválida virando 1970</strong>
+<p>A Ana digitou a data no formato brasileiro, e o JavaScript não reconheceu:</p>
+<pre class="file" data-file="errado2.js">new Date("31/12/2024")</pre>
+<pre class="out">Invalid Date</pre>
+<p>Se esse valor for gravado, o banco não reclama: ele guarda o instante zero.</p>
+<pre class="file" data-file="errado2b.js">db.tipos.insertOne({ nome: "Caneca", cadastro: new Date("31/12/2024") })</pre>
+<pre class="out">{ acknowledged: true, insertedId: 1 }</pre>
+<p>E o documento fica com a data de 1970:</p>
+<pre class="file" data-file="errado2c.js">db.tipos.findOne()</pre>
+<pre class="out">{ _id: 1, nome: 'Caneca', cadastro: ISODate('1970-01-01T00:00:00.000Z') }</pre>
+<p><strong>Como consertar:</strong> use sempre o formato <code>AAAA-MM-DDTHH:MM:SSZ</code>. Se a data vem de um formulário em <code>dd/mm/aaaa</code>, converta antes de gravar (o fuso de São Paulo está três horas atrás do UTC). E, antes de inserir em lote, rode <code>isNaN(data.getTime())</code> para detectar data inválida.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — decimal que não casa com double</strong>
+<p>O preço foi gravado como decimal, que é o tipo certo para dinheiro, e a busca usa número comum:</p>
+<pre class="file" data-file="errado3.js">db.tipos.insertOne({ nome: "Caneca", preco: NumberDecimal("49.90") })</pre>
+<pre class="out">{ acknowledged: true, insertedId: 1 }</pre>
+<pre class="file" data-file="errado3b.js">db.tipos.find({ preco: 49.9 })</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>O documento tem <code>Decimal128('49.90')</code>; o filtro tem um <code>double</code>. São tipos numéricos diferentes, e a igualdade exige o mesmo tipo. <strong>Como consertar:</strong> busque com o mesmo tipo:</p>
+<pre class="file" data-file="certo3.js">db.tipos.find({ preco: NumberDecimal("49.90") })</pre>
+<pre class="out">[ { _id: 1, nome: 'Caneca', preco: Decimal128('49.90') } ]</pre>
+<p>Se você não quer depender do tipo na hora da busca, prefira <code>$gte</code>/<code>$lt</code> com margem, que comparam valores numéricos entre tipos. Melhor ainda: escolha um tipo para preço — <code>decimal</code>, de preferência — e use sempre ele.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Escreva</th><th>O <code>mongosh</code> mostra</th></tr>
+<tr><td>Texto</td><td><code>"Camiseta"</code></td><td><code>'Camiseta'</code></td></tr>
+<tr><td>Inteiro comum</td><td><code>28</code></td><td><code>28</code></td></tr>
+<tr><td>Inteiro explícito de 32 bits</td><td><code>NumberInt(28)</code></td><td><code>28</code></td></tr>
+<tr><td>Inteiro grande</td><td><code>NumberLong("9000000000")</code></td><td><code>Long('9000000000')</code></td></tr>
+<tr><td>Decimal exato</td><td><code>NumberDecimal("49.90")</code></td><td><code>Decimal128('49.90')</code></td></tr>
+<tr><td>Ponto flutuante</td><td><code>49.9</code></td><td><code>49.9</code></td></tr>
+<tr><td>Data</td><td><code>new Date("2024-03-15T12:00:00Z")</code></td><td><code>ISODate('2024-03-15T12:00:00.000Z')</code></td></tr>
+<tr><td>Booleano</td><td><code>true</code> / <code>false</code></td><td><code>true</code> / <code>false</code></td></tr>
+<tr><td>Nulo</td><td><code>null</code></td><td><code>null</code></td></tr>
+<tr><td>Identificador</td><td><code>ObjectId("65f43840…")</code></td><td><code>ObjectId('65f43840…')</code></td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Para descobrir ou filtrar tipo</th><th>Como</th></tr>
+<tr><td>O tipo de um campo já gravado</td><td><code>db.c.aggregate([{ $project: { tipo: { $type: "$campo" } } }])</code></td></tr>
+<tr><td>Só os documentos com um tipo</td><td><code>db.c.find({ campo: { $type: "string" } })</code></td></tr>
+<tr><td>Qualquer tipo numérico</td><td><code>db.c.find({ campo: { $type: "number" } })</code></td></tr>
+<tr><td>No JavaScript do shell</td><td><code>typeof db.c.findOne().campo</code> (data e <code>null</code> dão <code>'object'</code>)</td></tr>
+<tr><td>Nomes aceitos</td><td><code>string</code>, <code>int</code>, <code>long</code>, <code>double</code>, <code>decimal</code>, <code>bool</code>, <code>date</code>, <code>null</code>, <code>objectId</code>, <code>array</code>, <code>object</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que <code>db.produtos.find({ preco: 49.9 })</code> encontra quando o preço foi gravado como <code>"49.9"</code>?</p><label><input type="radio" name="q1"> o documento, porque o valor é o mesmo</label><label><input type="radio" name="q1"> um erro de tipo</label><label><input type="radio" name="q1"> nada: texto e número são tipos diferentes</label><label><input type="radio" name="q1"> todos os produtos</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Qual tipo usar para guardar preço com centavos exatos?</p><label><input type="radio" name="q2"> <code>double</code>, escrito solto</label><label><input type="radio" name="q2"> <code>decimal</code>, com <code>NumberDecimal("49.90")</code></label><label><input type="radio" name="q2"> <code>string</code>, entre aspas</label><label><input type="radio" name="q2"> <code>int</code>, arredondando</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. O que acontece ao gravar <code>new Date("31/12/2024")</code>?</p><label><input type="radio" name="q3"> o MongoDB converte para 31 de dezembro</label><label><input type="radio" name="q3"> dá erro e nada é gravado</label><label><input type="radio" name="q3"> vira texto</label><label><input type="radio" name="q3"> grava 1º de janeiro de 1970, sem avisar</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.find({ preco: { <input data-answer="$type">: "string" } })</div></div>
+
+<h3>Missão final: consertar o preço que virou texto</h3>
+
+<div class="trymongosh" data-goal="cmd:\$set: \{ preco: 29\.9 \} out:number semerro">
+<p class="try-task"><strong>Missão:</strong> a Caneca foi gravada com o preço <code>"29.9"</code> entre aspas, então é texto. Use <code>updateOne()</code> com <code>$set</code> para trocar por <strong>número</strong> 29.9 e mostre <code>typeof</code> do preço: a saída tem de ser <code>number</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.insertOne({ _id: 9, nome: "Caneca", preco: "29.9" })
+db.produtos.find({ _id: 9 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.insertOne({ _id: 9, nome: "Caneca", preco: "29.9" })
+db.produtos.updateOne({ _id: 9 }, { $set: { preco: 29.9 } })
+typeof db.produtos.findOne({ _id: 9 }).preco</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Todo valor tem um <strong>tipo</strong> — e a busca compara tipo por tipo. <code>49.9</code> nunca casa com <code>"49.9"</code>.</li>
+  <li>O MongoDB grava em <strong>BSON</strong>, que tem mais tipos que o JSON: <code>date</code>, <code>int</code>, <code>long</code>, <code>decimal</code>, <code>objectId</code>.</li>
+  <li>Número inteiro que cabe em 32 bits vira <code>int</code>; com casas decimais, vira <code>double</code>. Acima de 2^31, o inteiro solto vira <code>double</code>; use <code>NumberLong()</code> para inteiro grande.</li>
+  <li>Dinheiro pede <code>NumberDecimal("49.90")</code>: exato, porém mais lento e maior que <code>double</code>.</li>
+  <li>Data é um instante em UTC, escrita <code>new Date("2024-03-15T12:00:00Z")</code>; formato com barras vira <code>Invalid Date</code> e grava 1970.</li>
+  <li><code>true</code>/<code>false</code> sem aspas são booleanos; <code>"true"</code> é texto. <code>null</code> é ausência explícita de valor.</li>
+  <li><code>$type</code> descobre e filtra por tipo; <code>typeof</code> é o atalho do shell, mas diz <code>'object'</code> para data e <code>null</code>.</li>
+  <li><code>$gt</code>/<code>$lt</code> com texto só comparam textos; com número, só números. Tipo errado no filtro devolve vazio.</li>
+  <li>CEP, telefone e CPF são texto de propósito: zero à esquerda, hífen e nenhuma conta.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

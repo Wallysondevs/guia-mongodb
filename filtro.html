@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB filtro { campo: valor } — o critério da busca | Guia MongoDB</title>
+<meta name="description" content="O filtro do MongoDB para quem nunca usou banco: o objeto com campo e valor, igualdade por tipo, o E entre dois campos, maiúsculas, acentos e os operadores $gt, $in e $exists.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">filtro { campo: valor }</span></h1>
+
+<p class="intro">A <strong>Ana</strong> atende no balcão e recebe pedidos como "quem mora em São Paulo?" e "quem tem mais de 30 anos?". Cada pedido vira uma frase curta no papel, e é essa frase que o MongoDB lê. Ele se chama <strong>filtro</strong> ("filter", o critério) e é um objeto JavaScript com pares <code>campo: valor</code>. Parece pouco, mas é onde mora 90% do trabalho com banco de dados: um filtro mal escrito devolve lista vazia sem avisar, e um filtro bem escrito responde em milissegundos. Nesta aula você aprende a escrever o filtro com precisão — tipo, aspas, acento, dois campos, caminho com ponto — e a reconhecer o momento em que a igualdade não basta.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o objeto de filtro e o que cada parte dele faz.</li>
+  <li>Por que o valor precisa do tipo certo: <code>28</code> não é <code>"28"</code>.</li>
+  <li>O <strong>E</strong> que a vírgula cria entre dois campos.</li>
+  <li>Campo que não existe não casa com nada — nem com <code>false</code>.</li>
+  <li>Maiúsculas, acentos e espaços: a comparação é exata.</li>
+  <li>Como filtrar dentro de um grupo (<code>"endereco.cidade"</code>) e dentro de uma lista.</li>
+  <li>Os operadores que substituem a igualdade: <code>$gt</code>, <code>$in</code>, <code>$ne</code>, <code>$exists</code>, <code>$regex</code>.</li>
+  <li>O mesmo filtro no <code>findOne()</code>, no <code>countDocuments()</code> e no <code>updateOne()</code>.</li>
+  <li>Os três erros reais: o sinal de igual, o valor sem aspas e o filtro que não é objeto.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), no banco <code>loja</code> com o shell <code>mongosh</code>. A coleção <code>usuarios</code> tem a Ana (28, São Paulo, vip), o Bruno (34, Rio de Janeiro) e a Carla (25, São Paulo).</p>
+
+<hr>
+
+<h2>1. A ideia: o pedido escrito no papel</h2>
+
+<p>No balcão do fichário, o atendente não adivinha. Ele recebe um papel com o pedido: "cidade igual a São Paulo". Se o papel disser "cidade parecida com São Paulo", ele não sabe o que fazer; se disser "cidade = São Paulo" com o sinal errado, ele devolve o papel. O filtro é esse papel, e o MongoDB é um atendente obediente e literal: ele faz exatamente o que está escrito, nem mais nem menos.</p>
+
+<p>Por isso o filtro tem uma gramática própria. O campo vem primeiro, depois dois-pontos, depois o valor. As aspas dizem que o valor é texto; a ausência delas diz que é número. A vírgula entre dois pares quer dizer "e". Não há espaço para "mais ou menos": ou o documento obedece ao papel, ou fica fora do resultado.</p>
+
+<p>E é essa literalidade que faz o filtro ser útil. Um banco de dados que "interpreta" o pedido seria imprevisível: às vezes acha, às vezes não, e você nunca sabe por quê. Um que obedece ao pé da letra é chato e confiável — e, quando devolve vazio, você sabe que o problema está no papel, não no banco.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No balcão</th><th>No MongoDB</th></tr>
+<tr><td>O papel com o pedido</td><td>O objeto <code>{ campo: valor }</code></td></tr>
+<tr><td>"cidade é São Paulo"</td><td><code>{ cidade: "São Paulo" }</code></td></tr>
+<tr><td>"cidade é São Paulo <strong>e</strong> idade é 28"</td><td><code>{ cidade: "São Paulo", idade: 28 }</code></td></tr>
+<tr><td>"idade maior que 30"</td><td><code>{ idade: { $gt: 30 } }</code></td></tr>
+<tr><td>"não tem cidade"</td><td><code>{ cidade: { $exists: false } }</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>O filtro é reutilizável</strong>
+<p>O mesmo objeto serve para <code>find()</code>, <code>findOne()</code>, <code>countDocuments()</code>, <code>updateOne()</code> e <code>deleteOne()</code>. Aprender a montar filtro é aprender a metade de leitura e a metade de escrita de uma vez só. É por isso que esta aula é uma das mais longas do nível 1.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do filtro</h2>
+
+<p>Vamos abrir o objeto peça por peça, com um exemplo que casa com a Ana:</p>
+
+<pre class="file" data-file="filtro.js">db.usuarios.find({ cidade: "São Paulo", idade: 28 })</pre>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "São Paulo", idade: 28 })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<dl class="anatomy">
+  <dt>{ }</dt><dd>as chaves delimitam o <strong>objeto de filtro</strong>. Vazio (<code>{}</code>) quer dizer "nenhuma condição", ou seja, todos os documentos.</dd>
+  <dt>cidade</dt><dd>o <strong>nome do campo</strong>, exatamente como foi gravado. Maiúscula e minúscula contam: <code>Cidade</code> seria outro campo, e o filtro não acharia nada.</dd>
+  <dt>:</dt><dd>a <strong>ligação</strong> entre o campo e o valor. É dois-pontos, nunca sinal de igual: no JavaScript, <code>=</code> dentro de um objeto é erro de sintaxe.</dd>
+  <dt>"São Paulo"</dt><dd>o <strong>valor</strong> procurado, entre aspas porque é texto, com o acento exatamente como foi gravado. Sem aspas, o <code>mongosh</code> procuraria uma variável com esse nome e daria erro.</dd>
+  <dt>,</dt><dd>a <strong>vírgula</strong> separa duas condições e significa "e". Não é "ou": para isso existe <code>$or</code>.</dd>
+  <dt>idade: 28</dt><dd>a segunda condição: <code>idade</code> igual ao <strong>número</strong> 28, sem aspas. O tipo faz parte da condição.</dd>
+</dl>
+
+<p>Leia em voz alta antes de rodar: "cidade igual a São Paulo <strong>e</strong> idade igual a 28". Se a frase em português não for a pergunta que você quer fazer, o filtro está errado. Esse hábito pega a maioria dos enganos antes de eles virarem lista vazia.</p>
+
+<hr>
+
+<h2>3. Igualdade por tipo: <code>28</code> não é <code>"28"</code></h2>
+
+<p>A comparação é exata e inclui o tipo. Com número, acha; com texto que parece número, não acha:</p>
+
+<pre class="file" data-file="numero.js">db.usuarios.find({ idade: 28 })</pre>
+
+<pre class="term">loja> db.usuarios.find({ idade: 28 })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<pre class="file" data-file="texto.js">db.usuarios.find({ idade: "28" })</pre>
+
+<pre class="term">loja> db.usuarios.find({ idade: "28" })
+
+loja> </pre>
+
+<p>A linha em branco é a lista vazia. O campo <code>idade</code> guarda o número 28; o filtro pediu o texto "28". A aula <a href="tipos-bson.html">Tipos de Dados</a> explica por que o MongoDB não converte sozinho — e por que essa é uma proteção, não um defeito. A regra prática: <strong>copie o tipo do valor que está gravado</strong>. Na dúvida, rode um <code>findOne()</code> e olhe as aspas na saída.</p>
+
+<p>Com booleano vale o mesmo. <code>vip: true</code> (sem aspas) encontra a Ana; <code>vip: "true"</code> não encontra ninguém. E atenção ao caso oposto: <code>{ vip: false }</code> devolve <strong>lista vazia</strong> nesta coleção, porque o Bruno e a Carla não têm o campo <code>vip</code> — e campo ausente não é <code>false</code>:</p>
+
+<pre class="file" data-file="falso.js">db.usuarios.find({ vip: false })</pre>
+
+<pre class="term">loja> db.usuarios.find({ vip: false })
+
+loja> </pre>
+
+<p>Para "todos os que não são vip", o operador é <code>$ne</code> ("not equal", diferente), que também aceita documentos sem o campo:</p>
+
+<pre class="file" data-file="diferente.js">db.usuarios.find({ vip: { $ne: true } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ vip: { $ne: true } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<div class="trymongosh" data-goal="cmd:idade: 28 outre:nome: 'Ana' semerro">
+<p class="try-task"><strong>Missão:</strong> o filtro pede o <em>texto</em> <code>"28"</code> e devolve vazio, porque a idade foi gravada como número. Troque para <strong>número</strong> 28 e traga a Ana.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ idade: "28" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ idade: 28 })</pre>
+</div>
+
+<hr>
+
+<h2>4. Dois campos: o <strong>E</strong> que a vírgula cria</h2>
+
+<p>Quando há dois pares no mesmo objeto, os dois têm de valer. Não existe "talvez" nem "um dos dois": é o <strong>E</strong> lógico, escrito com uma vírgula.</p>
+
+<pre class="file" data-file="dois.js">db.usuarios.find({ cidade: "São Paulo", idade: 25 })</pre>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "São Paulo", idade: 25 })
+[ { _id: 3, nome: 'Carla', idade: 25, cidade: 'São Paulo', tags: [ 'design' ] } ]</pre>
+
+<p>Só a Carla: ela é de São Paulo <strong>e</strong> tem 25 anos. A Ana também é de São Paulo, mas tem 28; a Carla também tem 25, mas se fosse do Rio não apareceria. Para "São Paulo <strong>ou</strong> 25 anos", existe <code>$or</code>, que recebe uma lista de filtros:</p>
+
+<pre class="file" data-file="ou.js">db.usuarios.find({ $or: [{ cidade: "São Paulo" }, { idade: 34 }] })</pre>
+
+<pre class="term">loja> db.usuarios.find({ $or: [{ cidade: "São Paulo" }, { idade: 34 }] })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>Voltaram os três: Ana e Carla por causa da cidade, Bruno por causa da idade. O <code>$or</code> recebe uma <strong>lista</strong> de filtros completos, cada um entre chaves. A vírgula dentro de cada filtro continua sendo "e". A aula <a href="op-and-or.html">$and e $or</a> cobre as combinações mais complicadas.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O MongoDB entende</th><th>Resultado nesta coleção</th></tr>
+<tr><td><code>{ cidade: "São Paulo" }</code></td><td>cidade é São Paulo</td><td>Ana e Carla</td></tr>
+<tr><td><code>{ cidade: "São Paulo", idade: 28 }</code></td><td>cidade é São Paulo <strong>e</strong> idade é 28</td><td>Ana</td></tr>
+<tr><td><code>{ $or: [ … ] }</code></td><td>a primeira condição <strong>ou</strong> a segunda</td><td>Ana, Bruno e Carla</td></tr>
+<tr><td><code>{}</code></td><td>nenhuma condição</td><td>os três</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. Campo que não existe não casa com nada</h2>
+
+<p>O filtro só encontra o que está gravado. Se o campo não existe no documento, ele não casa — e isso vale também para <code>false</code>, como você viu. O caso de <code>null</code> é a exceção que vale memorizar: <code>null</code> casa com campo ausente, porque o MongoDB trata "não tem" e "tem nada" como parecidos na igualdade.</p>
+
+<pre class="file" data-file="existe.js">db.usuarios.find({ vip: { $exists: true } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ vip: { $exists: true } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<p><code>$exists: true</code> pergunta "o campo existe?", sem olhar o valor. <code>$exists: false</code> pergunta o contrário. É o operador certo para "quem não preencheu o telefone" e para limpar dados importados: primeiro você lista os documentos sem o campo, depois decide o que fazer com eles.</p>
+
+<p>Há um custo escondido aqui: <code>$exists</code> não usa índice na maioria dos casos, porque o índice guarda valores, não a ausência deles. Em coleção grande, uma consulta por <code>$exists</code> pode varrer tudo. Uma alternativa é gravar o campo com <code>null</code> desde o começo e filtrar por <code>null</code>, que usa índice.</p>
+
+<hr>
+
+<h2>6. Texto é exato: maiúscula, acento e espaço contam</h2>
+
+<p>Texto no MongoDB é comparado byte a byte, sem "jeitinho". <code>"ana"</code> não é <code>"Ana"</code>; <code>"Sao Paulo"</code> não é <code>"São Paulo"</code>; <code>"São  Paulo"</code> com dois espaços também não.</p>
+
+<pre class="file" data-file="minusculo.js">db.usuarios.find({ nome: "ana" })</pre>
+
+<pre class="term">loja> db.usuarios.find({ nome: "ana" })
+
+loja> </pre>
+
+<pre class="file" data-file="sem-acento.js">db.usuarios.find({ cidade: "Sao Paulo" })</pre>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "Sao Paulo" })
+
+loja> </pre>
+
+<p>As duas buscas devolvem vazio, sem erro. Essa é a pegadinha: quem digita "sao paulo" na tela de busca não encontra o cliente, e o sistema parece "perdido". A solução depende do caso:</p>
+
+<ul>
+  <li>se o dado é digitado por pessoas e a busca é "contém", use uma expressão regular com a opção <code>i</code> (de <em>insensitive</em>, insensível a maiúsculas): <code>{ nome: /ana/i }</code> (aula <a href="op-regex.html">$regex</a>);</li>
+  <li>se a comparação é de negócio (cidade, categoria, status), normalize na gravação: tudo maiúsculo, ou tudo minúsculo, sempre;</li>
+  <li>se o idioma tem acento e a ordenação importa, use <em>collation</em>, que o MongoDB aplica à consulta inteira (aula <a href="sort.html">sort()</a>).</li>
+</ul>
+
+<p>A busca por trecho, com regex, não usa índice direito e fica lenta em coleção grande — um custo real que a aula de <code>$regex</code> detalha. Para busca de texto de verdade, com relevância, o recurso é o índice de texto (aula <a href="indice-texto.html">Índice de texto</a>).</p>
+
+<div class="trymongosh" data-goal="cmd:cidade: &quot;São Paulo&quot; outre:nome: 'Ana'[\s\S]*nome: 'Carla' semerro">
+<p class="try-task"><strong>Missão:</strong> o filtro abaixo perdeu o acento e não acha ninguém. Escreva a cidade como ela foi gravada (<strong>São Paulo</strong>, com til) e traga a Ana e a Carla.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "Sao Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<h2>7. Filtrar o que está dentro: caminho com ponto</h2>
+
+<p>Quando o valor procurado está dentro de um grupo (um documento aninhado), o campo do filtro vira um <strong>caminho com ponto</strong>, entre aspas. A aula <a href="campos-aninhados.html">Documentos Aninhados</a> mostra o assunto inteiro; aqui basta a regra:</p>
+
+<pre class="file" data-file="aninhado.js">db.clientes.find({ "endereco.cidade": "São Paulo" })</pre>
+
+<pre class="term">loja> db.clientes.find({ "endereco.cidade": "São Paulo" })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    endereco: {
+      rua: 'das Acácias',
+      numero: 12,
+      cidade: 'São Paulo',
+      cep: '01234-000'
+    },
+    contato: { email: 'ana@notebook', telefone: null }
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    endereco: { rua: 'do Sol', numero: 8, cidade: 'São Paulo', cep: '04567-000' },
+    contato: { email: 'carla@notebook' }
+  }
+]</pre>
+
+<p>E quando o campo é uma lista, o valor simples significa "contém": <code>{ tags: "dev" }</code> acha quem tem a etiqueta <em>dev</em> em qualquer posição. A aula <a href="arrays-campos.html">Arrays Dentro do Documento</a> explica as armadilhas — a principal é que <code>{ tags: ["dev"] }</code> com colchetes muda a pergunta.</p>
+
+<hr>
+
+<h2>8. Quando a igualdade não basta: os operadores</h2>
+
+<p>Igualdade responde "é exatamente isto?". Metade das perguntas de verdade é "maior que", "está nesta lista", "existe". Para isso, o valor do par deixa de ser um valor e vira um <strong>objeto com operador</strong>:</p>
+
+<pre class="file" data-file="maior.js">db.usuarios.find({ idade: { $gte: 30 } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $gte: 30 } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]</pre>
+
+<p><code>$gte</code> quer dizer "greater than or equal" (maior ou igual). Só o Bruno tem 30 anos ou mais. Dois operadores no mesmo campo funcionam como "e" entre eles:</p>
+
+<pre class="file" data-file="faixa.js">db.usuarios.find({ idade: { $gt: 25, $lt: 30 } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $gt: 25, $lt: 30 } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<p>E <code>$in</code> ("está em") recebe uma lista de valores aceitáveis — útil para substituir vários "ou" do mesmo campo:</p>
+
+<pre class="file" data-file="in.js">db.usuarios.find({ nome: { $in: ["Ana", "Carla"] } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ nome: { $in: ["Ana", "Carla"] } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta em português</th><th>Filtro</th><th>Aula</th></tr>
+<tr><td>é igual a</td><td><code>{ campo: valor }</code> ou <code>{ campo: { $eq: valor } }</code></td><td><a href="op-igual.html">$eq</a></td></tr>
+<tr><td>é diferente de</td><td><code>{ campo: { $ne: valor } }</code></td><td><a href="op-numeros.html">operadores</a></td></tr>
+<tr><td>é maior / menor que</td><td><code>{ campo: { $gt: 10 } }</code>, <code>$gte</code>, <code>$lt</code>, <code>$lte</code></td><td><a href="op-numeros.html">$gt e $lt</a></td></tr>
+<tr><td>está nesta lista</td><td><code>{ campo: { $in: [a, b] } }</code></td><td><a href="op-in.html">$in</a></td></tr>
+<tr><td>existe</td><td><code>{ campo: { $exists: true } }</code></td><td><a href="op-exists.html">$exists</a></td></tr>
+<tr><td>começa com / contém</td><td><code>{ campo: /^A/ }</code></td><td><a href="op-regex.html">$regex</a></td></tr>
+<tr><td>é de um tipo</td><td><code>{ campo: { $type: "string" } }</code></td><td><a href="tipos-bson.html">Tipos</a></td></tr>
+<tr><td>a <strong>ou</strong> b (campos diferentes)</td><td><code>{ $or: [ { … }, { … } ] }</code></td><td><a href="op-and-or.html">$or</a></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:\$gte: 30 outre:^(?![\s\S]*nome: 'Carla')[\s\S]*nome: 'Bruno' semerro">
+<p class="try-task"><strong>Missão:</strong> traga <strong>só os usuários com 30 anos ou mais</strong>, usando <code>$gte</code>. A saída tem de mostrar o Bruno e <em>não</em> pode mostrar a Carla.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ idade: { $gte: 30 } })</pre>
+</div>
+
+<hr>
+
+<h2>9. O mesmo filtro em outros comandos</h2>
+
+<p>O filtro não é exclusividade do <code>find()</code>. Todo comando que precisa escolher documentos usa o mesmo objeto — e é aqui que o hábito de montar filtro se paga.</p>
+
+<pre class="file" data-file="contar.js">db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+
+<pre class="term">loja> db.usuarios.countDocuments({ cidade: "São Paulo" })
+2</pre>
+
+<p>Contar é mais barato que trazer: o servidor não monta documento nenhum, só percorre o índice e soma. Quando você só quer saber "quantos", use <code>countDocuments()</code> (aula <a href="count.html">countDocuments()</a>) em vez de contar o tamanho da lista na mão.</p>
+
+<pre class="file" data-file="atualizar.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { cidade: "Santos" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $set: { cidade: "Santos" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}</pre>
+
+<p>O primeiro argumento do <code>updateOne()</code> é o filtro; o segundo é o que mudar. <code>matchedCount: 1</code> diz que um documento casou; <code>modifiedCount: 1</code>, que ele realmente mudou. Se o filtro não casasse com nada, os dois seriam <code>0</code> — e nenhum erro apareceria. É por isso que, antes de atualizar em lote, a Ana roda o mesmo filtro num <code>find()</code> para ver quem vai ser atingido.</p>
+
+<p>O mesmo vale para <code>deleteOne()</code> e <code>deleteMany()</code>: filtro errado apaga o documento errado, e não há desfazer fora de backup. A aula <a href="deleteMany.html">deleteMany()</a> insiste nisso, e com razão.</p>
+
+<hr>
+
+<h2>10. Ler um filtro de código dos outros</h2>
+
+<p>Filtros grandes assustam, mas todos obedecem às mesmas regras. Um exemplo realista de loja:</p>
+
+<pre class="file" data-file="realista.js">db.produtos.find({
+  categoria: "casa",
+  estoque: { $gt: 0 },
+  $or: [{ preco: { $lt: 20 } }, { nome: /^A/ }]
+})</pre>
+
+<p>Leia de fora para dentro, em pedaços: "categoria é casa <strong>e</strong> estoque maior que zero <strong>e</strong> (preço menor que 20 <strong>ou</strong> nome começa com A)". As chaves aninham a lógica: <code>$or</code> recebe uma lista de dois filtros completos, e cada um poderia ter várias condições dentro. O resultado, nesta coleção, seria só o Adesivo: é de casa, tem estoque 100 e custa 5 (menos de 20).</p>
+
+<p>Quando um filtro fica com mais de três condições, vale a pena testar por partes: rode um <code>find()</code> com a primeira condição, depois com a segunda, e veja quantos documentos cada uma traz. O erro quase sempre está numa condição que não casa com nada — e é invisível no meio do objeto grande.</p>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Três erros clássicos, com a mensagem do <code>mongosh</code> como ela sai. O primeiro e o terceiro vêm do shell; o segundo, do JavaScript.</p>
+
+<div class="cenario">
+<strong>Erro 1 — o sinal de igual dentro do filtro</strong>
+<p>Na planilha, comparar é com <code>=</code>. No objeto JavaScript, <code>=</code> é atribuição e não é aceito como chave:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.find({ cidade = "São Paulo" })</pre>
+<pre class="out">SyntaxError: Invalid shorthand property initializer. (1:26)</pre>
+<p>"Inicializador de propriedade abreviado inválido", e o shell aponta a coluna 26: o sinal de igual. Como o erro é de sintaxe, o comando nem é enviado ao servidor. <strong>Como consertar:</strong> troque por dois-pontos — <code>{ cidade: "São Paulo" }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o valor parecido com texto, mas sem aspas</strong>
+<p>Esquecer as aspas em volta do texto faz o JavaScript procurar uma variável com aquele nome:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ nome: Ana })</pre>
+<pre class="out">ReferenceError: Ana is not defined</pre>
+<p>"Erro de referência: Ana não está definida". O shell tentou calcular <code>Ana</code> como variável antes de montar o filtro, e não existe nada com esse nome. <strong>Como consertar:</strong> <code>{ nome: "Ana" }</code>. Se você realmente tem uma variável com o nome, aí sim pode usá-la: <code>const nome = "Ana"; db.usuarios.find({ nome: nome })</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — passar um valor solto em vez do objeto</strong>
+<p>Querer buscar por um texto e escrever só o texto dentro dos parênteses:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find("São Paulo")</pre>
+<pre class="out">MongoInvalidArgumentError: Query filter must be a plain object or ObjectId</pre>
+<p>"O filtro de consulta tem de ser um objeto simples ou um ObjectId". O servidor não tem como adivinhar em <em>qual campo</em> procurar o texto. <strong>Como consertar:</strong> diga o campo — <code>{ cidade: "São Paulo" }</code>. A exceção citada na mensagem é o <code>ObjectId</code>: passar um identificador solto vale como <code>{ _id: … }</code>.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Escreva</th><th>Exemplo</th></tr>
+<tr><td>igualdade</td><td><code>{ campo: valor }</code></td><td><code>{ cidade: "São Paulo" }</code></td></tr>
+<tr><td>igualdade com tipo explícito</td><td><code>{ campo: { $eq: valor } }</code></td><td><code>{ idade: { $eq: 28 } }</code></td></tr>
+<tr><td>duas condições</td><td><code>{ a: 1, b: 2 }</code></td><td><code>{ cidade: "São Paulo", idade: 28 }</code></td></tr>
+<tr><td>uma ou outra</td><td><code>{ $or: [ { … }, { … } ] }</code></td><td><code>{ $or: [{ cidade: "São Paulo" }, { idade: 34 }] }</code></td></tr>
+<tr><td>diferente</td><td><code>{ campo: { $ne: valor } }</code></td><td><code>{ vip: { $ne: true } }</code></td></tr>
+<tr><td>faixa</td><td><code>{ campo: { $gt: a, $lt: b } }</code></td><td><code>{ idade: { $gt: 25, $lt: 30 } }</code></td></tr>
+<tr><td>lista de aceitos</td><td><code>{ campo: { $in: [ … ] } }</code></td><td><code>{ nome: { $in: ["Ana", "Carla"] } }</code></td></tr>
+<tr><td>existe / não existe</td><td><code>{ campo: { $exists: true } }</code></td><td><code>{ vip: { $exists: true } }</code></td></tr>
+<tr><td>campo dentro de grupo</td><td><code>{ "grupo.campo": valor }</code></td><td><code>{ "endereco.cidade": "São Paulo" }</code></td></tr>
+<tr><td>item de lista</td><td><code>{ lista: valor }</code></td><td><code>{ tags: "dev" }</code></td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem / sintoma</th><th>Causa provável</th><th>Como resolver</th></tr>
+<tr><td><code>SyntaxError: Invalid shorthand property initializer</code></td><td><code>=</code> no lugar de <code>:</code></td><td>use dois-pontos</td></tr>
+<tr><td><code>ReferenceError: … is not defined</code></td><td>texto sem aspas</td><td>ponha o valor entre aspas</td></tr>
+<tr><td><code>Query filter must be a plain object or ObjectId</code></td><td>passou valor solto</td><td>escreva <code>{ campo: valor }</code></td></tr>
+<tr><td>Lista vazia com valor exato</td><td>tipo diferente (<code>"28"</code> × <code>28</code>)</td><td>copie o tipo do valor gravado</td></tr>
+<tr><td>Lista vazia com texto</td><td>maiúscula, acento ou espaço diferente</td><td>confira com <code>findOne()</code>; use regex só se a busca for livre</td></tr>
+<tr><td><code>{ vip: false }</code> não acha ninguém</td><td>campo ausente não é <code>false</code></td><td>use <code>{ $ne: true }</code> ou <code>$exists</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>{ cidade: "São Paulo", idade: 28 }</code> pede?</p><label><input type="radio" name="q1"> cidade São Paulo <strong>ou</strong> idade 28</label><label><input type="radio" name="q1"> cidade São Paulo <strong>e</strong> idade 28</label><label><input type="radio" name="q1"> cidade São Paulo, ignorando a idade</label><label><input type="radio" name="q1"> duas buscas separadas</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">2. Por que <code>{ idade: "28" }</code> não encontra um campo gravado como número 28?</p><label><input type="radio" name="q2"> porque falta o <code>$eq</code></label><label><input type="radio" name="q2"> porque o campo precisa de índice</label><label><input type="radio" name="q2"> porque aspas sempre dão erro</label><label><input type="radio" name="q2"> porque a comparação exige o mesmo tipo</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">3. Qual filtro traz "quem tem 30 anos ou mais"?</p><label><input type="radio" name="q3"> <code>{ idade: 30 }</code></label><label><input type="radio" name="q3"> <code>{ idade: { $gt: "30" } }</code></label><label><input type="radio" name="q3"> <code>{ idade: { $gte: 30 } }</code></label><label><input type="radio" name="q3"> <code>{ idade: { $in: 30 } }</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.find({ cidade: <input data-answer="&quot;São Paulo&quot;"> })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O filtro é o objeto <code>{ campo: valor }</code>: dois-pontos, nunca sinal de igual.</li>
+  <li>O valor precisa do <strong>tipo</strong> certo: <code>28</code> (número), <code>"28"</code> (texto), <code>true</code> (booleano, sem aspas).</li>
+  <li>Dois pares no mesmo objeto são <strong>E</strong>; para <strong>OU</strong> existe <code>$or</code> com uma lista de filtros.</li>
+  <li>Campo que não existe não casa com nada — nem com <code>false</code>. <code>null</code> é a exceção: casa com ausente.</li>
+  <li>Texto é comparado byte a byte: maiúscula, acento e espaço contam. Normalize ou use regex com <code>i</code>.</li>
+  <li>Para filtrar dentro de um grupo, use caminho com ponto e aspas: <code>"endereco.cidade"</code>. Em listas, o valor simples significa "contém".</li>
+  <li>Quando a igualdade não basta: <code>$eq</code>, <code>$ne</code>, <code>$gt</code>/<code>$gte</code>/<code>$lt</code>/<code>$lte</code>, <code>$in</code>, <code>$exists</code>, <code>$regex</code>, <code>$type</code>.</li>
+  <li>O mesmo filtro serve em <code>find()</code>, <code>findOne()</code>, <code>countDocuments()</code>, <code>updateOne()</code> e <code>deleteMany()</code> — conferir com <code>find()</code> antes de escrever é hábito saudável.</li>
+  <li>Erros comuns: <code>=</code> no lugar de <code>:</code>, texto sem aspas (<code>ReferenceError</code>) e valor solto em vez de objeto.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
