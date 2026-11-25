@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $project — escolhendo e calculando campos | Guia MongoDB</title>
+<meta name="description" content="$project no MongoDB: incluir campos com 1, excluir com 0, tirar o _id, renomear, criar campos calculados com $multiply e $concat e limpar a saída do $group.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$project</span></h1>
+
+<p class="intro">O pipeline da <strong>Ana</strong> já filtra, agrupa e soma. Mas o resultado ainda sai "sujo": o <code>_id</code> aparecendo em todo documento, campos que ninguém precisa ver, grupos com nome de <code>_id</code> em vez de <code>cidade</code> e médias com dezesseis casas decimais. Na planilha, a Ana resolvia isso escondendo colunas e criando uma coluna nova com fórmula. No MongoDB, quem faz as duas coisas é o <code>$project</code> (<em>project</em>, "projetar", no sentido de "mostrar"): ele escolhe <strong>quais campos saem</strong>, <strong>com que nome</strong> e <strong>com que valor calculado</strong>. É o estágio que transforma um resultado tecnicamente correto num relatório que dá para entregar.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>$project</code> faz e por que ele é o último estágio da maioria dos pipelines.</li>
+  <li><strong>Incluir</strong> campos com <code>1</code>: <code>{ nome: 1, idade: 1 }</code>.</li>
+  <li><strong>Excluir</strong> campos com <code>0</code>: <code>{ tags: 0, vip: 0 }</code>.</li>
+  <li>As duas formas de tirar o <code>_id</code> e a exceção da regra que permite isso.</li>
+  <li>Por que misturar <code>1</code> e <code>0</code> no mesmo <code>$project</code> dá erro.</li>
+  <li>Renomear campos: <code>cliente: "$nome"</code>.</li>
+  <li>Campos calculados: <code>$multiply</code>, <code>$concat</code>, <code>$round</code>.</li>
+  <li>Limpar o resultado do <code>$group</code>: trocar <code>_id</code> por um nome de verdade.</li>
+  <li>A diferença entre o <code>$project</code> da agregação e a projeção do <code>find()</code>.</li>
+  <li>O custo de projetar: o que economiza rede e o que custa CPU.</li>
+</ul>
+</div>
+
+<p>As saídas abaixo foram colhidas no <strong>MongoDB 8.0.4</strong> com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (<code>ana@notebook</code>), no banco <code>loja</code>. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador, sempre a partir do banco padrão.</p>
+
+<hr>
+
+<h2>1. A ideia: as colunas do relatório</h2>
+
+<p>Pense na planilha que a Ana entrega ao contador. Ela tem uma aba com todos os dados — nome, idade, cidade, etiquetas, se é vip — e faz três coisas antes de imprimir. Primeiro, <strong>esconde</strong> as colunas que não interessam (as etiquetas internas, a marcação de vip). Segundo, <strong>renomeia</strong> os títulos para o contador entender ("Cliente" em vez de "nome"). Terceiro, <strong>cria colunas novas com fórmula</strong>: o total por linha, o valor em centavos, o nome junto com a cidade numa célula só.</p>
+
+<p>O <code>$project</code> é essa etapa de editoração. Ele não muda os documentos gravados — nada é alterado na coleção. Ele monta, para cada documento que chega, um <strong>documento novo</strong> com os campos que você pediu, com os nomes que você escolheu e com os valores que você calculou. O original continua intacto na coleção (operação de leitura, como todas as desta parte do guia).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na planilha</th><th>No MongoDB</th></tr>
+<tr><td>Mostrar só as colunas A, B e C</td><td><code>{ nome: 1, idade: 1, cidade: 1 }</code></td></tr>
+<tr><td>Ocultar a coluna de etiquetas</td><td><code>{ tags: 0 }</code></td></tr>
+<tr><td>Renomear o título da coluna</td><td><code>cliente: "$nome"</code></td></tr>
+<tr><td>Criar coluna com fórmula</td><td><code>dobro: { $multiply: ["$idade", 2] }</code></td></tr>
+<tr><td>Apagar a coluna de número da linha</td><td><code>_id: 0</code></td></tr>
+</table>
+</div>
+
+<p>Uma diferença importante em relação ao <code>$group</code>: o <code>$project</code> <strong>não reduz o número de documentos</strong>. Se chegam três, saem três — só que cada um com outra forma. Quem reduz é o <code>$match</code> (descarta) e o <code>$group</code> (resume). O <code>$project</code> arruma.</p>
+
+<hr>
+
+<h2>2. Incluir campos: <code>1</code></h2>
+
+<p>A forma mais direta: liste os campos que você quer e dê a eles o valor <code>1</code> (ou <code>true</code>, que é a mesma coisa). Tudo o que não estiver na lista desaparece.</p>
+
+<pre class="file" data-file="incluir.js">db.usuarios.aggregate([ { $project: { nome: 1, idade: 1 } } ])</pre>
+
+<dl class="anatomy">
+  <dt>$project</dt><dd>o <strong>nome do estágio</strong>, com cifrão, como todos os outros. Ele é a única chave do objeto do estágio.</dd>
+  <dt>{ … }</dt><dd>o <strong>valor</strong> do estágio: o "mapa de campos" da saída. Cada chave aqui é um campo do documento que vai sair.</dd>
+  <dt>nome</dt><dd>o <strong>nome do campo na saída</strong>. Pode ser um campo que já existe (aqui) ou um nome novo (seção 6).</dd>
+  <dt>: 1</dt><dd>o <strong>modo</strong>: <code>1</code> quer dizer "inclua este campo"; <code>0</code>, "exclua". Um <code>1</code> também pode ser <code>true</code>, e um <code>0</code> pode ser <code>false</code>.</dd>
+  <dt>, idade: 1</dt><dd>o <strong>próximo campo</strong> a incluir. Não há limite de campos — mas cada um que você cita precisa existir na entrada (campo inexistente não aparece, e não dá erro).</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $project: { nome: 1, idade: 1 } } ])
+[
+  { _id: 1, nome: 'Ana', idade: 28 },
+  { _id: 2, nome: 'Bruno', idade: 34 },
+  { _id: 3, nome: 'Carla', idade: 25 }
+]</pre>
+
+<p>Saíram só <code>nome</code> e <code>idade</code> — mais o <code>_id</code>, que aparece sempre, a menos que você peça o contrário (seção 4). Repare que a saída ficou curtinha e alinhada: cada documento agora cabe numa linha. É isso que o <code>$project</code> faz de melhor quando você tem documentos grandes: corta o peso.</p>
+
+<p>A ordem dos campos na saída não é garantida — o servidor pode devolver <code>nome</code> antes de <code>idade</code> ou depois, e você não deve depender disso. Documentos são um conjunto de pares, não uma tabela com colunas fixas.</p>
+
+<hr>
+
+<h2>3. Excluir campos: <code>0</code></h2>
+
+<p>O contrário também vale: em vez de listar o que fica, você lista o que sai. O valor é <code>0</code> (ou <code>false</code>). Todo o resto é preservado — inclusive campos que você nem sabia que existiam.</p>
+
+<pre class="file" data-file="excluir.js">db.usuarios.aggregate([ { $project: { tags: 0, vip: 0 } } ])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $project: { tags: 0, vip: 0 } } ])
+[
+  { _id: 1, nome: 'Ana', idade: 28, cidade: 'São Paulo' },
+  { _id: 2, nome: 'Bruno', idade: 34, cidade: 'Rio de Janeiro' },
+  { _id: 3, nome: 'Carla', idade: 25, cidade: 'São Paulo' }
+]</pre>
+
+<p>As etiquetas e o <code>vip</code> sumiram; ficou o resto. Note que a ficha da Ana perdeu o <code>vip: true</code> e agora se parece com as dos outros — o que é ótimo quando você quer padronizar a saída. E note também que <strong>o <code>_id</code> continuou</strong>: em modo de exclusão, você só perde o que citar.</p>
+
+<div class="tip">
+<strong>Incluir ou excluir: qual escolher?</strong>
+<p>Se você quer <strong>poucos</strong> campos, inclua (a lista é curta e o resto é descartado). Se você quer <strong>tirar poucos</strong>, exclua (e os campos novos que aparecerem na coleção virão junto de graça). A regra prática: liste o lado menor.</p>
+</div>
+
+<hr>
+
+<h2>4. Tirar o <code>_id</code></h2>
+
+<p>O <code>_id</code> é o único campo que vem por padrão, mesmo no modo de inclusão. Para não mostrá-lo, existem dois caminhos:</p>
+
+<pre class="file" data-file="sem-id.js">// modo exclusão: tira o _id junto com os campos que não interessam
+db.usuarios.aggregate([ { $project: { _id: 0, tags: 0, vip: 0 } } ])
+
+// modo inclusão: tira o _id e lista os campos que ficam
+db.usuarios.aggregate([ { $project: { _id: 0, nome: 1, cidade: 1 } } ])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $project: { _id: 0, tags: 0, vip: 0 } } ])
+[
+  { nome: 'Ana', idade: 28, cidade: 'São Paulo' },
+  { nome: 'Bruno', idade: 34, cidade: 'Rio de Janeiro' },
+  { nome: 'Carla', idade: 25, cidade: 'São Paulo' }
+]
+loja> db.usuarios.aggregate([ { $project: { _id: 0, nome: 1, cidade: 1 } } ])
+[
+  { nome: 'Ana', cidade: 'São Paulo' },
+  { nome: 'Bruno', cidade: 'Rio de Janeiro' },
+  { nome: 'Carla', cidade: 'São Paulo' }
+]</pre>
+
+<p>O segundo comando é o mais comum de todos e parece contrariar a regra da próxima seção: ele mistura um <code>0</code> com vários <code>1</code>. Funciona porque o <strong><code>_id</code> é a exceção</strong> — o único campo que pode ser excluído num projeto de inclusão. O MongoDB entende que você não quer misturar os dois modos: você quer incluir <code>nome</code> e <code>cidade</code> e, além disso, abrir mão do identificador.</p>
+
+<p>Há um motivo prático para tirar o <code>_id</code>: quando o resultado vai virar uma lista para o cliente (JSON de API, relatório, tela), o <code>_id</code> é ruído. Mas cuidado: se você pretende usar o resultado para atualizar documentos depois, o <code>_id</code> é a única forma segura de saber qual documento é qual. Não jogue fora o que você vai precisar.</p>
+
+<div class="trymongosh" data-goal="outre:\{ nome: 'Ana', idade: 28, cidade: 'São Paulo' \} cmd:_id:\s*0 semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo esconde as etiquetas e o vip, mas o <code>_id</code> continua aparecendo. Tire também o <code>_id</code> para que a primeira linha fique <code>{ nome: 'Ana', idade: 28, cidade: 'São Paulo' }</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([ { $project: { tags: 0, vip: 0 } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $project: { _id: 0, tags: 0, vip: 0 } } ])</pre>
+</div>
+
+<hr>
+
+<h2>5. A regra: <code>1</code> e <code>0</code> não se misturam</h2>
+
+<p>Fora o <code>_id</code>, você <strong>não pode</strong> misturar inclusão e exclusão no mesmo <code>$project</code>. A razão é lógica: se você diz "quero <code>nome</code>" e "não quero <code>tags</code>", o que fazer com <code>idade</code>? Incluir (porque não foi excluída) ou excluir (porque não foi incluída)? Não há resposta certa, então o MongoDB recusa em vez de adivinhar.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O que você escreveu</th><th>Modo</th><th>Resultado</th></tr>
+<tr><td><code>{ nome: 1, idade: 1 }</code></td><td>inclusão</td><td>só esses campos (mais <code>_id</code>)</td></tr>
+<tr><td><code>{ tags: 0, vip: 0 }</code></td><td>exclusão</td><td>todos, menos esses</td></tr>
+<tr><td><code>{ _id: 0, nome: 1 }</code></td><td>inclusão com a exceção do <code>_id</code></td><td>só <code>nome</code></td></tr>
+<tr><td><code>{ nome: 1, tags: 0 }</code></td><td>mistura proibida</td><td><strong>erro</strong> (seção "Quando dá errado")</td></tr>
+<tr><td><code>{}</code></td><td>nenhum campo</td><td><strong>erro</strong>: precisa de pelo menos um campo</td></tr>
+</table>
+</div>
+
+<p>Uma consequência curiosa: <code>$project: {}</code> não é "deixe tudo como está" — é um erro. O servidor responde <code>Invalid $project :: caused by :: projection specification must have at least one field</code> ("a especificação de projeção precisa ter pelo menos um campo"). Se você chegou a um <code>$project</code> vazio, apague o estágio: ele não tem o que fazer ali.</p>
+
+<hr>
+
+<h2>6. Renomear um campo</h2>
+
+<p>Para dar outro nome a um campo, o valor não é <code>1</code> nem <code>0</code>: é um <strong>caminho</strong> começando com <code>$</code>. O nome da chave é o nome novo; o valor é de onde vem o conteúdo.</p>
+
+<pre class="file" data-file="renomear.js">db.usuarios.aggregate([
+  { $project: { _id: 0, cliente: "$nome", cidade: 1 } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $project: { _id: 0, cliente: "$nome", cidade: 1 } }
+... ])
+[
+  { cidade: 'São Paulo', cliente: 'Ana' },
+  { cidade: 'Rio de Janeiro', cliente: 'Bruno' },
+  { cidade: 'São Paulo', cliente: 'Carla' }
+]</pre>
+
+<p><code>nome</code> virou <code>cliente</code>. O campo original não é destruído na coleção; só o documento de saída tem o nome novo. Repare na ordem da saída: <code>cidade</code> apareceu antes de <code>cliente</code>, embora no comando a ordem seja a inversa. Isso confirma o que dissemos na seção 2: ordem de campo não é promessa. Se o seu programa depende da ordem, ele está frágil.</p>
+
+<p>Renomear é o truque mais usado para arrumar o resultado de um <code>$group</code>, em que a chave do grupo se chama sempre <code>_id</code> (seção 8).</p>
+
+<hr>
+
+<h2>7. Campos calculados</h2>
+
+<p>Aqui o <code>$project</code> mostra o que o <code>find()</code> nunca pôde fazer: criar um campo que <strong>não existe</strong> na coleção, a partir de uma conta ou de uma junção de textos. O valor é uma <strong>expressão</strong> — um objeto com um operador que começa com <code>$</code>.</p>
+
+<pre class="file" data-file="calculado.js">db.usuarios.aggregate([
+  { $project: { _id: 0, nome: 1, dobro: { $multiply: ["$idade", 2] } } }
+])
+
+db.usuarios.aggregate([
+  { $project: { _id: 0, rotulo: { $concat: ["$nome", " - ", "$cidade"] } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $project: { _id: 0, nome: 1, dobro: { $multiply: ["$idade", 2] } } }
+... ])
+[
+  { nome: 'Ana', dobro: 56 },
+  { nome: 'Bruno', dobro: 68 },
+  { nome: 'Carla', dobro: 50 }
+]
+loja> db.usuarios.aggregate([
+...   { $project: { _id: 0, rotulo: { $concat: ["$nome", " - ", "$cidade"] } } }
+... ])
+[
+  { rotulo: 'Ana - São Paulo' },
+  { rotulo: 'Bruno - Rio de Janeiro' },
+  { rotulo: 'Carla - São Paulo' }
+]</pre>
+
+<p>Duas expressões, dois padrões. <code>$multiply</code> recebe um <strong>array de números</strong> e multiplica todos: 28 × 2 = 56. <code>$concat</code> recebe um <strong>array de textos</strong> e gruda na ordem: o nome, o separador <code>" - "</code> e a cidade. Os textos literais vão entre aspas; os campos vêm com <code>$</code>. Trocar um pelo outro é o erro mais comum: escrever <code>"idade"</code> em vez de <code>"$idade"</code> faz a conta receber a <em>palavra</em> "idade", e o servidor responde <code>$multiply only supports numeric types, not string</code> — "só aceita tipos numéricos, não texto". O <code>$concat</code> faz o mesmo do outro lado: <code>$concat only supports strings, not int</code>.</p>
+
+<div class="warning">
+<strong><code>$toUpper</code> não sabe português</strong>
+<p>O <code>$toUpper</code> só transforma letras ASCII. Rodado na coleção da loja, <code>{ $toUpper: "$cidade" }</code> devolve <code>'SãO PAULO'</code>: o "S" e o "P" viram maiúsculas, mas o "ã" fica como estava, porque a letra acentuada não faz parte do alfabeto que o operador conhece. Para acentos, a solução é fazer a conversão no seu programa, com a biblioteca de textos da linguagem — não no servidor.</p>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Expressão</th><th>O que faz</th><th>Exemplo</th><th>Saída</th></tr>
+<tr><td><code>$multiply</code></td><td>multiplica os valores</td><td><code>{ $multiply: ["$idade", 2] }</code></td><td><code>56</code></td></tr>
+<tr><td><code>$add</code></td><td>soma os valores</td><td><code>{ $add: ["$idade", 1] }</code></td><td><code>29</code></td></tr>
+<tr><td><code>$divide</code></td><td>divide o primeiro pelo segundo</td><td><code>{ $divide: ["$preco", 2] }</code></td><td><code>24.95</code></td></tr>
+<tr><td><code>$concat</code></td><td>junta textos</td><td><code>{ $concat: ["$nome", "!"] }</code></td><td><code>'Ana!'</code></td></tr>
+<tr><td><code>$toUpper</code></td><td>deixa em maiúsculas (só letras ASCII)</td><td><code>{ $toUpper: "$cidade" }</code></td><td><code>'SãO PAULO'</code></td></tr>
+<tr><td><code>$ifNull</code></td><td>troca <code>null</code> por um valor</td><td><code>{ $ifNull: ["$vip", false] }</code></td><td><code>false</code></td></tr>
+<tr><td><code>$round</code></td><td>arredonda com N casas</td><td><code>{ $round: ["$media", 2] }</code></td><td><code>28.27</code></td></tr>
+</table>
+</div>
+
+<p>Uma expressão útil para a loja é o preço em centavos, que evita o problema de arredondamento de dinheiro (aula <a href="agg-sum-avg.html">$sum, $avg, $min, $max</a>):</p>
+
+<pre class="file" data-file="centavos.js">db.produtos.aggregate([
+  { $project: { _id: 0, nome: 1, centavos: { $multiply: ["$preco", 100] } } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $project: { _id: 0, nome: 1, centavos: { $multiply: ["$preco", 100] } } }
+... ])
+[
+  { nome: 'Camiseta', centavos: 4990 },
+  { nome: 'Caneca', centavos: 2990 },
+  { nome: 'Adesivo', centavos: 500 }
+]</pre>
+
+<p>Note que, aqui, a multiplicação por 100 devolveu inteiros redondos. Isso não é sorte garantida: com outros valores, o <code>double</code> pode devolver <code>4990.000000000001</code>. Em dinheiro, o certo é gravar os centavos como <code>int</code> desde o começo, e não confiar na conversão na hora de mostrar.</p>
+
+<div class="note">
+<strong>O mesmo <code>$sum</code>, dois comportamentos</strong>
+<p>Na aula passada vimos que <code>$sum: "$itens.qtd"</code> dentro do <code>$group</code> devolve <code>0</code>, porque acumulador ignora array. Já como <strong>expressão de <code>$project</code></strong>, o <code>$sum</code> soma os elementos do array. No servidor, <code>db.pedidos.aggregate([ { $project: { cliente: 1, total: { $sum: "$itens.preco" } } } ])</code> devolve <code>[ { _id: 1, cliente: 'Ana', total: 49.9 }, { _id: 2, cliente: 'Bruno', total: 29.9 } ]</code>. O simulador deste guia ainda não reproduz essa soma de array: se você testar na caixa e vir <code>0</code>, a limitação é do simulador, não do MongoDB.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:dobro: 56 cmd:\$multiply semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo mostra nome e idade. Crie um campo novo chamado <code>dobro</code> com o <strong>dobro da idade</strong>, usando <code>$multiply</code>: a saída tem de ter <code>dobro: 56</code> para a Ana. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([ { $project: { nome: 1, idade: 1 } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $project: { nome: 1, dobro: { $multiply: ["$idade", 2] } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>8. <code>$project</code> depois do <code>$group</code>: arrumando o relatório</h2>
+
+<p>Esta é a combinação que você vai usar em quase todo relatório. O <code>$group</code> devolve documentos com <code>_id</code> como chave e nomes técnicos nos acumuladores; o <code>$project</code> colocado depois renomeia a chave, escolhe os campos e arredonda as contas.</p>
+
+<pre class="file" data-file="relatorio.js">db.usuarios.aggregate([
+  { $group: { _id: "$cidade", total: { $sum: 1 } } },
+  { $project: { _id: 0, cidade: "$_id", total: 1 } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $group: { _id: "$cidade", total: { $sum: 1 } } },
+...   { $project: { _id: 0, cidade: "$_id", total: 1 } }
+... ])
+[
+  { total: 1, cidade: 'Rio de Janeiro' },
+  { total: 2, cidade: 'São Paulo' }
+]</pre>
+
+<p><code>cidade: "$_id"</code> copia a chave do grupo para um campo com nome decente; <code>_id: 0</code> esconde a original; <code>total: 1</code> mantém a contagem. O resultado é o que o contador espera: duas linhas, dois campos, nomes em português.</p>
+
+<p>E o arredondamento, no caso das médias:</p>
+
+<pre class="file" data-file="arredondado.js">db.produtos.aggregate([
+  { $group: { _id: "$categoria", media: { $avg: "$preco" } } },
+  { $project: { _id: 0, categoria: "$_id", media: { $round: ["$media", 1] } } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $group: { _id: "$categoria", media: { $avg: "$preco" } } },
+...   { $project: { _id: 0, categoria: "$_id", media: { $round: ["$media", 1] } } }
+... ])
+[
+  { categoria: 'casa', media: 17.4 },
+  { categoria: 'roupa', media: 49.9 }
+]</pre>
+
+<p>A média de "casa" era 17,45 e saiu 17,4, não 17,5: o <code>$round</code> do MongoDB arredonda o "meio" para o <strong>par</strong> mais próximo (é o mesmo critério de arredondamento bancário, feito para não acumular viés em muitos números). Se você precisa de outro critério — sempre para cima, por exemplo —, a conta é sua, com <code>$ceil</code> ou <code>$floor</code>.</p>
+
+<div class="trymongosh" data-goal="outre:cidade: 'São Paulo' cmd:\$_id semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo agrupa os usuários por cidade e deixa a chave do grupo no campo <code>_id</code>. Acrescente um <code>$project</code> que copie essa chave para um campo chamado <code>cidade</code> e mantenha o <code>total</code>: a saída tem de ter <code>cidade: 'São Paulo'</code>. Nesta missão o <code>_id</code> pode continuar aparecendo. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $sum: 1 } } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $sum: 1 } } }, { $project: { cidade: "$_id", total: 1 } } ])</pre>
+</div>
+
+<hr>
+
+<h2>9. <code>$project</code> × a projeção do <code>find()</code></h2>
+
+<p>Você já viu projeção no nível 1 (aula <a href="projecao.html">Projeção</a>): o segundo argumento do <code>find()</code> também escolhe campos. As duas usam <code>1</code> e <code>0</code>, mas <strong>não são a mesma ferramenta</strong>.</p>
+
+<pre class="file" data-file="comparacao.js">// find: projeção é o segundo argumento
+db.usuarios.find({ cidade: "São Paulo" }, { _id: 0, nome: 1 })
+
+// aggregate: $project é um estágio do pipeline
+db.usuarios.aggregate([
+  { $match: { cidade: "São Paulo" } },
+  { $project: { _id: 0, nome: 1 } }
+])</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Projeção do <code>find()</code></th><th><code>$project</code></th></tr>
+<tr><td>Onde</td><td>segundo argumento do <code>find()</code></td><td>um estágio do pipeline</td></tr>
+<tr><td>Escolher campos</td><td>sim</td><td>sim</td></tr>
+<tr><td>Criar campo calculado</td><td>não</td><td>sim (<code>$multiply</code>, <code>$concat</code>…)</td></tr>
+<tr><td>Renomear campo</td><td>não</td><td>sim (<code>cliente: "$nome"</code>)</td></tr>
+<tr><td>Trabalhar sobre resultado de <code>$group</code></td><td>não</td><td>sim</td></tr>
+<tr><td>Usar depois de <code>$match</code> para economizar rede</td><td>—</td><td>sim</td></tr>
+</table>
+</div>
+
+<p>Se a sua necessidade é só "não trazer o campo <code>tags</code>", o <code>find()</code> resolve e é mais simples. Se envolve conta, nome novo ou resultado de agrupamento, é <code>$project</code>.</p>
+
+<hr>
+
+<h2>10. O custo de projetar</h2>
+
+<p>O <code>$project</code> parece barato, e muitas vezes é: ele não vai ao disco, trabalha sobre documentos que já estão na memória do pipeline. Mas há custos reais:</p>
+
+<ul>
+  <li><strong>Ele economiza rede — se vier antes do fim.</strong> Projetar traz um ganho enorme quando o documento original é grande e o resultado é pequeno: menos bytes viajam do servidor para o seu programa. Isso é o oposto de trazer tudo com <code>find()</code> e filtrar no cliente.</li>
+  <li><strong>Cada expressão é conta por documento.</strong> Dez campos calculados com <code>$concat</code> e <code>$multiply</code> significam dez contas em <em>cada</em> documento. Num milhão de documentos, isso aparece no relógio.</li>
+  <li><strong>Ele não usa índice.</strong> Como todo estágio que transforma, o <code>$project</code> acontece depois da leitura. Se o seu pipeline é <code>$project</code> e depois <code>$match</code>, o filtro trabalha sobre o resultado projetado e perde qualquer chance de índice — a ordem certa é <code>$match</code> primeiro.</li>
+  <li><strong>Cuidado ao remover campo cedo demais.</strong> Se um <code>$project</code> no meio do pipeline apaga o campo que o <code>$group</code> seguinte precisava, o grupo cai em <code>null</code> — sem erro. Projete no <strong>fim</strong>, quando já não precisa de nada.</li>
+</ul>
+
+<div class="tip">
+<strong>A ordem que funciona</strong>
+<p><code>$match</code> (filtrar cedo) → <code>$group</code> (resumir) → <code>$project</code> (arrumar nomes e arredondar) → <code>$sort</code> (ordenar o que sobrou). Quase todo relatório é essa sequência, com um ou outro estágio a mais.</p>
+</div>
+
+<hr>
+
+<h2>Quando dá errado</h2>
+
+<p>Mensagens reais do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4.</p>
+
+<div class="cenario">
+<strong>Erro 1 — misturar inclusão e exclusão</strong>
+<p>O caso da seção 5, com a mensagem que o servidor devolve:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.aggregate([ { $project: { _id: 0, nome: 1, tags: 0 } } ])</pre>
+<pre class="out">MongoServerError: Invalid $project :: caused by :: Cannot do exclusion on field tags in inclusion projection</pre>
+<p>"<code>$project</code> inválido, causado por: não é possível excluir o campo <code>tags</code> numa projeção de inclusão". A mensagem diz exatamente qual campo causou a mistura. Duas correções possíveis: virar tudo para inclusão (<code>{ _id: 0, nome: 1 }</code>) ou tudo para exclusão (<code>{ _id: 0, tags: 0 }</code>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — passar um texto no lugar do objeto</strong>
+<p>O valor do estágio tem de ser um objeto de campos. Um texto solto é recusado:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.aggregate([ { $project: "nome" } ])</pre>
+<pre class="out">MongoServerError: $project specification must be an object</pre>
+<p>"A especificação do <code>$project</code> tem de ser um objeto". O conserto é escrever o objeto de campos: <code>{ $project: { nome: 1 } }</code>. Note que essa mensagem é mais curta que a anterior: o servidor nem chegou a analisar campo por campo.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — operador de expressão que não existe</strong>
+<p>Todo operador de expressão começa com <code>$</code> e tem nome em inglês. Inventar um nome em português é tentador:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.aggregate([ { $project: { _id: 0, nome: 1, x: { $somar: ["$idade", 1] } } } ])</pre>
+<pre class="out">MongoServerError: Invalid $project :: caused by :: Unknown expression $somar</pre>
+<p>"Expressão desconhecida $somar". A lista é grande (aritmética, texto, data, condicional, array), mas fixa. Para somar dois números isolados existe o <code>$add</code>; para somar valores acumulados existe o <code>$sum</code> — este último, dentro do <code>$project</code>, soma os elementos de um array.</p>
+<p>Um detalhe que confunde: um campo cujo valor é um <strong>texto</strong> sem <code>$</code> não é expressão, é literal. <code>{ x: "abc" }</code> cria um campo <code>x</code> com o texto "abc". Já <code>{ x: "$nome" }</code> copia o campo <code>nome</code>. E se o campo não existir, o resultado é... nada: o campo <code>x</code> simplesmente não aparece na saída, sem erro.</p>
+</div>
+
+<hr>
+
+<h2>Referência rápida do <code>$project</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que consegue</th><th>Observação</th></tr>
+<tr><td><code>{ nome: 1, idade: 1 }</code></td><td>só esses campos, mais o <code>_id</code></td><td>modo inclusão</td></tr>
+<tr><td><code>{ tags: 0, vip: 0 }</code></td><td>todos, menos esses</td><td>modo exclusão</td></tr>
+<tr><td><code>{ _id: 0, nome: 1 }</code></td><td>só <code>nome</code></td><td>única mistura permitida</td></tr>
+<tr><td><code>{ cliente: "$nome" }</code></td><td>copia <code>nome</code> para <code>cliente</code></td><td>renomear</td></tr>
+<tr><td><code>{ dobro: { $multiply: ["$idade", 2] } }</code></td><td>campo calculado</td><td>expressão</td></tr>
+<tr><td><code>{ total: { $sum: "$itens.preco" } }</code></td><td>soma os elementos do array</td><td>só como expressão, não como acumulador</td></tr>
+<tr><td><code>{}</code></td><td>nada — devolve tudo igual</td><td>estágio inútil</td></tr>
+<tr><td><code>{ nome: true }</code> / <code>{ tags: false }</code></td><td>o mesmo que 1 e 0</td><td>aceito, mas o guia usa números</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Problema no relatório</th><th>Estágio certo</th></tr>
+<tr><td>o grupo se chama <code>_id</code></td><td><code>$project</code> com <code>cidade: "$_id"</code> e <code>_id: 0</code></td></tr>
+<tr><td>média com 16 casas</td><td><code>$project</code> com <code>$round</code></td></tr>
+<tr><td>campo que não deveria aparecer</td><td><code>$project</code> com <code>0</code> nesse campo</td></tr>
+<tr><td>falta um campo com conta</td><td><code>$project</code> com expressão</td></tr>
+<tr><td>documento grande demais na resposta</td><td><code>$project</code> no fim do pipeline</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>{ $project: { nome: 1, idade: 1 } }</code> faz com o campo <code>cidade</code>?</p><label><input type="radio" name="q1"> mantém, porque não foi citado</label><label><input type="radio" name="q1"> remove, porque o projeto é de inclusão</label><label><input type="radio" name="q1"> transforma em <code>null</code></label><label><input type="radio" name="q1"> duplica em <code>_id</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual é a única mistura de <code>1</code> e <code>0</code> que o <code>$project</code> aceita?</p><label><input type="radio" name="q2"> <code>1</code> e <code>0</code> em acumuladores diferentes</label><label><input type="radio" name="q2"> <code>1</code> e <code>0</code> no mesmo campo</label><label><input type="radio" name="q2"> incluir campos e excluir o <code>_id</code></label><label><input type="radio" name="q2"> nenhuma; é sempre proibido</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Para transformar <code>nome</code> em <code>cliente</code> e criar <code>total</code> com a soma de um array, o que você escreve?</p><label><input type="radio" name="q3"> <code>{ cliente: "$nome", total: { $sum: "$itens.preco" } }</code></label><label><input type="radio" name="q3"> <code>{ cliente: "nome", total: "$itens.preco" }</code></label><label><input type="radio" name="q3"> <code>{ $rename: { nome: "cliente" }, $sum: "$itens.preco" }</code></label><label><input type="radio" name="q3"> <code>{ cliente: { $nome: 1 }, total: 1 }</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.aggregate([ { <input data-answer="$project">: { _id: 0, nome: 1 } } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$project</code> monta o documento de saída: escolhe campos, renomeia e calcula. Não muda a quantidade de documentos nem altera a coleção.</li>
+  <li><code>1</code> <strong>inclui</strong>; <code>0</code> <strong>exclui</strong>; os dois modos não se misturam, com a exceção do <code>_id</code>.</li>
+  <li>O <code>_id</code> vem por padrão no modo de inclusão; tire-o com <code>_id: 0</code> quando ele for ruído.</li>
+  <li>Renomear é dar um caminho como valor: <code>cliente: "$nome"</code>.</li>
+  <li>Campo calculado é expressão: <code>$multiply</code>, <code>$add</code>, <code>$concat</code>, <code>$round</code>, <code>$ifNull</code>. Texto com <code>$</code> é campo; sem <code>$</code> é literal.</li>
+  <li>Depois do <code>$group</code>, o <code>$project</code> troca <code>_id</code> por um nome decente e arredonda as contas.</li>
+  <li>O <code>$project</code> da agregação é mais poderoso que a projeção do <code>find()</code>: só ele calcula e renomeia.</li>
+  <li>Projete no <strong>fim</strong> do pipeline, depois do <code>$match</code> e do <code>$group</code>; o <code>$project</code> não usa índice e cada expressão custa CPU por documento.</li>
+  <li>Campo que não existe, referenciado numa expressão, não aparece na saída e não dá erro — o silêncio de sempre.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

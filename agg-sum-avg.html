@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $sum, $avg, $min e $max — os acumuladores | Guia MongoDB</title>
+<meta name="description" content="$sum, $avg, $min e $max no MongoDB: contar, somar valores, tirar média e achar o maior e o menor por grupo, com saídas reais e os erros explicados em português.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$sum, $avg, $min, $max</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já sabe separar as fichas em pilhas (<a href="agg-group.html">$group</a>), mas pilha sem conta não paga boleto. Ela precisa dos números: <em>"quanto vale o meu estoque?"</em>, <em>"qual o preço médio das camisetas?"</em>, <em>"qual o produto mais caro e o mais barato?"</em>. Na planilha, essas eram quatro funções decoradas: <strong>SOMA</strong>, <strong>MÉDIA</strong>, <strong>MÍNIMO</strong> e <strong>MÁXIMO</strong>. No MongoDB, são quatro <strong>acumuladores</strong> — o mesmo quarteto, com a diferença de que aqui eles rodam no servidor e sabem trabalhar por grupo. E, como todo acumulador, têm regras silenciosas que já fizeram muita gente somar zero sem perceber.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A diferença entre <code>$sum: 1</code> (contar) e <code>$sum: "$campo"</code> (somar valores).</li>
+  <li>A anatomia dos quatro acumuladores e o que cada um devolve.</li>
+  <li>Somar dinheiro, peças e idades, e por que a resposta vem em <code>int</code> ou <code>double</code>.</li>
+  <li><code>$avg</code>: a média com dízima (<code>28.266666666666666</code>) e como arredondar.</li>
+  <li><code>$min</code> e <code>$max</code>, inclusive com textos (ordem alfabética).</li>
+  <li>Quem entra na conta: valores não numéricos e campos ausentes são <strong>ignorados</strong>.</li>
+  <li>O caso do array: por que <code>$sum: "$itens.qtd"</code> dá <code>0</code> dentro do <code>$group</code>.</li>
+  <li>Acumulador com conta dentro: <code>$sum: { $multiply: […] }</code>.</li>
+  <li>O cuidado com dinheiro: <code>0.1 + 0.2</code> não é <code>0.3</code>.</li>
+  <li>Os três tropeços reais desta aula, com a mensagem do servidor.</li>
+</ul>
+</div>
+
+<p>As saídas abaixo foram colhidas no <strong>MongoDB 8.0.4</strong> com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (<code>ana@notebook</code>). Os preços da loja são <code>49.9</code> (Camiseta), <code>29.9</code> (Caneca) e <code>5</code> (Adesivo); os estoques são <code>10</code>, <code>0</code> e <code>100</code>.</p>
+
+<hr>
+
+<h2>1. A ideia: as quatro colunas do relatório</h2>
+
+<p>Pense no caderno de contas da loja. A Ana escreve os valores de uma coluna e, embaixo, quatro anotações: o <strong>total</strong> (a soma), a <strong>média</strong> (o valor "típico"), o <strong>menor</strong> e o <strong>maior</strong>. Cada anotação responde a uma pergunta diferente, e todas usam a mesma lista de números — a diferença está <em>como</em> cada uma resume a lista.</p>
+
+<p>No MongoDB é igual, com um detalhe a mais: esses quatro não são obrigados a olhar a coleção inteira. Combinados com um <code>$group</code>, eles fazem a conta <strong>dentro de cada pilha</strong>: o total por categoria, a média por cidade, o maior preço por fornecedor. É isso que transforma uma lista de fichas num relatório.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na planilha</th><th>No MongoDB</th><th>Resposta para os produtos</th></tr>
+<tr><td><code>=SOMA(B2:B4)</code></td><td><code>total: { $sum: "$preco" }</code></td><td><code>84.8</code></td></tr>
+<tr><td><code>=CONT.VALORES(B2:B4)</code></td><td><code>n: { $sum: 1 }</code></td><td><code>3</code></td></tr>
+<tr><td><code>=MÉDIA(B2:B4)</code></td><td><code>media: { $avg: "$preco" }</code></td><td><code>28.266666666666666</code></td></tr>
+<tr><td><code>=MÍNIMO(B2:B4)</code> / <code>=MÁXIMO(B2:B4)</code></td><td><code>{ $min: "$preco" }</code> / <code>{ $max: "$preco" }</code></td><td><code>5</code> / <code>49.9</code></td></tr>
+</table>
+</div>
+
+<p>Repare que todos os quatro aparecem <strong>dentro</strong> de um <code>$group</code>, como valor de um campo que você batiza. Eles não são estágios: são acumuladores. Essa palavra importa. Um estágio transforma a lista inteira; um acumulador <em>acumula</em> um valor por grupo, documento a documento, e só no fim entrega o resultado.</p>
+
+<hr>
+
+<h2>2. <code>$sum: 1</code> conta; <code>$sum: "$campo"</code> soma</h2>
+
+<p>O mesmo operador tem dois usos, e confundi-los é o primeiro tropeço de quem chega. Veja os dois lado a lado, na mesma coleção:</p>
+
+<pre class="file" data-file="duas-somas.js">// contar documentos: soma 1 por documento
+db.produtos.aggregate([ { $group: { _id: null, n: { $sum: 1 } } } ])
+
+// somar o valor de um campo: soma o estoque de cada documento
+db.produtos.aggregate([ { $group: { _id: null, pecas: { $sum: "$estoque" } } } ])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([ { $group: { _id: null, n: { $sum: 1 } } } ])
+[ { _id: null, n: 3 } ]
+loja> db.produtos.aggregate([ { $group: { _id: null, pecas: { $sum: "$estoque" } } } ])
+[ { _id: null, pecas: 110 } ]</pre>
+
+<p><code>$sum: 1</code> é um contador: cada documento vale 1. <code>$sum: "$estoque"</code> é uma soma de verdade: cada documento vale o que o campo dele valer — 10, 0 e 100, total 110. Se você escrever <code>$sum: "$estoque"</code> esperando contar produtos, vai receber 110 e achar que o MongoDB enlouqueceu.</p>
+
+<div class="tip">
+<strong>A regra de bolso</strong>
+<p>Número solto (<code>1</code>) conta documentos. Texto com <code>$</code> (<code>"$campo"</code>) soma valores. Se o campo não for numérico, ele é ignorado — o que dá <code>0</code> quando nenhum documento contribui (seção 7).</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:pecas: 100 cmd:\$estoque semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo conta os produtos por categoria. Troque a conta para <strong>somar o estoque</strong> de cada categoria: a saída tem de ter <code>pecas: 100</code> no grupo <code>casa</code> (os 10 da Camiseta não entram ali). Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([ { $group: { _id: "$categoria", total: { $sum: 1 } } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([ { $group: { _id: "$categoria", pecas: { $sum: "$estoque" } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>3. A anatomia dos quatro acumuladores</h2>
+
+<p>Os quatro se escrevem do mesmo jeito: um objeto com <strong>um</strong> operador e o valor que ele deve acumular. O valor pode ser um número fixo, um caminho de campo ou uma expressão.</p>
+
+<pre class="file" data-file="quatro.js">db.produtos.aggregate([
+  { $group: {
+      _id: "$categoria",
+      n:     { $sum: 1 },
+      total: { $sum: "$preco" },
+      media: { $avg: "$preco" },
+      menor: { $min: "$preco" },
+      maior: { $max: "$preco" }
+  } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$sum</dt><dd><strong>soma</strong>. Com <code>1</code>, conta documentos; com <code>"$campo"</code>, soma os valores numéricos daquele campo. Ignora o que não for número.</dd>
+  <dt>$avg</dt><dd><strong>média</strong> (<em>average</em>): soma os valores numéricos e divide pela <strong>quantidade de valores numéricos</strong> — não pela quantidade de documentos. Sem nenhum número, devolve <code>null</code>.</dd>
+  <dt>$min</dt><dd><strong>menor</strong> valor do grupo. Funciona com números, textos (ordem alfabética) e datas.</dd>
+  <dt>$max</dt><dd><strong>maior</strong> valor do grupo. Mesma regra do <code>$min</code>, do outro lado.</dd>
+  <dt>n, total, media, menor, maior</dt><dd>os <strong>nomes de saída</strong>, escolhidos por você. Cada um vira um campo do documento do grupo; o mesmo campo não pode receber dois acumuladores (seção "Quando dá errado").</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $group: {
+...       _id: "$categoria",
+...       n:     { $sum: 1 },
+...       total: { $sum: "$preco" },
+...       media: { $avg: "$preco" },
+...       menor: { $min: "$preco" },
+...       maior: { $max: "$preco" }
+...   } }
+... ])
+[
+  {
+    _id: 'roupa',
+    n: 1,
+    total: 49.9,
+    media: 49.9,
+    menor: 49.9,
+    maior: 49.9
+  },
+  {
+    _id: 'casa',
+    n: 2,
+    total: 34.9,
+    media: 17.45,
+    menor: 5,
+    maior: 29.9
+  }
+]</pre>
+
+<p>(A ordem dos grupos muda de uma execução para outra — repare que na sua tela o <code>casa</code> pode vir primeiro. Quem ordena é o <code>$sort</code>, nunca o <code>$group</code>.)</p>
+
+<p>Leia o grupo <code>casa</code>: dois produtos, preços 29,90 e 5,00. A soma é 34,90; a média é 17,45 (34,90 dividido por 2); o menor é 5 e o maior é 29,90. O grupo <code>roupa</code> tem um produto só, e por isso a soma, a média, o menor e o maior são todos iguais — 49,90. Isso não é erro: é o que acontece quando o grupo tem um elemento.</p>
+
+<hr>
+
+<h2>4. <code>$sum</code>: somando dinheiro e peças</h2>
+
+<p>A soma é o acumulador mais usado, e o mais fácil de ler. No total da loja, os três preços somam 84,80; os estoques somam 110 peças:</p>
+
+<pre class="file" data-file="receita.js">db.produtos.aggregate([
+  { $group: { _id: null, receita: { $sum: "$preco" }, pecas: { $sum: "$estoque" } } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $group: { _id: null, receita: { $sum: "$preco" }, pecas: { $sum: "$estoque" } } }
+... ])
+[ { _id: null, receita: 84.8, pecas: 110 } ]</pre>
+
+<p>Repare no formato dos números: <code>84.8</code> e <code>110</code>. Os dois são números, mas de <strong>tipos diferentes</strong> no BSON: <code>110</code> é inteiro (<code>int</code>) e <code>84.8</code> é decimal (<code>double</code>), porque os preços foram gravados com ponto. A soma respeita o tipo dos dados: se todos os valores são inteiros, o resultado é inteiro; se algum é <code>double</code>, o resultado é <code>double</code>. Isso importa quando você compara <code>110</code> com <code>110.0</code> — em JavaScript, os dois são "o mesmo número"; no BSON, são tipos diferentes (aula <a href="tipos-bson.html">Tipos de Dados</a>).</p>
+
+<hr>
+
+<h2>5. <code>$avg</code>: a média e a dízima</h2>
+
+<p>A média é a soma dividida pela quantidade. Com três preços (49,90, 29,90 e 5,00), a conta é 84,80 ÷ 3, que não dá um número redondo:</p>
+
+<pre class="file" data-file="media.js">db.produtos.aggregate([
+  { $group: { _id: null, media: { $avg: "$preco" } } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $group: { _id: null, media: { $avg: "$preco" } } }
+... ])
+[ { _id: null, media: 28.266666666666666 } ]</pre>
+
+<p>Dezesseis casas decimais. O MongoDB não arredonda nada por conta própria: ele guarda e mostra o <code>double</code> inteiro. Para um relatório, você arredonda no estágio seguinte, com <code>$project</code> e o operador <code>$round</code> (aula <a href="agg-project.html">$project</a>):</p>
+
+<pre class="file" data-file="arredondar.js">db.produtos.aggregate([
+  { $group: { _id: null, media: { $avg: "$preco" } } },
+  { $project: { _id: 0, media: { $round: ["$media", 2] } } }
+])</pre>
+
+<p>Aí a saída fica <code>[ { media: 28.27 } ]</code> — dois centavos de arredondamento, do jeito que a Ana espera ver no relatório. Arredondar é decisão de <strong>apresentação</strong>, e por isso mora no <code>$project</code>, não no <code>$group</code>.</p>
+
+<p>Um caso de borda que confunde: a média de <strong>zero</strong> valores numéricos não é zero, é <code>null</code>. Se o filtro deixou passar documentos sem o campo, ou só com textos, o <code>$avg</code> devolve <code>null</code> — e <code>null</code> no relatório costuma virar célula vazia. Já o <code>$sum</code>, no mesmo caso, devolve <code>0</code>. Guarde a diferença: <strong>soma vazia é 0; média vazia é null</strong>.</p>
+
+<div class="trymongosh" data-goal="outre:media: 17\.45 cmd:\$avg semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo conta os produtos por categoria. Troque a conta para a <strong>média de preço</strong> de cada categoria: o grupo <code>casa</code> tem de sair com <code>media: 17.45</code> (29,90 e 5,00). Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([ { $group: { _id: "$categoria", total: { $sum: 1 } } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([ { $group: { _id: "$categoria", media: { $avg: "$preco" } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>6. <code>$min</code> e <code>$max</code>: o menor e o maior</h2>
+
+<p>Esses dois não fazem conta: eles <strong>comparam</strong> e guardam o vencedor. Com números, a comparação é a óbvia. Com textos, é a ordem alfabética — o que às vezes surpreende:</p>
+
+<pre class="file" data-file="minmax.js">db.produtos.aggregate([
+  { $group: { _id: null, menor: { $min: "$preco" }, maior: { $max: "$preco" } } }
+])
+
+db.usuarios.aggregate([
+  { $group: { _id: null, primeiro: { $min: "$cidade" }, ultimo: { $max: "$cidade" } } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $group: { _id: null, menor: { $min: "$preco" }, maior: { $max: "$preco" } } }
+... ])
+[ { _id: null, menor: 5, maior: 49.9 } ]
+loja> db.usuarios.aggregate([
+...   { $group: { _id: null, primeiro: { $min: "$cidade" }, ultimo: { $max: "$cidade" } } }
+... ])
+[ { _id: null, primeiro: 'Rio de Janeiro', ultimo: 'São Paulo' } ]</pre>
+
+<p>"Rio de Janeiro" vem antes de "São Paulo" porque o R vem antes do S. O <code>$min</code> e o <code>$max</code> de textos comparam letra por letra, respeitando maiúsculas e minúsculas (a ordem do BSON: maiúsculas antes das minúsculas, e acentos depois das letras sem acento). Por isso eles servem bem para achar o primeiro e o último de uma lista de nomes, mas não para "o mais importante" — importância não é ordem alfabética.</p>
+
+<p>E, no caso mais comum da loja, eles respondem "qual é o produto mais caro?" quando usados com um <code>$sort</code> e um <code>$limit</code>, ou diretamente com <code>$max</code> quando você quer só o número. Note que o <code>$max</code> devolve <strong>o valor</strong>, não o documento: para saber <em>qual</em> produto custa 49,90, você precisa de outro pipeline (o grupo por nome).</p>
+
+<hr>
+
+<h2>7. Quem entra na conta: não números são ignorados</h2>
+
+<p>Os quatro acumuladores só consideram <strong>valores numéricos</strong>. Texto, <code>true</code>/<code>false</code>, <code>null</code> e campo ausente ficam de fora. Veja o que acontece ao somar um campo booleano (<code>vip</code>, que só a Ana tem):</p>
+
+<pre class="file" data-file="ignorados.js">db.usuarios.aggregate([
+  { $group: { _id: null, soma: { $sum: "$vip" }, media: { $avg: "$vip" } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $group: { _id: null, soma: { $sum: "$vip" }, media: { $avg: "$vip" } } }
+... ])
+[ { _id: null, soma: 0, media: null } ]</pre>
+
+<p>Três documentos, nenhum valor numérico em <code>vip</code>: a soma é <strong>0</strong> e a média é <strong>null</strong>. Nenhum erro, nenhum aviso. Se você esperava "1" (a Ana é vip), a explicação é que <code>true</code> não é número — para contar booleanos, use <code>$sum: 1</code> com um <code>$match</code> antes.</p>
+
+<p>O caso mais educativo é o do campo que <strong>falta em alguns documentos</strong>. Crie a coleção de notas abaixo para ver com os próprios olhos:</p>
+
+<pre class="file" data-file="notas.js">db.notas.drop()
+db.notas.insertMany([ { _id: 1, nota: 10 }, { _id: 2, nota: 8 }, { _id: 3 } ])
+db.notas.aggregate([
+  { $group: { _id: null, media: { $avg: "$nota" }, soma: { $sum: "$nota" }, n: { $sum: 1 } } }
+])</pre>
+
+<pre class="term">loja> db.notas.drop()
+true
+loja> db.notas.insertMany([ { _id: 1, nota: 10 }, { _id: 2, nota: 8 }, { _id: 3 } ])
+{ acknowledged: true, insertedIds: { '0': 1, '1': 2, '2': 3 } }
+loja> db.notas.aggregate([
+...   { $group: { _id: null, media: { $avg: "$nota" }, soma: { $sum: "$nota" }, n: { $sum: 1 } } }
+... ])
+[ { _id: null, media: 9, soma: 18, n: 3 } ]</pre>
+
+<p>Olhe bem: <code>n: 3</code> (três documentos), mas <code>media: 9</code>. Se a média fosse 18 ÷ 3, daria 6. O <code>$avg</code> dividiu por <strong>2</strong>, porque só dois documentos tinham <code>nota</code> numérica. Esse é o comportamento correto e é a maior fonte de divergência entre um relatório do MongoDB e uma planilha: a planilha trata célula vazia como zero; o MongoDB <strong>ignora</strong> a célula vazia. Se a regra da loja é "sem nota = zero", você precisa de <code>$ifNull</code> no lugar certo, e não de reclamar do <code>$avg</code>.</p>
+
+<div class="warning">
+<strong>Média é do que existe, não do que deveria existir</strong>
+<p>Antes de publicar uma média, conte: use <code>n: { $sum: 1 }</code> ao lado de <code>$avg</code>. Se <code>n</code> não for o número que você esperava, há documentos sem o campo — e a média está sendo calculada sobre menos gente do que você imagina.</p>
+</div>
+
+<hr>
+
+<h2>8. O caso do array: <code>$sum</code> de array dá <code>0</code></h2>
+
+<p>Agora o tropeço que derruba quase todo mundo. Os pedidos da loja têm os itens num <strong>array</strong>:</p>
+
+<pre class="file" data-file="array.js">db.pedidos.aggregate([
+  { $group: { _id: null, itens: { $sum: "$itens.qtd" } } }
+])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $group: { _id: null, itens: { $sum: "$itens.qtd" } } }
+... ])
+[ { _id: null, itens: 0 } ]</pre>
+
+<p>Dois pedidos com 1 e 2 unidades deveriam dar 3. Deu zero. O motivo: <code>"$itens.qtd"</code> aponta para um <strong>array</strong> de valores (<code>[1]</code> e <code>[2]</code>), e o <code>$sum</code> do <code>$group</code> ignora array — ele só soma o que é número "solto". É diferente do <code>$sum</code> usado como <strong>expressão</strong>, dentro de <code>$project</code>, onde ele soma os elementos do array (aula <a href="agg-project.html">$project</a>). Mesmo nome, dois comportamentos, dependendo do lugar onde aparece.</p>
+
+<p>Para somar dentro de arrays num pipeline, o caminho é desmembrar primeiro com <code>$unwind</code> (aula mais adiante no nível 2) ou usar <code>$project</code> com uma expressão que soma o array por documento. E, se o array tiver <strong>dois</strong> números que precisam ser multiplicados (quantidade × preço), aí é <code>$unwind</code> mesmo:</p>
+
+<pre class="file" data-file="array-multiply.js">db.pedidos.aggregate([
+  { $group: { _id: null, v: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } }
+])</pre>
+
+<pre class="out">MongoServerError: PlanExecutor error during aggregation :: caused by :: only numbers are allowed in an $multiply expression</pre>
+
+<p>A mensagem é longa e assustadora, mas a última parte diz tudo: "só números são permitidos numa expressão <code>$multiply</code>". O array não é número. Esse erro está explicado na seção "Quando dá errado"; o conserto é o <code>$unwind</code> antes da conta.</p>
+
+<hr>
+
+<h2>9. Acumulador com conta dentro</h2>
+
+<p>O valor do acumulador não precisa ser um campo cru: pode ser uma <strong>expressão</strong>, que o MongoDB calcula em cada documento antes de acumular. Um exemplo útil para a loja é o valor do estoque em reais — quantidade vezes preço, por produto:</p>
+
+<pre class="file" data-file="valor-estoque.js">db.produtos.aggregate([
+  { $group: { _id: null, valor: { $sum: { $multiply: ["$estoque", "$preco"] } } } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $group: { _id: null, valor: { $sum: { $multiply: ["$estoque", "$preco"] } } } }
+... ])
+[ { _id: null, valor: 999 } ]</pre>
+
+<p>A conta: 10 × 49,90 = 499; 0 × 29,90 = 0; 100 × 5 = 500. Total 999. Repare na estrutura: o <code>$sum</code> recebe <strong>um objeto</strong> que é a expressão <code>$multiply</code> com um array de dois operandos. Cada documento é transformado pela expressão e o resultado entra na soma. Funciona com <code>$add</code>, <code>$subtract</code>, <code>$divide</code>, <code>$cond</code> — qualquer expressão de agregação.</p>
+
+<p>Isso resolve o caso "os campos são escalares" (estoque e preço, um de cada por produto). No caso dos pedidos, em que quantidade e preço estão <strong>dentro de um array</strong>, a expressão encontraria arrays — e é por isso que o erro da seção 8 aparece. A ordem de aprendizado não é acidente: arrays pedem <code>$unwind</code>, que vem depois.</p>
+
+<div class="trymongosh" data-goal="outre:maior: 29\.9, menor: 5 cmd:\$max semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo conta os produtos por categoria. Troque a conta para trazer, em cada categoria, <strong>o maior e o menor preço</strong> (campos <code>maior</code> e <code>menor</code>): o grupo <code>casa</code> tem de sair com <code>maior: 29.9, menor: 5</code>. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([ { $group: { _id: "$categoria", total: { $sum: 1 } } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([ { $group: { _id: "$categoria", maior: { $max: "$preco" }, menor: { $min: "$preco" } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>10. O custo: dinheiro, memória e tipos</h2>
+
+<p>Três cuidados que separam um relatório amador de um de verdade:</p>
+
+<p><strong>1. Dinheiro em <code>double</code> mente.</strong> Os computadores guardam decimais em binário, e alguns valores não têm representação exata. A prova, rodada no servidor:</p>
+
+<pre class="file" data-file="float.js">db.produtos.aggregate([ { $project: { _id: 0, x: { $add: [0.1, 0.2] } } } ])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([ { $project: { _id: 0, x: { $add: [0.1, 0.2] } } } ])
+[
+  { x: 0.30000000000000004 },
+  { x: 0.30000000000000004 },
+  { x: 0.30000000000000004 }
+]</pre>
+
+<p>Três documentos porque o <code>$project</code> não agrupa — ele transforma cada um. O valor é o mesmo: <code>0.30000000000000004</code>, e não <code>0.3</code>. Em relatório de vendas, esse resíduo aparece como centavo perdido. As saídas honestas: guardar <strong>centavos em inteiro</strong> (4990 em vez de 49,90) e dividir só na hora de mostrar, ou usar <code>Decimal128</code>, um tipo do BSON feito para dinheiro, que não tem esse erro. Ambas as escolhas têm custo: inteiro exige conversão em todo lugar; <code>Decimal128</code> é mais lento e não aceita as contas normais do JavaScript sem conversão.</p>
+
+<p><strong>2. Memória é por grupo.</strong> O <code>$group</code> mantém um acumulador por grupo na memória. Somar 5 mil documentos em 3 grupos é barato; somar 5 milhões em 500 mil grupos pode estourar o teto de <strong>100 MB</strong> por estágio (<code>internalQueryMaxBlockingSortMemoryUsageBytes</code> = 104857600) e obrigar o uso de disco — que, desde o MongoDB 6.0, acontece sozinho (<code>allowDiskUseByDefault: true</code>) e é lento.</p>
+
+<p><strong>3. O acumulador não usa índice.</strong> Como todo o <code>$group</code>, essas contas trabalham sobre o que o <code>$match</code> deixou passar. Filtrar antes não é estilo: é o que impede a soma de percorrer a coleção inteira para depois jogar fora.</p>
+
+<div class="note">
+<strong>Qual acumulador para qual pergunta</strong>
+<p>"Quantos?" → <code>$sum: 1</code>. "Quanto soma?" → <code>$sum: "$campo"</code>. "Qual o valor típico?" → <code>$avg</code>. "Qual o extremo?" → <code>$min</code> ou <code>$max</code>. "Quais são todos?" → <code>$push</code> (aula <a href="agg-group.html">$group</a>). Se a pergunta tiver "por", o <code>_id</code> do grupo é o "por".</p>
+</div>
+
+<hr>
+
+<h2>Quando dá errado</h2>
+
+<p>Mensagens reais, colhidas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4.</p>
+
+<div class="cenario">
+<strong>Erro 1 — dois acumuladores no mesmo campo</strong>
+<p>Cada nome de saída recebe <strong>um</strong> acumulador. Tentar somar e tirar média no mesmo campo é recusado:</p>
+<pre class="file" data-file="errado1.js">db.produtos.aggregate([ { $group: { _id: null, t: { $sum: 1, $avg: 1 } } } ])</pre>
+<pre class="out">MongoServerError: The field 't' must specify one accumulator: t: { $sum: 1, $avg: 1 }</pre>
+<p>"O campo 't' tem de especificar um acumulador". O MongoDB repete o trecho problemático para você achar o lugar. O conserto é dar dois nomes:</p>
+<pre class="file" data-file="certo1.js">db.produtos.aggregate([ { $group: { _id: null, n: { $sum: 1 }, media: { $avg: "$preco" } } } ])</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — multiplicar arrays</strong>
+<p>O erro da seção 8, na íntegra. Ele acontece quando a expressão encontra um array onde esperava número:</p>
+<pre class="file" data-file="errado2.js">db.pedidos.aggregate([ { $group: { _id: null, v: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } } ])</pre>
+<pre class="out">MongoServerError: PlanExecutor error during aggregation :: caused by :: only numbers are allowed in an $multiply expression</pre>
+<p>Traduzindo: "erro do executor do plano durante a agregação, causado por: só números são permitidos numa expressão <code>$multiply</code>". As três partes: <em>PlanExecutor</em> é quem executa o pipeline; <em>caused by</em> aponta a causa; o resto é a regra violada. Como o erro só aparece quando o pipeline <strong>roda</strong> (e não na hora de ler a sintaxe), ele vem com esse prefixo. O conserto é desmembrar antes com <code>$unwind: "$itens"</code> e só então multiplicar <code>"$itens.qtd"</code> por <code>"$itens.preco"</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — nome de campo errado: zero silencioso</strong>
+<p>Este não tem mensagem de erro, e é o pior dos três. Basta uma letra a mais no caminho do campo:</p>
+<pre class="file" data-file="errado3.js">db.produtos.aggregate([ { $group: { _id: null, t: { $sum: "$prezo" } } } ])</pre>
+<pre class="out">[ { _id: null, t: 0 } ]</pre>
+<p><code>prezo</code> não existe (o certo é <code>preco</code>). O <code>$sum</code> não acha nenhum valor numérico e devolve <strong>0</strong>, como se a loja não tivesse vendido nada. Numa soma de dinheiro, esse zero pode ir direto para o relatório do dono. A defesa: confira os nomes com <code>findOne()</code> (aula <a href="findOne.html">findOne()</a>) e desconfie de qualquer total que dê zero quando a coleção tem documentos. O <code>$avg</code> com o mesmo erro devolve <code>null</code>; o <code>$max</code> devolve <code>null</code>; só o <code>$sum</code> devolve zero — e zero parece um resultado válido.</p>
+</div>
+
+<hr>
+
+<h2>Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Acumulador</th><th>Devolve</th><th>Documentos sem números</th><th>Campo errado</th></tr>
+<tr><td><code>{ $sum: 1 }</code></td><td>quantidade de documentos</td><td><code>0</code></td><td>—</td></tr>
+<tr><td><code>{ $sum: "$campo" }</code></td><td>soma dos números</td><td><code>0</code></td><td><code>0</code> (silencioso)</td></tr>
+<tr><td><code>{ $avg: "$campo" }</code></td><td>média dos números</td><td><code>null</code></td><td><code>null</code> (silencioso)</td></tr>
+<tr><td><code>{ $min: "$campo" }</code></td><td>o menor valor</td><td><code>null</code></td><td><code>null</code> (silencioso)</td></tr>
+<tr><td><code>{ $max: "$campo" }</code></td><td>o maior valor</td><td><code>null</code></td><td><code>null</code> (silencioso)</td></tr>
+<tr><td><code>{ $sum: { $multiply: […] } }</code></td><td>soma de uma conta por documento</td><td><code>0</code></td><td>erro, se algum operando for array</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Use</th><th>Não use</th></tr>
+<tr><td>contar documentos do grupo</td><td><code>$sum: 1</code></td><td><code>$sum: "$algumCampo"</code></td></tr>
+<tr><td>somar dinheiro</td><td>centavos em <code>int</code> ou <code>Decimal128</code></td><td><code>double</code> para valores finais</td></tr>
+<tr><td>média com campo faltando</td><td><code>$ifNull</code> antes, se vazio valer zero</td><td>achar que o <code>$avg</code> conta o vazio</td></tr>
+<tr><td>somar números dentro de array</td><td><code>$unwind</code> antes</td><td><code>$sum</code> direto no array</td></tr>
+<tr><td>mostrar com 2 casas</td><td><code>$project</code> + <code>$round</code></td><td>esperar que o servidor arredonde</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="1"><p class="mc-q">1. Qual é a diferença entre <code>$sum: 1</code> e <code>$sum: "$estoque"</code>?</p><label><input type="radio" name="q1"> o primeiro conta documentos; o segundo soma os valores do campo</label><label><input type="radio" name="q1"> o primeiro soma valores; o segundo conta documentos</label><label><input type="radio" name="q1"> os dois somam, mas o segundo ignora textos</label><label><input type="radio" name="q1"> não há diferença quando o grupo é <code>_id: null</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Numa coleção de três documentos em que só dois têm o campo <code>nota</code> (10 e 8), qual o resultado de <code>{ $avg: "$nota" }</code>?</p><label><input type="radio" name="q2"> <code>6</code></label><label><input type="radio" name="q2"> <code>18</code></label><label><input type="radio" name="q2"> <code>9</code></label><label><input type="radio" name="q2"> <code>null</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. Por que <code>{ $sum: "$itens.qtd" }</code> dentro do <code>$group</code> devolve <code>0</code> num pedido com itens?</p><label><input type="radio" name="q3"> porque <code>$sum</code> só aceita números inteiros</label><label><input type="radio" name="q3"> porque o valor do caminho é um array, e o <code>$sum</code> do grupo ignora arrays</label><label><input type="radio" name="q3"> porque falta o <code>$unwind</code> obrigatório em todo pipeline</label><label><input type="radio" name="q3"> porque o <code>$group</code> não aceita caminhos de campo</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.aggregate([ { $group: { _id: "$categoria", media: { <input data-answer="$avg">: "$preco" } } } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$sum</code>, <code>$avg</code>, <code>$min</code> e <code>$max</code> são <strong>acumuladores</strong>: ficam dentro do <code>$group</code> e calculam por grupo.</li>
+  <li><code>$sum: 1</code> <strong>conta documentos</strong>; <code>$sum: "$campo"</code> <strong>soma valores</strong> numéricos.</li>
+  <li>O tipo do resultado segue os dados: inteiros dão <code>int</code>, qualquer decimal faz o resultado virar <code>double</code>.</li>
+  <li><code>$avg</code> divide pela quantidade de <strong>valores numéricos</strong> existentes — campo ausente não entra na conta — e devolve <code>null</code> quando não há nenhum.</li>
+  <li><code>$min</code> e <code>$max</code> comparam números, textos (ordem alfabética) e datas; devolvem o valor, não o documento.</li>
+  <li>Valores não numéricos são ignorados: somar booleanos dá <code>0</code>, e a média deles dá <code>null</code>.</li>
+  <li><code>$sum</code> de um caminho que aponta para <strong>array</strong> dá <code>0</code> no grupo; arrays pedem <code>$unwind</code> (ou <code>$project</code>, no caso de soma simples).</li>
+  <li>Acumuladores aceitam <strong>expressões</strong> como <code>{ $multiply: […] }</code>, mas só com números soltos.</li>
+  <li>Dinheiro em <code>double</code> acumula erro (<code>0.1 + 0.2 = 0.30000000000000004</code>): guarde centavos em inteiro ou use <code>Decimal128</code>.</li>
+  <li>Campo digitado errado não dá erro: <code>$sum</code> devolve <code>0</code> e os outros devolvem <code>null</code>. Confira o nome antes de confiar no total.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
