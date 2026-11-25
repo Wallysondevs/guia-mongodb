@@ -191,12 +191,15 @@ aula precisar mostrar o bloco, use `pre.term` com a saída do laboratório e mar
 
 ### 5.6 O shell
 
-Suportados: `use`, `show dbs`, `show databases`, `show collections`, `show tables`, `db`, `it`,
-`help`, `version`, `exit`, `quit`, `cls` (não limpa a tela: só não imprime nada), `print`,
-`printjson`, `sleep` (não dorme).
+Suportados: `use` (com a validação do real: `use` sem argumento e `use "loja"` dão
+`MongoshInvalidInputError`, §5.18), `show dbs`, `show databases`, `show collections`, `show tables`,
+`db`, `it`, `help`, `version`, `exit`, `quit`, `cls` (não limpa a tela: só não imprime nada), `print`,
+`printjson`, `sleep` (não dorme). `show` com argumento inválido (`show db`) também dá o erro do real.
 
 Não suportados: `show profile`, `show users`, `show roles`, `show logs`, `load`, `connect`, `Mongo`,
-`isInteractive`, `enableTelemetry`, `passwordPrompt`, `EJSON`, `loadBalanced`, `sp`.
+`isInteractive`, `enableTelemetry`, `passwordPrompt`, `EJSON`, `loadBalanced`, `sp`. E as formas de
+sair/ajuda com ponto ou chamada — `.exit`, `.help`, `exit(3)`, `db.help()`, `db.colecao.help()` —
+estão na §5.20.
 
 O `help` do simulador é **curto e próprio** (lista o que funciona aqui, em ~15 linhas). O do mongosh
 real é uma tabela de ~40 métodos com descrição; copiar aquilo para uma aula é legítimo, mas o texto
@@ -370,6 +373,123 @@ O `sparse` não é guardado no índice nem consultado na checagem de unicidade: 
 `nome` repetido, §5.5). Para `sparse`, mostre a saída do laboratório num `pre.term` e explique; não
 peça `sparse` numa meta.
 
+### 5.18 Corrigido nesta rodada (projeção com `_id: 0`, `$sum` de array, `db.colecao`, insert e shell)
+
+Tudo aqui foi medido no `mongod` 8.0.4 / `mongosh` 2.5.6 e agora bate com o real.
+
+**`_id: 0` junto com inclusão** (era o mais grave: a caixa da aula de projeção quebrava)
+
+| | |
+|---|---|
+| **Antes** | `db.usuarios.find({}, { _id: 0, nome: 1 })` funcionava, mas `db.usuarios.aggregate([{ $project: { _id: 0, nome: 1 } }])` dava `MongoServerError[Location31254]: Invalid $project :: caused by :: Cannot do exclusion on field _id in inclusion projection` |
+| **Real** | `[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]` nos dois casos |
+| **Agora** | igual ao real: `_id` é a exceção da regra, pode ser excluído de uma projeção de inclusão (e incluído numa de exclusão). Os outros campos continuam sem poder misturar: `{ nome: 1, idade: 0 }` segue dando `Cannot do exclusion on field idade in inclusion projection` |
+
+De quebra: `$project: {}` agora dá `Invalid $project :: caused by :: projection specification must
+have at least one field` (`[Location51272]`), como o real (antes devolvia o documento inteiro). E
+`{ _id: 1 }` continua devolvendo **só** o `_id`, como no laboratório.
+
+**`$sum`/`$avg`/`$min`/`$max` sobre caminho que atravessa array**
+
+| | |
+|---|---|
+| **Antes** | `db.pedidos.aggregate([{ $project: { _id: 0, cliente: 1, s: { $sum: '$itens.qtd' } } }])` → `s: 0` |
+| **Real** | `[ { cliente: 'Ana', s: 1 }, { cliente: 'Bruno', s: 2 } ]` |
+| **Agora** | igual ao real |
+
+A causa era o leitor de caminho: `$itens.qtd` devolvia `undefined` porque não atravessava o array.
+O ajuste vale só para esses quatro acumuladores: `$itens.qtd` vira `[1]`, e com **uma** expressão o
+servidor percorre o array. Com várias expressões (`$sum: ['$itens.qtd', 10]`) não percorre: dá `10`,
+que já era o valor certo. `$min`/`$max` também passaram a comparar qualquer tipo pela ordem do BSON —
+`$max: ['$itens.preco', 100]` → `[ 49.9 ]` (antes dava `100`) e `$min: '$tags'` → `'dev'` (antes dava
+`null`). O caso do relato com strings (`$sum: '$tags'`, tags sendo `['dev', 'leitura']`) dá `0` **nos
+dois** — ver §5.19.
+
+**`db.<colecao>` sozinho derrubava o simulador**
+
+| | |
+|---|---|
+| **Antes** | `loja> db.usuarios` → `MongoshSimError: o simulador do Guia MongoDB não reproduz db.usuarios.__mongosh()` (erro não capturado; a caixa toda falhava) |
+| **Real** | `loja.usuarios` |
+| **Agora** | `loja.usuarios` |
+
+Era o comando ensinado na aula do prompt. A formatação também ficou à prova de Proxy: se um objeto não
+tem representação própria, ela cai no formato genérico em vez de estourar.
+
+**`insertOne`/`insertMany` com valor que não é documento**
+
+| | |
+|---|---|
+| **Antes** | `db.t.insertOne('Ana')` → `Uncaught MongoInvalidArgumentError: Document to insert must be a plain object` |
+| **Real** | aceita e grava `{ '0': 'A', '1': 'n', '2': 'a', _id: ObjectId('…') }` (copia as propriedades do valor; `42` e `null` viram só `{ _id: … }`, `[1, 2]` vira `{ '0': 1, '1': 2, _id: … }`) |
+| **Agora** | igual ao real, com o `_id` no fim, como o servidor devolve |
+
+Mensagens de `insertMany` que estavam diferentes e agora são as do real:
+`insertMany([])` → `MongoInvalidArgumentError: Invalid BulkOperation, Batch cannot be empty` (antes o
+simulador **aceitava**) e `insertMany({ a: 1 })` → `MongoInvalidArgumentError: Argument "docs" must be
+an array of documents` (antes dizia só `documents must be an array`).
+
+O `insertMany` com `_id` repetido **continua** devolvendo uma linha (item 8 do relato): o real
+devolve `Uncaught:` + `MongoBulkWriteError: E11000 …` + `Result: BulkWriteResult { … }` +
+`Write Errors: [ WriteError { … } ]`, e deixa gravados os documentos anteriores ao erro. O simulador
+desfaz o lote inteiro. Isso está descrito na §5.5 e não mudou nesta rodada.
+
+**`use` e `show` validam como o shell de verdade**
+
+| comando | antes (simulador) | real e agora |
+|---|---|---|
+| `use "loja"` | aceitava e trocava o banco | `Uncaught MongoshInvalidInputError: [COMMON-10001] Invalid database name: "loja"` |
+| `use` | `Uncaught ReferenceError: use is not defined` | `Uncaught MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Mongo.use)` |
+| `show db` | `Uncaught:` + quebra de linha + `SyntaxError: Unexpected identifier 'db'` | `Uncaught MongoshInvalidInputError: [COMMON-10001] 'db' is not a valid argument for "show".` |
+| `show` | idem | `… 'undefined' is not a valid argument for "show".` |
+
+A regra do nome de banco é a do servidor: sem espaço, `"`, `$`, `/`, `\` e ponto — `use a.b` e
+`use a/b` dão `Invalid database name`. `use 1abc` e `use 'loja'` (aspas simples) são aceitos no real e
+aqui também. E `use` no banco em que já se está imprime `already on db loja` (antes dizia
+`switched to db loja`); `use admin` continua `switched to db admin`.
+
+### 5.19 O que o relato apontou e NÃO é diferença (medido no laboratório)
+
+Dois pontos do relato não se confirmaram no `mongosh` 2.5.6 com o `mongod` 8.0.4. Ficam registrados
+para ninguém "corrigir" o que já está certo.
+
+**O prefixo `[Location…]` existe no mongosh real.** O relato dizia que o real imprime
+`MongoServerError: Invalid $project :: caused by :: …`, sem colchete. O que sai de verdade:
+
+```
+loja> db.usuarios.aggregate([{ $project: { nome: 1, idade: 0 } }])
+Uncaught MongoServerError[Location31254]: Invalid $project :: caused by :: Cannot do exclusion on field idade in inclusion projection
+
+loja> db.usuarios.find({ idade: { $maior: 30 } })
+Uncaught MongoServerError[BadValue]: unknown operator: $maior
+```
+
+O simulador já imprime assim. O colchete traz o **código/codeName** do erro do servidor, e o mongosh só
+o omite quando o erro não tem esse campo — é o caso do `E11000` do `insertOne`, que sai
+`Uncaught MongoServerError: E11000 duplicate key error collection: …` nos dois. Ou seja: a regra é a
+mesma, o simulador está fiel, nada a mudar.
+
+**`$sum` de um array de strings dá `0` nos dois.** `db.usuarios.aggregate([{ $project: { _id: 0, nome:
+1, b: { $sum: '$tags' } } }])` → `b: 0` no laboratório **e** aqui (strings são ignoradas; só números
+somam). O que estava errado era `$sum` de um caminho que atravessa array de **números** (`$itens.qtd`),
+corrigido na §5.18.
+
+### 5.20 Sair e pedir ajuda: `.exit`, `.help`, `exit(3)`, `db.help()`, `db.colecao.help()`
+
+| comando | simulador | mongosh real |
+|---|---|---|
+| `.exit` | `Uncaught:` + quebra de linha + `SyntaxError: Unexpected token '.'` | sai do shell |
+| `.help` | o mesmo `SyntaxError` (com `Uncaught:` em outra linha) | tabela de comandos de REPL (`.break`, `.clear`, `.editor`, `.exit`, `.help`, `.load`, `.save`) |
+| `exit` / `quit()` | não imprime nada (mesma saída visível) e a sessão continua | encerra o mongosh |
+| `exit(3)` | `Uncaught ReferenceError: exit is not defined` | encerra com código 3 |
+| `db.help()` | `Uncaught TypeError: db.help is not a function` | tabela "Database Class" com ~40 métodos (`getMongo`, `getName`, `runCommand`, `adminCommand`, `aggregate`, `getSiblingDB`…) |
+| `db.usuarios.help()` | `Uncaught MongoshSimError: o simulador do Guia MongoDB não reproduz db.usuarios.help()` | tabela "Collection Class" com ~30 métodos |
+
+Nada disso é conteúdo de aula introdutória, e o simulador não pode "sair" (a caixa continuaria na
+página). O que a aula pode usar: `help` (sem ponto) imprime a ajuda curta do simulador e `version`
+imprime a versão. `exit`/`quit()` continuam aceitos e sem saída, o que é indistinguível do real numa
+transcrição. Se a aula quiser mostrar o `.help` de verdade, use `pre.term` com a saída do laboratório.
+
 ## 6. O que fazer quando a aula precisa de algo desta lista
 
 1. **Saída real, sempre**: se a aula precisa mostrar `explain()`, `$lookup`, `bulkWrite` ou o bloco
@@ -397,3 +517,8 @@ peça `sparse` numa meta.
   (a §5.17 apareceu ao rodar `tools/testar-missoes.js --todas` sobre a página `indice-unico.html`).
   Só a §5.16 foi corrigida no código (é o `TypeError` do real); as outras ficaram documentadas de
   propósito, porque corrigi-las mudaria saída em que páginas já publicadas se apoiam.
+- A rodada seguinte (relato do autor sobre `_id: 0`, `$sum`, prefixo de erro e nove itens de shell)
+  foi medida caso a caso no `mongod` 8.0.4 com o `mongosh` 2.5.6 do laboratório: o que se confirmou
+  está corrigido e descrito na §5.18; o que não se confirmou está na §5.19; o que ficou de fora
+  (bloco de `Write Errors` e as formas de ajuda/saída) está na §5.5 e na §5.20. Em cada caso
+  corrigido, a saída do simulador foi comparada com a do laboratório antes e depois.

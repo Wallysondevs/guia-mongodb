@@ -163,7 +163,11 @@
     if (valor instanceof Date) {
       return "ISODate('" + (isNaN(valor.getTime()) ? String(valor) : valor.toISOString()) + "')";
     }
-    if (typeof valor.__mongosh === "function") return valor.__mongosh();
+    if (typeof valor.__mongosh === "function") {
+      // um Proxy (db.usuarios, por exemplo) pode não ter representação própria:
+      // nesse caso segue para o formato genérico em vez de estourar.
+      try { return valor.__mongosh(); } catch (e) { /* cai no formatarContainer */ }
+    }
     if (valor instanceof RegExp) return String(valor);
     if (ctx.vistos.indexOf(valor) !== -1) return "[Circular *1]";
     return formatarContainer(ctx, valor, profundidade);
@@ -441,6 +445,34 @@
       atual = proximos;
     }
     return atual;
+  }
+
+  // Em expressão de agregação, "$itens.qtd" atravessa o array e vira [1, 2] — mesmo
+  // com um elemento só, vira [1] (o lerCaminho simples devolveria undefined).
+  // Usado pelos acumuladores $sum/$avg/$min/$max.
+  function lerCaminhoComArray(doc, caminho) {
+    var partes = String(caminho).split(".");
+    var atual = [doc];
+    var atravessou = false;
+    for (var i = 0; i < partes.length; i++) {
+      var proximos = [];
+      for (var j = 0; j < atual.length; j++) {
+        var alvo = atual[j];
+        if (alvo === null || alvo === undefined) continue;
+        if (Array.isArray(alvo)) {
+          atravessou = true;
+          for (var k = 0; k < alvo.length; k++) {
+            var item = alvo[k];
+            if (item !== null && typeof item === "object" && partes[i] in item) proximos.push(item[partes[i]]);
+          }
+        } else if (typeof alvo === "object" && partes[i] in alvo) {
+          proximos.push(alvo[partes[i]]);
+        }
+      }
+      atual = proximos;
+    }
+    if (!atual.length) return undefined;
+    return atravessou ? atual : atual[0];
   }
 
   function criarCaminho(doc, caminho, valor) {
@@ -939,12 +971,33 @@
     if (op === "$concatArrays") return lista(arg).reduce(function (a, b) { return a.concat(b); }, []);
     if (op === "$type") return tipoBson(av(arg));
     if (op === "$sum" || op === "$avg" || op === "$min" || op === "$max") {
-      var valores = lista(arg).filter(function (v) { return typeof v === "number"; });
-      if (!valores.length) return op === "$sum" ? 0 : null;
-      if (op === "$sum") return valores.reduce(function (a, b) { return a + b; }, 0);
-      if (op === "$avg") return valores.reduce(function (a, b) { return a + b; }, 0) / valores.length;
-      if (op === "$min") return valores.reduce(function (a, b) { return a < b ? a : b; });
-      return valores.reduce(function (a, b) { return a > b ? a : b; });
+      // com UMA expressão que resolve para array, o servidor percorre o array
+      // ($sum: "$itens.qtd" soma as qtds); com várias, cada valor conta como um.
+      var argumentos = (Array.isArray(arg) ? arg : [arg]).map(function (x) {
+        if (typeof x === "string" && x.charAt(0) === "$" && x.charAt(1) !== "$") {
+          return lerCaminhoComArray(doc, x.slice(1));
+        }
+        return av(x);
+      });
+      var valores = [];
+      if (argumentos.length === 1 && Array.isArray(argumentos[0])) {
+        valores = argumentos[0].slice();
+      } else {
+        valores = argumentos;
+      }
+      valores = valores.filter(function (v) { return v !== null && v !== undefined; });
+      if (op === "$sum" || op === "$avg") {
+        var numeros = valores.filter(function (v) { return typeof v === "number"; });
+        if (!numeros.length) return op === "$sum" ? 0 : null;
+        var soma = numeros.reduce(function (a, b) { return a + b; }, 0);
+        return op === "$sum" ? soma : soma / numeros.length;
+      }
+      // $min/$max comparam qualquer tipo (string, data, array), pela ordem do BSON
+      if (!valores.length) return null;
+      return valores.reduce(function (a, b) {
+        var c = compararValores(a, b);
+        return op === "$min" ? (c <= 0 ? a : b) : (c >= 0 ? a : b);
+      });
     }
     return undefined;
   }
@@ -1100,15 +1153,33 @@
       throw erroMongo("MongoServerError", "Invalid $project :: caused by :: projection specification must be an object", "Location31254");
     }
     var chaves = Object.keys(spec);
+    if (!chaves.length) {
+      throw erroMongo("MongoServerError", "Invalid $project :: caused by :: projection specification must have at least one field", "Location51272");
+    }
+    // só o _id: { _id: 1 } devolve apenas o _id; { _id: 0 } tira o _id e mantém o resto
+    var soId = chaves.every(function (k) { return k === "_id"; });
+    if (soId) {
+      if (spec._id === 0 || spec._id === false) {
+        var semId = clonar(doc);
+        delete semId._id;
+        return semId;
+      }
+      return doc._id === undefined ? {} : { _id: clonar(doc._id) };
+    }
     var incluir = 0, excluir = 0, calcular = 0;
     chaves.forEach(function (k) {
       var v = spec[k];
+      // _id é a exceção: pode ser excluído de uma projeção de inclusão e incluído
+      // numa de exclusão. Só os outros campos entram na regra de não misturar.
+      if (k === "_id") return;
       if (v === 1 || v === true) incluir++;
       else if (v === 0 || v === false) excluir++;
       else calcular++;
     });
     if (incluir && excluir) {
-      var campoExclusao = chaves.filter(function (k) { return spec[k] === 0 || spec[k] === false; })[0];
+      var campoExclusao = chaves.filter(function (k) {
+        return k !== "_id" && (spec[k] === 0 || spec[k] === false);
+      })[0];
       throw erroMongo("MongoServerError", "Invalid $project :: caused by :: Cannot do exclusion on field " +
         campoExclusao + " in inclusion projection", "Location31254");
     }
@@ -1297,8 +1368,8 @@
   }
 
   var COMANDOS_SHELL = [
-    /^use\s+\S+$/,
-    /^show\s+(dbs|databases|collections|tables)$/,
+    /^use(\s|$)/,
+    /^show(\s|$)/,
     /^db$/,
     /^it$/,
     /^help(\(\))?$/,
@@ -1430,6 +1501,17 @@
       return filtro;
     }
 
+    // O mongosh não recusa valor "que não é documento" no insertOne: ele copia as
+    // propriedades do valor. Então "Ana" vira { '0': 'A', '1': 'n', '2': 'a' },
+    // [1, 2] vira { '0': 1, '1': 2 } e 42/null viram {} (e o _id entra depois).
+    function normalizarDocumento(valor) {
+      var doc = {};
+      if (valor === null || valor === undefined) return doc;
+      var caixa = Object(valor);
+      Object.keys(caixa).forEach(function (k) { doc[k] = caixa[k]; });
+      return doc;
+    }
+
     function criarColecao(nomeCol) {
       function col() { return obterColecao(estado.atual, nomeCol, false); }
       function docs() { var c = col(); return c ? c.docs : []; }
@@ -1450,11 +1532,8 @@
 
       alvo.insertOne = function (doc, opcoes) {
         exigirArgumento(doc, 0, "insertOne");
-        if (!ehObjetoSimples(doc)) {
-          throw erroMongo("MongoInvalidArgumentError", "Document to insert must be a plain object");
-        }
         var c = obterColecao(estado.atual, nomeCol, true);
-        var novo = clonar(doc);
+        var novo = clonar(ehObjetoSimples(doc) ? doc : normalizarDocumento(doc));
         if (novo._id === undefined) novo._id = new ObjectId();
         if (c.docs.some(function (d) { return ehIgual(d._id, novo._id); })) {
           throw erroMongo("MongoServerError", "E11000 duplicate key error collection: " + estado.atual +
@@ -1473,16 +1552,16 @@
       alvo.insertMany = function (lista, opcoes) {
         exigirArgumento(lista, 0, "insertMany");
         if (!Array.isArray(lista)) {
-          throw erroMongo("MongoInvalidArgumentError", "documents must be an array");
+          throw erroMongo("MongoInvalidArgumentError", "Argument \"docs\" must be an array of documents");
+        }
+        if (!lista.length) {
+          throw erroMongo("MongoInvalidArgumentError", "Invalid BulkOperation, Batch cannot be empty");
         }
         var c = obterColecao(estado.atual, nomeCol, true);
         var ids = {};
         var inseridos = [];
         lista.forEach(function (doc, i) {
-          if (!ehObjetoSimples(doc)) {
-            throw erroMongo("MongoInvalidArgumentError", "Document to insert must be a plain object");
-          }
-          var novo = clonar(doc);
+          var novo = clonar(ehObjetoSimples(doc) ? doc : normalizarDocumento(doc));
           if (novo._id === undefined) novo._id = new ObjectId();
           var repetido = c.docs.concat(inseridos).some(function (d) { return ehIgual(d._id, novo._id); });
           if (repetido) {
@@ -1739,6 +1818,10 @@
         get: function (obj, prop) {
           if (prop in obj) return obj[prop];
           if (typeof prop === "symbol") return undefined;
+          // `db.usuarios` sozinho imprime "loja.usuarios", como no mongosh real
+          if (prop === "__mongosh") {
+            return function () { return estado.atual + "." + nomeCol; };
+          }
           // métodos que só existem no cursor: na coleção o mongosh real não tem nada,
           // então `db.colecao.limit(2)` dá TypeError: db.colecao.limit is not a function
           if (METODOS_SO_DE_CURSOR.indexOf(String(prop)) !== -1) return undefined;
@@ -1889,17 +1972,36 @@
       ].join("\n");
     }
 
+    // regra do servidor para nome de banco: sem espaço, aspas, $, /, \ e ponto
+    function nomeDeBancoInvalido(nome) {
+      return !nome || nome.length > 63 || /[\s"$\/\\.]/.test(nome);
+    }
+
     function comandoShell(codigo) {
       var cmd = String(codigo).trim().replace(/;$/, "").trim();
       var m, saida = "";
-      if ((m = /^use\s+(\S+)$/.exec(cmd))) {
-        estado.atual = m[1];
-        saida = "switched to db " + m[1] + "\n";
-      } else if (/^show\s+(dbs|databases)$/.test(cmd)) {
-        saida = tabelaDbs();
-      } else if (/^show\s+(collections|tables)$/.test(cmd)) {
-        var nomes = nomesDeColecoes();
-        saida = nomes.length ? nomes.join("\n") + "\n" : "";
+      if (/^use(\s|$)/.test(cmd)) {
+        var resto = cmd.slice(3).trim();
+        var nome = (resto.split(/\s+/)[0] || "");
+        if (!nome) {
+          throw erroMongo("MongoshInvalidInputError", "[COMMON-10001] Missing required argument at position 0 (Mongo.use)");
+        }
+        if (nomeDeBancoInvalido(nome)) {
+          throw erroMongo("MongoshInvalidInputError", "[COMMON-10001] Invalid database name: " + nome);
+        }
+        saida = (nome === estado.atual ? "already on db " : "switched to db ") + nome + "\n";
+        estado.atual = nome;
+      } else if (/^show(\s|$)/.test(cmd)) {
+        var alvoShow = cmd.slice(4).trim().split(/\s+/)[0] || "";
+        if (/^(dbs|databases)$/.test(alvoShow)) {
+          saida = tabelaDbs();
+        } else if (/^(collections|tables)$/.test(alvoShow)) {
+          var nomes = nomesDeColecoes();
+          saida = nomes.length ? nomes.join("\n") + "\n" : "";
+        } else {
+          throw erroMongo("MongoshInvalidInputError", "[COMMON-10001] '" +
+            (alvoShow || "undefined") + "' is not a valid argument for \"show\".");
+        }
       } else if (cmd === "db") {
         saida = estado.atual + "\n";
       } else if (cmd === "it") {
@@ -1963,7 +2065,9 @@
 
       var partes = comandos.map(function (c, indice) {
         if (c.tipo === "shell") {
-          return "__msimAtual(" + indice + "); __msimShe[" + indice + "] = true; __msimRes[" + indice + "] = __msimShell(__msimC[" + indice + "]);";
+          return "__msimAtual(" + indice + "); __msimShe[" + indice + "] = true; try { __msimRes[" + indice +
+            "] = __msimShell(__msimC[" + indice + "]); } catch (__msimSE" + indice + ") { __msimFalhou[" + indice +
+            "] = true; __msimRes[" + indice + "] = __msimSE" + indice + "; }";
         }
         return "__msimAtual(" + indice + ");\ntry { __msimRes[" + indice + "] = eval(__msimC[" + indice + "]); __msimPronto(" + indice + ", __msimRes[" + indice + "]); } catch (__msimE" + indice + ") { __msimFalhou[" + indice + "] = true; __msimRes[" + indice + "] = __msimE" + indice + "; }";
       });
@@ -1996,7 +2100,9 @@
         var eco = (prompts[indice] || promptAtual()) + linhas[0];
         for (var k = 1; k < linhas.length; k++) eco += "\n... " + linhas[k];
         blocos.push({ tipo: "prompt", texto: eco + "\n" });
-        if (c.tipo === "shell") {
+        if (resultado.falhou && resultado.falhou[indice]) {
+          blocos.push({ tipo: "erro", texto: formatarErro(resultado.res[indice]) });
+        } else if (c.tipo === "shell") {
           blocos.push({ tipo: "saida", texto: buffers[indice] || "" });
         } else if (resultado.falhou[indice]) {
           blocos.push({ tipo: "erro", texto: formatarErro(resultado.res[indice]) });
