@@ -490,6 +490,53 @@ página). O que a aula pode usar: `help` (sem ponto) imprime a ajuda curta do si
 imprime a versão. `exit`/`quit()` continuam aceitos e sem saída, o que é indistinguível do real numa
 transcrição. Se a aula quiser mostrar o `.help` de verdade, use `pre.term` com a saída do laboratório.
 
+### 5.21 Ordem: o `sort` vem antes da projeção (corrigido)
+
+| | |
+|---|---|
+| **Antes** | `db.usuarios.find({}, { nome: 1 }).sort({ idade: -1 })` → `[ { _id: 1, nome: 'Ana' }, { _id: 2, nome: 'Bruno' }, { _id: 3, nome: 'Carla' } ]` (ordem de inserção: a projeção era aplicada antes, e `idade` já não existia para ordenar) |
+| **Real** | `[ { _id: 2, nome: 'Bruno' }, { _id: 1, nome: 'Ana' }, { _id: 3, nome: 'Carla' } ]` — ordena por `idade` mesmo que `idade` não esteja na projeção |
+| **Agora** | igual ao real |
+
+O cursor guarda os documentos inteiros e projeta na hora de imprimir, **depois** de `sort`, `skip` e
+`limit` — a ordem do servidor é filtrar → ordenar → cortar → projetar. Vale para
+`find(projeção).sort()`, `.skip()`, `.limit()`, `.toArray()` e `it`. O `aggregate` já respeitava a
+ordem dos estágios.
+
+### 5.22 Update posicional `$` (corrigido) e `$[]`/`$[id]` (recusados)
+
+| | |
+|---|---|
+| **Antes** | `db.pedidos.updateOne({ "itens.produto": "Caneca" }, { $inc: { "itens.$.qtd": 1 } })` → `modifiedCount: 1` e o documento **igual** (o `$` era tratado como nome de campo) |
+| **Real** | `modifiedCount: 1` e `itens: [ { produto: 'Caneca', qtd: 3, preco: 29.9 } ]` (era 2) |
+| **Agora** | igual ao real |
+
+O `$` vale pelo primeiro elemento do array que satisfaz as condições que o filtro impõe **àquele
+array** — `"itens.produto": "Caneca"`, `"itens.qtd": { $gte: 2 }` ou `itens: { $elemMatch: { … } }`.
+Sem condição sobre o array, o update inteiro falha, como no real:
+
+```
+loja> db.pedidos.updateOne({ cliente: "Bruno" }, { $inc: { "itens.$.qtd": 1 } })
+Uncaught MongoServerError: The positional operator did not find the match needed from the query.
+```
+
+Funciona em `updateOne`, `updateMany` (o índice é resolvido por documento) e `findOneAndUpdate`, com
+qualquer modificador (`$set`, `$inc`, `$unset`…).
+
+**Não implementados**: `$[]` (todos os elementos) e `$[identificador]` (`arrayFilters`). O real faz
+`{ $inc: { "itens.$[].qtd": 10 } }` somar 10 em todos os itens e
+`{ $inc: { "itens.$[i].qtd": 1 } }` com `arrayFilters: [ { "i.qtd": 2 } ]` somar só nos filtrados;
+aqui os dois respondem:
+
+```
+Uncaught MongoshSimError: o simulador do Guia MongoDB não reproduz o operador $[] ou $[identificador] no update()
+```
+
+Antes o `$[]` era aceito, respondia `modifiedCount: 1` e **não mudava nada** — pior do que o erro, e
+foi trocado de propósito. Na aula: use `$` para "o item que casou", a posição explícita
+(`"itens.0.qtd"`) quando precisar de um elemento certo, e deixe `$[]`/`arrayFilters` para um
+`pre.term` com a saída do laboratório.
+
 ## 6. O que fazer quando a aula precisa de algo desta lista
 
 1. **Saída real, sempre**: se a aula precisa mostrar `explain()`, `$lookup`, `bulkWrite` ou o bloco
@@ -522,3 +569,9 @@ transcrição. Se a aula quiser mostrar o `.help` de verdade, use `pre.term` com
   está corrigido e descrito na §5.18; o que não se confirmou está na §5.19; o que ficou de fora
   (bloco de `Write Errors` e as formas de ajuda/saída) está na §5.5 e na §5.20. Em cada caso
   corrigido, a saída do simulador foi comparada com a do laboratório antes e depois.
+- A rodada dos dois bugs de correção (§5.21 ordem × projeção, §5.22 update posicional) também foi
+  medida no laboratório antes e depois. A ordem passou a ser a do servidor (filtrar → ordenar →
+  cortar → projetar) e o `$` do update passou a resolver o índice pelo filtro; `$[]` e
+  `$[identificador]`, que eram aceitos sem efeito, passaram a ser recusados com mensagem do
+  simulador. Depois disso, `tools/testar-sim.js` seguia com 42/43 idênticos e as metas das páginas não
+  mudaram (nenhuma "não cumpre").

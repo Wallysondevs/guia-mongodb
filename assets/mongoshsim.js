@@ -773,7 +773,15 @@
   function indicePosicional(doc, caminho, filtro) {
     var partes = String(caminho).split(".");
     var pos = partes.indexOf("$");
-    if (pos === -1) return caminho;
+    if (pos === -1) {
+      // $[] e $[identificador] (arrayFilters) não estão implementados: melhor recusar
+      // do que dizer "modifiedCount: 1" sem mudar nada.
+      if (String(caminho).indexOf("$[") !== -1) {
+        throw erroSimulador("o operador $[] ou $[identificador] no update",
+          "use o operador posicional $, que pega o primeiro elemento que casa com o filtro");
+      }
+      return caminho;
+    }
     var erro = erroMongo("MongoServerError", "The positional operator did not find the match needed from the query.");
     var prefixo = partes.slice(0, pos).join(".");
     var lista = lerCaminho(doc, prefixo);
@@ -807,7 +815,8 @@
     Object.keys(update).forEach(function (op) {
       if (op.charAt(0) !== "$" || !ehObjetoSimples(update[op])) return;
       Object.keys(update[op]).forEach(function (c) {
-        if (String(c).split(".").indexOf("$") !== -1) temPosicional = true;
+        // $ e $[]/$[id] aparecem como segmento do caminho, sempre com $
+        if (String(c).split(".").some(function (p) { return p.charAt(0) === "$"; })) temPosicional = true;
       });
     });
     if (!temPosicional) return update;
