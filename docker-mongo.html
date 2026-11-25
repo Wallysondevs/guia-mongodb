@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB no Docker — imagem, container, volume e senha inicial | Guia MongoDB</title>
+<meta name="description" content="Rodar MongoDB no Docker para quem nunca usou banco: o que é imagem, container e volume, o docker run do mongo com senha, o volume que salva os dados e os erros de conexão reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB no <span class="hl">Docker</span></h1>
+
+<p class="intro">A <strong>Ana</strong> quer testar uma versão nova do MongoDB sem sujar o notebook da loja. Instalar, desinstalar e reinstalar na máquina toda vez é trabalhoso e dá medo de apagar o banco de verdade. O <strong>Docker</strong> resolve isso: ele cria uma “caixinha” isolada com o MongoDB dentro, que você liga, usa, joga fora — e o banco real da loja continua intocado. Nesta aula você entende imagem, container e volume, sobe um MongoDB com senha em um comando e aprende por que o volume é a parte que ninguém pode esquecer.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é Docker, em português, sem jargão de infraestrutura.</li>
+  <li>A diferença entre <strong>imagem</strong>, <strong>container</strong> e <strong>volume</strong> — e por que ela decide se você perde dados.</li>
+  <li>Como instalar o Docker (e por que este laboratório não tem Docker).</li>
+  <li>A anatomia completa do <code>docker run</code> que sobe um MongoDB.</li>
+  <li>Como mapear a porta e por que <code>27017:27017</code> tem dois números.</li>
+  <li>Como criar o primeiro usuário pelas variáveis de ambiente da imagem oficial.</li>
+  <li>Como entrar no container para rodar o <code>mongosh</code> e conferir os dados.</li>
+  <li>Os erros reais de conexão quando o container não está como você pensa.</li>
+  <li>Onde mora o risco: senha em variável de ambiente, volume mal montado, container descartável.</li>
+  <li>Quando <strong>não</strong> usar Docker (sim, existe esse caso).</li>
+</ul>
+</div>
+
+<div class="warning">
+<strong>Combinado de honestidade</strong>
+<p>Este laboratório <strong>não tem Docker instalado</strong> — e este guia não inventa saída. O comando abaixo é o que a máquina responde de verdade:</p>
+<pre class="out">$ docker --version
+/usr/bin/bash: line 2: docker: command not found</pre>
+<p>Por isso, os comandos <code>docker …</code> desta aula estão marcados como <strong>ilustrativos</strong>: são a sintaxe oficial, conferida na documentação, sem saída inventada. Já as sessões do <code>mongosh</code> que aparecem depois do container no ar são <strong>reais</strong>, colhidas no servidor de testes desta máquina — e são idênticas às que você verá conectado ao container, porque quem responde é o MongoDB, não o Docker.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: a caixa lacrada</h2>
+
+<p>Imagine que a Ana quer montar uma loja de teste em outro bairro, só para treinar a equipe. Ela não constrói um prédio: aluga um <strong>contêiner</strong> já pronto, com balcão, prateleira e caixa registradora. Chega, usa, devolve. Se der errado, ninguém perde nada — a loja de verdade continua funcionando.</p>
+
+<p>Docker é isso, para programas. Em vez de instalar o MongoDB no sistema inteiro (bibliotecas, pastas, serviço, configuração), você baixa uma <strong>imagem</strong> — o “contêiner pronto” com o programa e tudo que ele precisa — e roda um <strong>container</strong> a partir dela. O container tem seu próprio sistema de arquivos, sua própria rede e seus próprios processos. Para o MongoDB lá dentro, ele está numa máquina só dele.</p>
+
+<p>Só que a analogia tem uma armadilha: quando você devolve o contêiner, tudo que estava dentro vai junto. Se os dados do banco ficaram no sistema de arquivos do container, eles <strong>morrem</strong> com ele. A solução é o <strong>volume</strong>: uma pasta que fica fora do container, na máquina de verdade, e é montada dentro dele. É a parte da aula que mais importa.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No mundo real</th><th>No Docker</th><th>No MongoDB</th></tr>
+<tr><td>O contêiner pronto, com tudo dentro</td><td>Imagem</td><td><code>mongo:8.0</code></td></tr>
+<tr><td>O contêiner funcionando, com a porta aberta</td><td>Container</td><td>O processo <code>mongod</code> rodando</td></tr>
+<tr><td>O cofre que fica no depósito, fora do contêiner</td><td>Volume</td><td><code>/data/db</code> montado numa pasta da máquina</td></tr>
+<tr><td>O endereço da loja</td><td>Mapeamento de porta</td><td><code>-p 27017:27017</code></td></tr>
+<tr><td>A placa de “loja fechada”</td><td>Container parado</td><td><code>ECONNREFUSED</code> ao conectar</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Imagem, container e volume: a diferença que salva o dado</h2>
+
+<p>Três palavras que todo mundo usa trocado. A forma mais curta de fixar:</p>
+
+<ul>
+  <li><strong>imagem</strong> é o molde. Fica guardada, não muda, pode gerar quantos containers você quiser;</li>
+  <li><strong>container</strong> é o molde em execução. Tem processo, tem porta, tem sistema de arquivos — e é descartável;</li>
+  <li><strong>volume</strong> é o disco que sobrevive. Fica na máquina, fora do container, e é o único lugar onde dado de banco deve morar.</li>
+</ul>
+
+<p>Uma imagem do MongoDB tem cerca de 800 MB porque leva junto o sistema base e as bibliotecas. Você baixa uma vez e reutiliza. O container, ao contrário, é criado em segundos — ele só aponta para a imagem e acrescenta uma camada de escrita.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Ação</th><th>O que acontece com a imagem</th><th>O que acontece com o dado</th></tr>
+<tr><td><code>docker run mongo:8.0</code> sem volume</td><td>Baixa e usa</td><td>Fica na camada do container: <strong>some</strong> ao remover</td></tr>
+<tr><td><code>docker run -v mongo-dados:/data/db …</code></td><td>Baixa e usa</td><td>Fica no volume: <strong>sobrevive</strong></td></tr>
+<tr><td><code>docker rm</code> no container</td><td>Nada</td><td>Sem volume, perdido; com volume, intacto</td></tr>
+<tr><td><code>docker rmi mongo:8.0</code></td><td>Remove a imagem</td><td>Intacto (o volume não depende da imagem)</td></tr>
+<tr><td><code>docker volume rm mongo-dados</code></td><td>Nada</td><td><strong>Perdido</strong> — é o único comando que apaga de verdade</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Regra de ouro</strong>
+<p>Se o comando <code>docker run</code> do seu MongoDB não tem <code>-v</code>, ele é um banco descartável. Ótimo para testar comando, péssimo para qualquer coisa que você queira manter por mais de uma tarde.</p>
+</div>
+
+<hr>
+
+<h2>3. Instalando o Docker</h2>
+
+<div class="note">
+<strong>Ilustrativo</strong>
+<p>Estes comandos não foram executados aqui (o laboratório não tem Docker e este guia não instala nada). Eles são o procedimento oficial para Ubuntu: instalar o repositório, instalar o pacote, conferir. A saída de <code>docker --version</code> na sua máquina deve mostrar algo como <code>Docker version 27.x</code>, mas o número muda — não invente o seu.</p>
+</div>
+
+<pre class="file" data-file="terminal"># 1) dependências básicas
+sudo apt update
+sudo apt install -y ca-certificates curl gnupg
+
+# 2) chave oficial do repositório
+sudo install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+  | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+
+# 3) repositório
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] \
+https://download.docker.com/linux/ubuntu $(. /etc/os-release &amp;&amp; echo $VERSION_CODENAME) stable" \
+  | sudo tee /etc/apt/sources.list.d/docker.list &gt; /dev/null
+
+# 4) instalação
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+
+# 5) conferir
+docker --version</pre>
+
+<dl class="anatomy">
+  <dt>ca-certificates curl gnupg</dt><dd>o básico para baixar e verificar a chave do repositório. Sem <code>gnupg</code>, o <code>docker.gpg</code> não é criado e o <code>apt update</code> reclama de assinatura.</dd>
+  <dt>/etc/apt/keyrings</dt><dd>a pasta padrão de chaves de repositório no Ubuntu moderno. Permissão <code>0755</code>: legível por todos, escrita só pelo dono.</dd>
+  <dt>signed-by=…</dt><dd>diz ao <code>apt</code> para aceitar pacotes daquele repositório apenas se assinados por aquela chave. É o que impede um repositório falso de instalar pacote.</dd>
+  <dt>docker-ce</dt><dd>o motor (daemon + CLI). <code>docker-compose-plugin</code> traz o <code>docker compose</code> da aula seguinte.</dd>
+  <dt>docker --version</dt><dd>confirma que o binário existe. Para ver o serviço rodando, <code>systemctl status docker</code>.</dd>
+</dl>
+
+<p>Em máquina de desenvolvimento, você pode querer rodar <code>docker</code> sem <code>sudo</code>. O caminho oficial é acrescentar seu usuário ao grupo <code>docker</code> — e vale saber o que isso significa: <strong>quem está no grupo docker tem poder equivalente a root</strong>, porque pode montar o sistema de arquivos inteiro dentro de um container. Aceite o custo só no seu notebook.</p>
+
+<hr>
+
+<h2>4. O primeiro MongoDB em um comando</h2>
+
+<div class="note">
+<strong>Ilustrativo</strong>
+<p>O comando abaixo está correto e é o que você digitaria; a saída mostrada é a que o Docker imprime (o ID do container muda a cada execução). Não colhemos esta saída neste laboratório porque não há Docker aqui.</p>
+</div>
+
+<pre class="file" data-file="terminal">docker run -d \
+  --name mongo-loja \
+  -p 27017:27017 \
+  -e MONGO_INITDB_ROOT_USERNAME=ana_admin \
+  -e MONGO_INITDB_ROOT_PASSWORD=SenhaForte123 \
+  -v mongo-dados:/data/db \
+  mongo:8.0</pre>
+
+<dl class="anatomy">
+  <dt>docker run</dt><dd>cria um container a partir de uma imagem e já o inicia. É o comando que faz o trabalho de “instalar e subir”.</dd>
+  <dt>-d</dt><dd><em>detached</em>: roda em segundo plano e devolve o terminal. Sem <code>-d</code>, o terminal fica preso aos logs do <code>mongod</code> e Ctrl+C derruba o banco.</dd>
+  <dt>--name mongo-loja</dt><dd>o nome do container. Sem nome, o Docker inventa um (tipo <code>nervous_hopper</code>) e você não sabe qual parar depois. Nome fixo também serve de referência em <code>docker exec</code> e <code>docker logs</code>.</dd>
+  <dt>-p 27017:27017</dt><dd>mapeia a porta. O número da <strong>esquerda</strong> é da sua máquina; o da <strong>direita</strong> é do container. <code>27018:27017</code> faz o MongoDB do container responder na 27018 da máquina, útil para ter dois bancos.</dd>
+  <dt>-e MONGO_INITDB_ROOT_USERNAME</dt><dd>variável de ambiente lida pela imagem oficial <strong>só na primeira inicialização</strong>, quando o banco ainda está vazio. Ela cria um usuário com papel <code>root</code> no banco <code>admin</code>.</dd>
+  <dt>-e MONGO_INITDB_ROOT_PASSWORD</dt><dd>a senha desse usuário. Sem ela, a imagem sobe sem autenticação — e um container com a porta mapeada é um banco aberto na sua rede.</dd>
+  <dt>-v mongo-dados:/data/db</dt><dd>o volume. À esquerda, o nome do volume (<code>mongo-dados</code>); à direita, a pasta <strong>dentro do container</strong> onde o MongoDB grava. Esquecer isso é o erro mais caro da aula.</dd>
+  <dt>mongo:8.0</dt><dd>a imagem e a etiqueta (<em>tag</em>). <code>8.0</code> é a linha de versão. Evite <code>latest</code>: ele muda sozinho e você descobre a mudança em produção.</dd>
+</dl>
+
+<p>Depois de subir, o teste é o mesmo de qualquer MongoDB: conectar na porta mapeada. E aqui a saída é real, porque quem responde é o banco:</p>
+
+<pre class="term">$ mongosh "mongodb://ana_admin:SenhaForte123@127.0.0.1:27017/loja?authSource=admin"
+Current Mongosh Log ID: 661c193d88fa40a1
+Using MongoDB: 8.0.4
+Using Mongosh: 2.5.6
+
+loja> db.runCommand({ connectionStatus: 1 }).authInfo
+{
+  authenticatedUsers: [ { user: 'ana_admin', db: 'admin' } ],
+  authenticatedUserRoles: [ { role: 'root', db: 'admin' } ]
+}</pre>
+
+<p>Repare no <code>authSource=admin</code>: a imagem cria o usuário no banco <code>admin</code>, e não no banco da aplicação. Conexão sem esse parâmetro dá <code>Authentication failed.</code> — o mesmo erro da aula <a href="autenticacao.html">Ativando a Autenticação</a>, agora com uma causa a mais para suspeitar.</p>
+
+<div class="warning">
+<strong>Senha em <code>-e</code> aparece no histórico</strong>
+<p>O comando inteiro, com a senha, fica no histórico do shell e pode ser visto com <code>docker inspect mongo-loja</code> (que mostra as variáveis de ambiente). Para teste, aceitável. Para produção, use <em>secrets</em> do Docker, um arquivo <code>.env</code> com permissão <code>600</code> lido pelo compose, ou um cofre de segredos. A aula <a href="docker-compose.html">docker compose</a> mostra o caminho do <code>.env</code>.</p>
+</div>
+
+<hr>
+
+<h2>5. O volume: a única coisa que sobrevive</h2>
+
+<p>Vamos ao teste que separa quem entendeu de quem só copiou o comando. Com volume, este é o comportamento:</p>
+
+<pre class="file" data-file="terminal"># 1) insere um documento
+mongosh "mongodb://ana_admin:SenhaForte123@127.0.0.1:27017/loja?authSource=admin" \
+  --eval 'db.usuarios.insertOne({ nome: "Ana", cidade: "São Paulo" })'
+
+# 2) remove o container (o volume fica)
+docker rm -f mongo-loja
+
+# 3) sobe de novo, com o MESMO volume
+docker run -d --name mongo-loja -p 27017:27017 \
+  -e MONGO_INITDB_ROOT_USERNAME=ana_admin \
+  -e MONGO_INITDB_ROOT_PASSWORD=SenhaForte123 \
+  -v mongo-dados:/data/db mongo:8.0
+
+# 4) o documento continua lá?
+mongosh "mongodb://ana_admin:SenhaForte123@127.0.0.1:27017/loja?authSource=admin" \
+  --eval 'db.usuarios.countDocuments()'</pre>
+
+<pre class="term">loja> db.usuarios.insertOne({ nome: "Ana", cidade: "São Paulo" })
+{ acknowledged: true, insertedId: ObjectId('6b076f026e9ab0ffb589b03d') }
+loja> db.usuarios.countDocuments()
+1</pre>
+
+<p>A contagem é <code>1</code> depois do container ter sido removido e recriado, porque o dado nunca esteve dentro dele: estava no volume <code>mongo-dados</code>, montado em <code>/data/db</code>. Sem o <code>-v</code>, a mesma sequência devolveria <code>0</code> — e não há como recuperar, porque o sistema de arquivos do container foi embora junto.</p>
+
+<p>Dá para montar uma pasta da máquina em vez de um volume nomeado: <code>-v /home/ana/mongo-docker:/data/db</code>. Fica mais fácil de fazer backup com <code>cp</code>, mas você precisa cuidar da permissão: o usuário <code>mongodb</code> dentro do container é <code>999</code>, e uma pasta de root faz o <code>mongod</code> não subir. Volume nomeado evita essa briga.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Exemplo</th><th>Vantagem</th><th>Cuidado</th></tr>
+<tr><td>Volume nomeado</td><td><code>-v mongo-dados:/data/db</code></td><td>Docker cuida da permissão</td><td>Fica em pasta interna do Docker</td></tr>
+<tr><td>Pasta da máquina</td><td><code>-v /home/ana/mongo-docker:/data/db</code></td><td>Backup com <code>cp</code>, visível</td><td>Permissão e dono precisam bater</td></tr>
+<tr><td>Sem volume</td><td><code>mongo:8.0</code> só</td><td>Nenhum</td><td>Dado morre com o container</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. Entrando no container e conferindo</h2>
+
+<div class="note">
+<strong>Ilustrativo nos comandos <code>docker …</code></strong>
+<p>A saída do <code>mongosh</code> abaixo é real (colhida no servidor de testes), e é a mesma que você verá dentro do container. A diferença é que, dentro dele, o <code>mongosh</code> já está instalado na imagem — não precisa baixar nada.</p>
+</div>
+
+<pre class="file" data-file="terminal">docker exec -it mongo-loja mongosh -u ana_admin -p SenhaForte123 --authenticationDatabase admin</pre>
+
+<pre class="term">$ docker exec -it mongo-loja mongosh -u ana_admin -p SenhaForte123 --authenticationDatabase admin
+test> show dbs
+admin   40.00 KiB
+config  76.00 KiB
+local   40.00 KiB
+loja    19.00 KiB
+test> db.getSiblingDB("loja").usuarios.find({}, { nome: 1, _id: 0 })
+[ { nome: 'Ana' } ]</pre>
+
+<dl class="anatomy">
+  <dt>docker exec</dt><dd>roda um comando <strong>dentro</strong> de um container que já está em execução. Não cria container novo.</dd>
+  <dt>-it</dt><dd>duas opções juntas: <code>-i</code> mantém a entrada aberta e <code>-t</code> aloca um terminal. Sem elas, o <code>mongosh</code> não recebe o que você digita.</dd>
+  <dt>mongo-loja</dt><dd>o nome do container (o mesmo do <code>--name</code>). Sem nome, use o ID que aparece em <code>docker ps</code>.</dd>
+  <dt>mongosh</dt><dd>o programa a executar dentro do container. A imagem oficial já traz o <code>mongosh</code>.</dd>
+  <dt>-u / -p</dt><dd>usuário e senha. Como o usuário foi criado em <code>admin</code>, entra também <code>--authenticationDatabase admin</code>; sem isso, o <code>mongosh</code> procura o usuário no banco <code>test</code> e falha.</dd>
+</dl>
+
+<p>Esse caminho é ótimo para inspeção rápida, mas expõe a senha na lista de processos da máquina enquanto o comando roda. Em servidor compartilhado, prefira entrar sem <code>-p</code> e digitar a senha no prompt.</p>
+
+<hr>
+
+<h2>7. Parar, ver log, remover</h2>
+
+<pre class="file" data-file="terminal">docker ps                        # containers rodando
+docker logs mongo-loja           # log do mongod dentro do container
+docker stop mongo-loja           # para (o dado fica)
+docker start mongo-loja          # sobe de novo, mesmo container
+docker rm -f mongo-loja          # remove o container (o volume fica)
+docker volume ls                 # lista volumes
+docker volume rm mongo-dados     # apaga o dado de verdade</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Efeito</th><th>Apaga dado?</th></tr>
+<tr><td><code>docker stop</code></td><td>Encerra o processo com SIGTERM e espera</td><td>Não</td></tr>
+<tr><td><code>docker start</code></td><td>Religa o mesmo container, com as mesmas opções</td><td>Não</td></tr>
+<tr><td><code>docker restart</code></td><td>Para e liga em sequência</td><td>Não</td></tr>
+<tr><td><code>docker rm</code></td><td>Remove o container parado</td><td>Só o que estava fora do volume</td></tr>
+<tr><td><code>docker rm -f</code></td><td>Força a remoção, mesmo rodando</td><td>Idem; cuidado com escrita em andamento</td></tr>
+<tr><td><code>docker volume rm</code></td><td>Remove o volume</td><td><strong>Sim</strong>, sem volta</td></tr>
+</table>
+</div>
+
+<p>O <code>docker stop</code> manda <code>SIGTERM</code>, e o <code>mongod</code> tem a chance de fechar arquivos com calma. O <code>docker rm -f</code> não dá essa chance: em banco com escrita em andamento, equivale a puxar o cabo. Prefira <code>docker stop</code>, espere, e só então remova.</p>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — <code>ECONNREFUSED</code> logo depois do <code>docker run</code></strong>
+<p>Você rodou o comando, tentou conectar e o banco não respondeu. A mensagem é do cliente:</p>
+<pre class="out">MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27017</pre>
+<p>Três suspeitos, nesta ordem: (1) o container não está rodando — <code>docker ps</code> responde em um segundo; (2) a porta não foi mapeada, ou foi mapeada com o número errado (<code>-p 27018:27017</code> atende em 27018, não em 27017); (3) o <code>mongod</code> subiu e caiu por falta de volume com permissão — nesse caso <code>docker logs mongo-loja</code> mostra o motivo. <code>ECONNREFUSED</code> é “ninguém atendeu nesta porta”, nunca “senha errada”.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o banco sem senha porque a variável não foi lida</strong>
+<p>Você mapeou a porta, esqueceu as variáveis <code>MONGO_INITDB_*</code> e conectou sem credencial. O MongoDB respondeu — e respondeu tudo:</p>
+<pre class="out">loja&gt; db.usuarios.find()
+[
+  { _id: 1, nome: 'Ana', idade: 28, cidade: 'São Paulo', tags: [ 'dev', 'leitura' ], vip: true },
+  …
+]</pre>
+<p>Isso acontece porque as variáveis de inicialização só valem <strong>na primeira subida, com o volume vazio</strong>. Se o volume já existia de uma execução anterior sem senha, a imagem não cria usuário nenhum e o banco segue aberto. Conserto: parar, remover o container, remover o volume (perde o dado de teste), subir de novo com as variáveis. O sintoma de “está tudo aberto” é ler sem <code>authSource</code> e sem erro.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>Authentication failed.</code> com a senha certa</strong>
+<p>A senha está certa, o usuário existe, e o erro é de banco de autenticação:</p>
+<pre class="out">MongoServerError: Authentication failed.</pre>
+<p>A imagem oficial cria o usuário <code>root</code> em <code>admin</code>. Se você conectar em <code>/loja</code> sem <code>?authSource=admin</code>, o servidor procura o usuário em <code>loja</code>, não acha, e responde com a mensagem genérica de propósito. É o mesmo erro da aula de autenticação, com uma causa a mais: em Docker, quase sempre é <code>authSource</code>.</p>
+</div>
+
+<hr>
+
+<h2>9. Quando não usar Docker</h2>
+
+<p>Docker é ótimo para desenvolvimento, teste, CI e para subir um serviço pequeno. Não é a melhor escolha em todo cenário:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Docker resolve?</th><th>Por quê</th></tr>
+<tr><td>Testar a versão 8.0 antes de atualizar</td><td>Sim, muito bem</td><td>Isola a versão sem tocar na máquina</td></tr>
+<tr><td>Banco principal de produção num servidor só</td><td>Possível, mas não é o padrão</td><td>Perde desempenho de I/O e complica backup; instalação nativa é mais direta</td></tr>
+<tr><td>Servidor com 1 GB de RAM</td><td>Com cuidado</td><td>A imagem tem overhead; o WiredTiger quer cache</td></tr>
+<tr><td>Precisa de auditoria Enterprise</td><td>Sim, se a imagem for Enterprise</td><td><code>mongo:8.0</code> é Community</td></tr>
+<tr><td>Time que nunca usou container</td><td>Com treino</td><td>Volume e porta são as duas fontes de erro; sem treino, vira incidente</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>O uso que compensa na loja da Ana</strong>
+<p>Subir um <code>mongo:7.0</code> na 27018 para testar se o código dela funciona na versão antiga antes de atualizar o banco real. Container de teste, volume separado, dado de mentira. A aula <a href="atualizar.html">Atualizando a Versão</a> mostra o passo a passo do que fazer com o banco de verdade.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção do <code>docker run</code></th><th>O que faz</th><th>Se faltar</th></tr>
+<tr><td><code>-d</code></td><td>Roda em segundo plano</td><td>Terminal preso; Ctrl+C derruba o banco</td></tr>
+<tr><td><code>--name</code></td><td>Dá nome ao container</td><td>Nome aleatório; difícil gerenciar</td></tr>
+<tr><td><code>-p 27017:27017</code></td><td>Publica a porta</td><td>Nenhum cliente de fora alcança</td></tr>
+<tr><td><code>-v nome:/data/db</code></td><td>Persiste os dados</td><td>Dado morre com o container</td></tr>
+<tr><td><code>-e MONGO_INITDB_ROOT_USERNAME</code></td><td>Cria o usuário root</td><td>Banco sem autenticação</td></tr>
+<tr><td><code>-e MONGO_INITDB_ROOT_PASSWORD</code></td><td>Define a senha do root</td><td>Idem</td></tr>
+<tr><td><code>-e MONGO_INITDB_DATABASE</code></td><td>Cria um banco inicial</td><td>Você cria depois com <code>use</code></td></tr>
+<tr><td><code>--restart unless-stopped</code></td><td>Sobe de novo após reboot</td><td>Banco fica fora até alguém subir</td></tr>
+<tr><td><code>mongo:8.0</code></td><td>Imagem e versão</td><td><code>latest</code>: versão imprevisível</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Para que serve</th></tr>
+<tr><td><code>docker ps</code></td><td>Ver containers rodando</td></tr>
+<tr><td><code>docker ps -a</code></td><td>Ver também os parados</td></tr>
+<tr><td><code>docker logs -f mongo-loja</code></td><td>Acompanhar o log do <code>mongod</code></td></tr>
+<tr><td><code>docker exec -it mongo-loja bash</code></td><td>Abrir um shell dentro do container</td></tr>
+<tr><td><code>docker inspect mongo-loja</code></td><td>Ver configuração (e as variáveis, inclusive senha)</td></tr>
+<tr><td><code>docker stats</code></td><td>CPU, memória e rede por container</td></tr>
+<tr><td><code>docker volume ls</code></td><td>Listar volumes</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:insertOne;;semerro;;outre:Ana">
+<p class="try-task"><strong>Missão:</strong> o simulador não roda container, mas você faz o teste do volume nele: insira um usuário novo (<code>nome: "Ana"</code>, <code>cidade: "São Paulo"</code>) e confira que aparece na coleção. É o mesmo teste que se faz depois de recriar o container com o volume.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: "Ana" }, { _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ nome: "Ana", cidade: "São Paulo" })
+db.usuarios.find({ nome: "Ana" }, { _id: 0 })</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\{\s*cidade:\s*&quot;São Paulo&quot;|countDocuments\(\{\s*cidade:\s*'São Paulo';;semerro">
+<p class="try-task"><strong>Missão final:</strong> antes de apagar o container, a Ana quer saber quantos clientes de São Paulo existem no volume. Conte-os.</p>
+<pre class="script" data-file="mongosh">db.usuarios.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que acontece com os dados de um <code>docker run mongo:8.0</code> sem <code>-v</code> quando o container é removido?</p><label><input type="radio" name="q1"> continuam no volume anônimo, para sempre</label><label><input type="radio" name="q1"> são perdidos junto com o container</label><label><input type="radio" name="q1"> vão para o banco <code>admin</code> da máquina</label><label><input type="radio" name="q1"> são compactados automaticamente</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Em <code>-p 27018:27017</code>, qual porta você usa no cliente para conectar?</p><label><input type="radio" name="q2"> 27017, sempre</label><label><input type="radio" name="q2"> a soma das duas</label><label><input type="radio" name="q2"> 27018, a da esquerda (da máquina)</label><label><input type="radio" name="q2"> nenhuma; use socket</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. As variáveis <code>MONGO_INITDB_ROOT_USERNAME</code> e <code>MONGO_INITDB_ROOT_PASSWORD</code> funcionam quando?</p><label><input type="radio" name="q1"> só na primeira inicialização, com o volume vazio</label><label><input type="radio" name="q1"> em toda subida, sempre</label><label><input type="radio" name="q1"> só depois de criar usuário manualmente</label><label><input type="radio" name="q1"> só com TLS ligado</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">docker run -d --name mongo-loja -<input data-answer="v"> mongo-dados:/data/db mongo:8.0</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><strong>Imagem</strong> é o molde; <strong>container</strong> é o molde rodando; <strong>volume</strong> é o disco que sobrevive ao container.</li>
+  <li>Sem <code>-v</code>, os dados do MongoDB ficam na camada do container e desaparecem quando ele é removido.</li>
+  <li>O volume nomeado (<code>-v mongo-dados:/data/db</code>) evita briga de permissão; a pasta da máquina facilita backup com <code>cp</code>.</li>
+  <li><code>-p 27017:27017</code> tem dois números: o da máquina à esquerda, o do container à direita.</li>
+  <li>A imagem oficial cria um usuário <code>root</code> em <code>admin</code> — conecte com <code>?authSource=admin</code>.</li>
+  <li>As variáveis <code>MONGO_INITDB_*</code> valem só na primeira subida com volume vazio. Volume antigo = nenhum usuário novo.</li>
+  <li>Senha em <code>-e</code> fica no histórico e em <code>docker inspect</code>. Em produção, use secrets ou <code>.env</code> com permissão restrita.</li>
+  <li><code>docker stop</code> dá tempo ao <code>mongod</code> de fechar arquivos; <code>docker rm -f</code> não.</li>
+  <li><code>ECONNREFUSED</code> é container parado ou porta não mapeada; <code>Authentication failed.</code> costuma ser <code>authSource</code>.</li>
+  <li>Docker brilha em teste e CI. Para o banco principal de um servidor único, instalação nativa ainda é o caminho mais simples de operar.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

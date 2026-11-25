@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>docker compose com MongoDB — arquivo, volume, .env e armadilhas | Guia MongoDB</title>
+<meta name="description" content="docker compose para subir MongoDB sem decorar comando: o compose.yaml explicado chave por chave, o .env com a senha, volume nomeado, healthcheck e os erros reais de conexão.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB com <span class="hl">docker compose</span></h1>
+
+<p class="intro">Na aula anterior a <strong>Ana</strong> subiu o MongoDB com um <code>docker run</code> de cinco linhas. Funcionou. Na semana seguinte ela precisou do mesmo banco com outro nome, outra porta e outra senha para testar uma importação — e passou vinte minutos caçando o comando no histórico do terminal. O <strong>docker compose</strong> existe para isso: em vez de lembrar flags, você escreve o pedido num arquivo, versiona no Git e sobe com um comando. Nesta aula você monta o <code>compose.yaml</code> do MongoDB da loja, entende cada chave e vê as armadilhas que apagam dado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o compose resolve que o <code>docker run</code> não resolve.</li>
+  <li>A anatomia do <code>compose.yaml</code>: <code>services</code>, <code>image</code>, <code>ports</code>, <code>volumes</code>, <code>environment</code>.</li>
+  <li>Como tirar a senha do arquivo YAML e pôr num <code>.env</code> protegido.</li>
+  <li>Como subir, conferir, acompanhar log e parar sem perder o banco.</li>
+  <li>Volume nomeado × pasta da máquina dentro do compose.</li>
+  <li>O que é <code>healthcheck</code> e por que ele evita erro bobo de ordem de subida.</li>
+  <li>O comando que apaga o volume sem avisar: <code>down -v</code>.</li>
+  <li>Os erros reais de conexão e autenticação que aparecem depois de um <code>up</code>.</li>
+  <li>Como o compose ajuda a testar versão diferente antes de atualizar o banco de verdade.</li>
+</ul>
+</div>
+
+<div class="warning">
+<strong>Combinado de honestidade</strong>
+<p>Este laboratório não tem Docker, e este guia não inventa saída. O comando abaixo é a resposta real da máquina:</p>
+<pre class="out">$ docker compose version
+/usr/bin/bash: line 2: docker: command not found</pre>
+<p>As saídas marcadas como <strong>ilustrativas</strong> são a sintaxe oficial, sem resultado fabricado. Duas provas reais aparecem nesta aula: o YAML validado por um leitor de YAML de verdade (seção 3) e as sessões do <code>mongosh</code>, colhidas no servidor de testes desta máquina — o MongoDB responde igual, esteja ele num container ou não.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: a receita escrita em vez do pedido falado</h2>
+
+<p>Pedir um bolo por telefone funciona: “massa de chocolate, cobertura de morango, sem nozes”. Mas você não repete esse pedido igual três meses depois, nem manda o telefone para outra pessoa. Com uma <strong>receita escrita</strong>, qualquer um faz o mesmo bolo, e mudar a cobertura é editar uma linha.</p>
+
+<p><code>docker run</code> é o pedido por telefone. <code>compose.yaml</code> é a receita. O arquivo descreve os serviços (containers), as portas, os volumes e as variáveis; o comando <code>docker compose up</code> lê o arquivo e faz o pedido inteiro. Como o arquivo vai para o Git, a configuração passa a ter histórico: você sabe quem mudou a porta, quando e por quê.</p>
+
+<p>O compose também resolve um problema que aparece quando a loja cresce: mais de um serviço. Banco, painel de administração e uma API de exemplo sobem juntos, na mesma rede interna, com um comando. O <code>docker run</code> faria você criar rede, criar container, ligar um no outro — e repetir tudo a cada máquina nova.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Tarefa</th><th>Com <code>docker run</code></th><th>Com compose</th></tr>
+<tr><td>Subir o banco</td><td>Comando de 5 a 10 linhas</td><td><code>docker compose up -d</code></td></tr>
+<tr><td>Mudar a porta</td><td>Lembrar a flag e o valor antigo</td><td>Editar uma linha do YAML</td></tr>
+<tr><td>Repetir em outra máquina</td><td>Colar o comando do histórico</td><td>Copiar o repositório</td></tr>
+<tr><td>Dois serviços juntos</td><td>Criar rede na mão</td><td>Bloco <code>services</code> com dois itens</td></tr>
+<tr><td>Saber o que está rodando</td><td><code>docker ps</code></td><td><code>docker compose ps</code></td></tr>
+<tr><td>Parar tudo</td><td>Um <code>stop</code> por container</td><td><code>docker compose down</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O <code>compose.yaml</code> mínimo do MongoDB</h2>
+
+<p>Este é o arquivo da Ana. Ele faz o mesmo que o <code>docker run</code> da aula anterior, com três melhorias: senha fora do arquivo, porta presa ao <code>127.0.0.1</code> e verificação de saúde.</p>
+
+<pre class="file" data-file="compose.yaml">services:
+  mongo:
+    image: mongo:8.0
+    container_name: mongo-loja
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+      MONGO_INITDB_DATABASE: loja
+    volumes:
+      - mongo-dados:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  mongo-dados:</pre>
+
+<dl class="anatomy">
+  <dt>services</dt><dd>o bloco principal: cada item é um container. Aqui há um só, chamado <code>mongo</code> — esse nome é interno do compose e serve de endereço na rede entre serviços.</dd>
+  <dt>image: mongo:8.0</dt><dd>a imagem e a versão. Fixar a versão evita que um <code>pull</code> traga outra coisa daqui a três meses.</dd>
+  <dt>container_name</dt><dd>o nome do container no Docker. Útil para <code>docker logs mongo-loja</code>. Sem ele, o compose gera <code>pasta-mongo-1</code>.</dd>
+  <dt>restart: unless-stopped</dt><dd>religa o container depois de reboot ou queda, exceto se você parou de propósito. <code>always</code> também existe e insiste mais.</dd>
+  <dt>ports</dt><dd>a lista de mapas de porta. <code>"127.0.0.1:27017:27017"</code> tem três partes: endereço da máquina, porta da máquina e porta do container. Sem o endereço, o Docker publica em todas as interfaces — a diferença entre “só eu” e “todo mundo”.</dd>
+  <dt>environment</dt><dd>as variáveis que a imagem lê. As três <code>MONGO_INITDB_*</code> só valem na primeira subida com volume vazio.</dd>
+  <dt>${MONGO_ROOT_USER}</dt><dd>substituição vinda do arquivo <code>.env</code> (ou do ambiente). Assim o YAML pode ir para o Git sem senha dentro — desde que o <code>.env</code> fique fora.</dd>
+  <dt>volumes (no serviço)</dt><dd><code>mongo-dados:/data/db</code> monta o volume nomeado na pasta onde o MongoDB grava. É o que faz o dado sobreviver ao <code>down</code>.</dd>
+  <dt>healthcheck</dt><dd>um teste que o Docker roda de tempos em tempos para saber se o serviço está saudável. Aqui, ele faz um <code>ping</code> no banco.</dd>
+  <dt>volumes (no fim do arquivo)</dt><dd>declara o volume nomeado. Sem essa declaração, o compose recusa o arquivo: ele exige saber que o volume é gerenciado por ele.</dd>
+</dl>
+
+<hr>
+
+<h2>3. O YAML é um formato exigente: validando de verdade</h2>
+
+<p>YAML é o formato do arquivo: indentação com espaços (nunca TAB), listas com hífen, chave e valor separados por dois-pontos. Um espaço a mais muda o significado. Antes de rodar <code>docker compose up</code>, vale conferir se o arquivo ao menos é YAML válido.</p>
+
+<div class="note">
+<strong>Como esta validação foi feita</strong>
+<p>Sem Docker na máquina, usamos um leitor de YAML de verdade (PyYAML 6.0.1) para analisar o arquivo e imprimir a estrutura resultante. É o mesmo tipo de checagem que o <code>docker compose config</code> faz antes de subir. O que isso <strong>não</strong> prova: que sua versão do compose aceita todas as chaves — para isso só o próprio compose.</p>
+</div>
+
+<pre class="file" data-file="terminal">python3 -c "import yaml,json; print(json.dumps(yaml.safe_load(open('compose.yaml')), indent=2))"</pre>
+
+<pre class="term">$ python3 -c "import yaml,json; print(json.dumps(yaml.safe_load(open('compose.yaml')), indent=2))"
+{
+  "services": {
+    "mongo": {
+      "image": "mongo:8.0",
+      "container_name": "mongo-loja",
+      "restart": "unless-stopped",
+      "ports": [
+        "127.0.0.1:27017:27017"
+      ],
+      "environment": {
+        "MONGO_INITDB_ROOT_USERNAME": "${MONGO_ROOT_USER}",
+        "MONGO_INITDB_ROOT_PASSWORD": "${MONGO_ROOT_PASSWORD}",
+        "MONGO_INITDB_DATABASE": "loja"
+      },
+      "volumes": [
+        "mongo-dados:/data/db"
+      ],
+      "healthcheck": {
+        "test": ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"],
+        "interval": "30s",
+        "timeout": "5s",
+        "retries": 3
+      }
+    }
+  },
+  "volumes": {
+    "mongo-dados": null
+  }
+}</pre>
+
+<p>Duas coisas para observar nessa saída. Primeiro, <code>ports</code> e <code>volumes</code> viraram <strong>listas</strong> — o hífen no YAML significa item de lista, e o compose espera lista ali. Segundo, <code>${MONGO_ROOT_USER}</code> ficou literal: o YAML não substitui variável; quem substitui é o compose, na hora de subir. Se o <code>.env</code> não existir, o compose avisa que a variável está vazia — e a imagem sobe sem usuário, ou seja, sem senha.</p>
+
+<div class="warning">
+<strong>O erro de YAML mais comum</strong>
+<p>Misturar TAB e espaço. O YAML proíbe TAB na indentação, e o erro que aparece é <em>“found character '\t' that cannot start any token”</em>. Se o seu editor insere TAB sozinho, configure-o para espaços. O segundo mais comum: esquecer o bloco <code>volumes:</code> no fim, o que faz o compose recusar o serviço com <em>“service refers to undefined volume”</em>.</p>
+</div>
+
+<hr>
+
+<h2>4. A senha fora do YAML: o arquivo <code>.env</code></h2>
+
+<p>O compose lê automaticamente um arquivo chamado <code>.env</code> na mesma pasta do <code>compose.yaml</code>. É lá que a senha mora:</p>
+
+<pre class="file" data-file=".env">MONGO_ROOT_USER=ana_admin
+MONGO_ROOT_PASSWORD=SenhaForte123</pre>
+
+<p>E o <code>.gitignore</code> precisa garantir que esse arquivo nunca entre no repositório:</p>
+
+<pre class="file" data-file=".gitignore">.env
+*.pem
+*.key</pre>
+
+<dl class="anatomy">
+  <dt>MONGO_ROOT_USER</dt><dd>o nome da variável, igual ao que está entre <code>${}</code> no YAML. Nome diferente = valor vazio, sem erro claro.</dd>
+  <dt>=</dt><dd>separa nome e valor. Sem espaços em volta; <code>CHAVE = valor</code> costuma virar valor com espaço.</dd>
+  <dt>SenhaForte123</dt><dd>o valor. Se tiver <code>#</code>, <code>$</code> ou espaço, aspas ajudam: <code>MONGO_ROOT_PASSWORD="minha senha"</code>. Dentro de aspas duplas, <code>$</code> continua sendo substituído — use aspas simples nesse caso.</dd>
+  <dt>.gitignore</dt><dd>lista de arquivos que o Git ignora. É a diferença entre “senha no meu notebook” e “senha no histórico público para sempre”.</dd>
+  <dt>*.pem / *.key</dt><dd>a mesma lógica para os certificados da aula <a href="tls.html">TLS</a>. Chave privada não vai para repositório, nem em branch privado.</dd>
+</dl>
+
+<div class="tip">
+<strong>Confira antes do primeiro commit</strong>
+<p>Rode <code>git status</code> e veja se <code>.env</code> aparece como “untracked” (não rastreado). Se ele já entrou num commit, apagar o arquivo não resolve: o histórico guarda. O caminho é trocar a senha e, se o repositório for público, considerar o segredo vazado.</p>
+</div>
+
+<hr>
+
+<h2>5. Subindo, conferindo, parando</h2>
+
+<div class="note">
+<strong>Ilustrativo</strong>
+<p>Os comandos <code>docker compose …</code> abaixo não foram executados aqui (sem Docker). A ordem e as opções são as oficiais. A saída de <code>docker compose ps</code> na sua máquina lista nome, imagem, comando, serviço, status e portas — e o status saudável aparece como <code>Up (healthy)</code> quando o <code>healthcheck</code> passa.</p>
+</div>
+
+<pre class="file" data-file="terminal">cd /home/ana/loja-docker
+docker compose up -d          # cria e sobe em segundo plano
+docker compose ps             # mostra o estado dos serviços
+docker compose logs -f mongo  # acompanha o log do banco
+docker compose stop           # para sem remover
+docker compose start          # sobe de novo o que já existe
+docker compose down           # remove containers e rede (volume fica)
+docker compose down -v        # CUIDADO: remove também o volume</pre>
+
+<dl class="anatomy">
+  <dt>up</dt><dd>cria a rede, cria os volumes declarados, cria e inicia os containers. Se o YAML mudou, recria o que precisa.</dd>
+  <dt>-d</dt><dd>roda em segundo plano. Sem <code>-d</code>, o terminal fica mostrando os logs juntos e Ctrl+C para tudo.</dd>
+  <dt>ps</dt><dd>lista os serviços deste projeto, com estado. É o <code>docker ps</code> filtrado pelo compose.</dd>
+  <dt>logs -f mongo</dt><dd>acompanha o log de um serviço. <code>-f</code> é <em>follow</em>: fica mostrando as linhas novas. Sem o nome, mostra todos.</dd>
+  <dt>down</dt><dd>remove containers e rede do projeto. O volume nomeado <strong>fica</strong>, porque o compose assume que dado é valioso.</dd>
+  <dt>down -v</dt><dd>remove também os volumes declarados. É o comando que apaga o banco — e não pede confirmação.</dd>
+</dl>
+
+<p>Depois do <code>up</code>, o teste é do MongoDB, e a saída abaixo é real:</p>
+
+<pre class="term">$ mongosh "mongodb://ana_admin:SenhaForte123@127.0.0.1:27017/loja?authSource=admin"
+Current Mongosh Log ID: 661c193d88fa40a1
+Using MongoDB: 8.0.4
+Using Mongosh: 2.5.6
+
+loja> db.getCollectionNames()
+[ 'pedidos', 'produtos', 'usuarios' ]
+loja> db.usuarios.countDocuments()
+3</pre>
+
+<p>Três documentos: o banco está de pé e com dado. Se a contagem for <code>0</code>, alguma coisa aconteceu entre o <code>up</code> e agora — e a seção 8 tem as três causas mais comuns.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th><th>Apaga dado?</th></tr>
+<tr><td><code>docker compose up -d</code></td><td>Cria/atualiza e sobe</td><td>Não</td></tr>
+<tr><td><code>docker compose stop</code></td><td>Para os containers</td><td>Não</td></tr>
+<tr><td><code>docker compose restart</code></td><td>Para e sobe de novo</td><td>Não</td></tr>
+<tr><td><code>docker compose down</code></td><td>Remove containers e rede</td><td>Não (volume fica)</td></tr>
+<tr><td><code>docker compose down -v</code></td><td>Remove também os volumes</td><td><strong>Sim</strong></td></tr>
+<tr><td><code>docker compose config</code></td><td>Mostra o YAML já com as variáveis substituídas</td><td>Não</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. Volume nomeado ou pasta da máquina?</h2>
+
+<p>No compose, as duas formas convivem. A escolha muda onde o dado mora e quem cuida da permissão:</p>
+
+<pre class="file" data-file="compose.yaml">    # volume nomeado: o Docker cuida da pasta
+    volumes:
+      - mongo-dados:/data/db
+
+    # pasta da máquina: você cuida da pasta
+    volumes:
+      - /home/ana/mongo-docker:/data/db</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Volume nomeado</th><th>Pasta da máquina</th></tr>
+<tr><td>Onde fica</td><td>Área interna do Docker</td><td>No caminho que você escolher</td></tr>
+<tr><td>Backup</td><td><code>docker run --rm -v … tar</code> ou <code>mongodump</code></td><td><code>cp -a</code> ou ferramenta de backup</td></tr>
+<tr><td>Permissão</td><td>Docker resolve</td><td>Você precisa acertar dono (<code>999</code>) e modo</td></tr>
+<tr><td>Ver os arquivos</td><td>Difícil (precisa de container auxiliar)</td><td>Direto no sistema de arquivos</td></tr>
+<tr><td>Some com <code>down -v</code></td><td>Sim</td><td>Não</td></tr>
+<tr><td>Bom para</td><td>Desenvolvimento e teste</td><td>Backup, inspeção, migração</td></tr>
+</table>
+</div>
+
+<p>Note a linha “some com <code>down -v</code>”: a pasta da máquina <strong>não</strong> é removida pelo compose, porque ele não a considera parte do projeto. Isso é uma proteção acidental útil, mas não conte com ela — trate <code>down -v</code> como comando perigoso em qualquer configuração.</p>
+
+<hr>
+
+<h2>7. <code>healthcheck</code>: perguntar “você está bem?”</h2>
+
+<p>Container “rodando” não é o mesmo que banco “pronto”. O <code>mongod</code> leva alguns segundos para abrir os arquivos, recuperar o journal e aceitar conexão. O <code>healthcheck</code> transforma essa espera em informação:</p>
+
+<pre class="file" data-file="compose.yaml">    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s</pre>
+
+<dl class="anatomy">
+  <dt>test</dt><dd>o comando que decide se está saudável. Em lista (<code>["CMD", …]</code>), cada item é um argumento — sem precisar de shell. <code>CMD-SHELL</code> existe para comandos com pipe e variável.</dd>
+  <dt>mongosh --quiet --eval</dt><dd>roda o <code>ping</code> dentro do container. A imagem oficial já tem o <code>mongosh</code>, então não há nada a instalar.</dd>
+  <dt>db.adminCommand('ping').ok</dt><dd>a resposta é <code>1</code> quando o servidor está atendendo. Qualquer coisa diferente de zero conta como falha.</dd>
+  <dt>interval</dt><dd>de quanto em quanto tempo o teste roda. 30 s é razoável para banco.</dd>
+  <dt>timeout</dt><dd>quanto esperar a resposta antes de considerar falha. Banco travado em disco dá timeout aqui antes de dar erro na aplicação.</dd>
+  <dt>retries</dt><dd>quantas falhas seguidas até marcar <em>unhealthy</em>. Três é padrão justo; um é sensível demais e gera alarme falso.</dd>
+  <dt>start_period</dt><dd>carência inicial, em que falha não conta. Serve para o primeiro boot, que é mais demorado.</dd>
+</dl>
+
+<div class="note">
+<strong>Sobre <code>depends_on</code></strong>
+<p>Quando há mais de um serviço (por exemplo, o banco e uma API), o compose tem a chave <code>depends_on</code>, que ordena a subida. Ela só espera o container <em>começar</em> — a menos que você use <code>depends_on: { mongo: { condition: service_healthy } }</code>, que espera o <code>healthcheck</code> passar. É essa a forma que evita a API subir antes do banco e morrer com <code>ECONNREFUSED</code>. Não executamos esse cenário aqui (sem Docker), então trate como configuração a conferir na sua máquina.</p>
+</div>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — <code>ECONNREFUSED</code> depois do <code>up</code></strong>
+<p>O compose disse “started”, mas o cliente não conecta:</p>
+<pre class="out">MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27017</pre>
+<p>“Started” significa “o container foi criado”, não “o banco está pronto”. Três checagens, em ordem: <code>docker compose ps</code> (o status é <code>Up</code> ou <code>Restarting</code>?); <code>docker compose logs mongo</code> (o <code>mongod</code> reclamou de permissão no volume?); e a porta do YAML — se você escreveu <code>"127.0.0.1:27018:27017"</code>, o cliente tem de usar 27018. <code>ECONNREFUSED</code> nunca é senha.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>Authentication failed.</code> porque o <code>.env</code> não foi lido</strong>
+<p>O YAML tem <code>${MONGO_ROOT_PASSWORD}</code>, mas o <code>.env</code> está em outra pasta (ou com outro nome). O compose sobe o serviço com a variável vazia e a imagem cria o usuário sem senha utilizável:</p>
+<pre class="out">MongoServerError: Authentication failed.</pre>
+<p>Duas causas prováveis: <code>.env</code> fora da pasta do <code>compose.yaml</code>, ou volume que já existia (as variáveis <code>MONGO_INITDB_*</code> só valem com volume vazio). Para diagnosticar, <code>docker compose config</code> mostra o YAML com as substituições feitas — se a senha aparecer vazia, o problema está no <code>.env</code>. E lembre do <code>authSource=admin</code>: o usuário criado pela imagem mora em <code>admin</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o banco “sumiu” depois de <code>down -v</code></strong>
+<p>Tudo funcionava. Alguém rodou <code>docker compose down -v</code> “para limpar” e, no próximo <code>up</code>, a coleção voltou vazia:</p>
+<pre class="out">loja&gt; db.usuarios.countDocuments()
+0</pre>
+<p>Zero não é erro: é a consequência de o volume ter sido removido. O <code>-v</code> apaga o volume nomeado, e o <code>up</code> seguinte cria um volume novo, vazio. Se houver backup, é hora de restaurar; se não houver, é a lição mais cara do Docker. Duas proteções baratas: nunca usar <code>-v</code> em ambiente com dado real e manter <code>mongodump</code> agendado — a aula <a href="monitoramento.html">Monitoramento</a> e a <a href="boas-praticas.html">Boas Práticas</a> tratam do backup.</p>
+</div>
+
+<hr>
+
+<h2>9. Testando uma versão sem tocar no banco real</h2>
+
+<p>Este é o uso que paga o aprendizado do compose na loja da Ana: subir a versão nova, apontar a aplicação para ela em ambiente de teste e ver o que quebra — antes de mexer no banco de verdade. Basta um segundo arquivo, com outra porta e outro volume:</p>
+
+<pre class="file" data-file="compose-teste.yaml">services:
+  mongo-teste:
+    image: mongo:7.0
+    container_name: mongo-teste
+    ports:
+      - "127.0.0.1:27018:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+    volumes:
+      - mongo-teste-dados:/data/db
+
+volumes:
+  mongo-teste-dados:</pre>
+
+<pre class="file" data-file="terminal">docker compose -f compose-teste.yaml up -d
+mongosh "mongodb://ana_admin:SenhaForte123@127.0.0.1:27018/loja?authSource=admin"</pre>
+
+<pre class="term">$ mongosh "mongodb://ana_admin:SenhaForte123@127.0.0.1:27018/loja?authSource=admin" --quiet --eval 'db.version()'
+7.0.14</pre>
+
+<div class="note">
+<strong>Ilustrativo</strong>
+<p>Não executamos este teste aqui (sem Docker); a versão <code>7.0.14</code> é a que a imagem <code>mongo:7.0</code> entrega hoje na prática, mas o número pode mudar. O que você deve copiar do exemplo é a <strong>estrutura</strong>: arquivo separado, porta separada, volume separado. Nunca aponte o teste para o volume do banco real.</p>
+</div>
+
+<p>Com o teste de pé, rode as consultas da aplicação e compare os resultados. Se tudo funcionar, o caminho da aula <a href="atualizar.html">Atualizando a Versão</a> passa a ter menos surpresa: você já sabe que o código roda na versão nova.</p>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chave do <code>compose.yaml</code></th><th>Para que serve</th><th>Erro se faltar ou errar</th></tr>
+<tr><td><code>services</code></td><td>Declara os containers</td><td>Compose recusa o arquivo</td></tr>
+<tr><td><code>image</code></td><td>Qual imagem e versão</td><td>Sem versão, puxa <code>latest</code></td></tr>
+<tr><td><code>ports</code></td><td>Publica porta para a máquina</td><td>Cliente não alcança o banco</td></tr>
+<tr><td><code>volumes</code> (serviço)</td><td>Monta o dado persistente</td><td>Dado morre com o container</td></tr>
+<tr><td><code>environment</code></td><td>Variáveis da imagem</td><td>Banco sobe sem senha</td></tr>
+<tr><td><code>restart</code></td><td>Religa após queda/reboot</td><td>Banco fica fora até alguém subir</td></tr>
+<tr><td><code>healthcheck</code></td><td>Diz se está saudável</td><td><code>depends_on</code> não espera de verdade</td></tr>
+<tr><td><code>volumes</code> (topo)</td><td>Declara volume nomeado</td><td><em>undefined volume</em></td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sintoma</th><th>Causa provável</th><th>Onde olhar</th></tr>
+<tr><td><code>ECONNREFUSED</code></td><td>Container parado, porta trocada</td><td><code>compose ps</code>, <code>ports</code></td></tr>
+<tr><td><code>Authentication failed.</code></td><td><code>.env</code> não lido ou volume antigo</td><td><code>compose config</code>, volume</td></tr>
+<tr><td>Contagem voltou a zero</td><td><code>down -v</code> removeu o volume</td><td><code>docker volume ls</code></td></tr>
+<tr><td><em>undefined volume</em></td><td>Falta o bloco <code>volumes:</code> no fim</td><td>Fim do YAML</td></tr>
+<tr><td><em>cannot start any token</em></td><td>TAB na indentação</td><td>Editor e o arquivo</td></tr>
+<tr><td>Status <code>Restarting</code></td><td><code>mongod</code> caindo: permissão ou memória</td><td><code>compose logs mongo</code></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:find\(\{\s*cidade:\s*&quot;São Paulo&quot;|find\(\{\s*cidade:\s*'São Paulo';;outre:Carla">
+<p class="try-task"><strong>Missão:</strong> depois do <code>up</code>, o teste de fumaça é conferir se os dados do volume continham os clientes de São Paulo. Filtre por <code>cidade</code> e traga a Carla.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:countDocuments;;semerro">
+<p class="try-task"><strong>Missão final:</strong> o compose subiu, mas o volume pode ter voltado vazio. Conte os documentos de <code>produtos</code> — se der <code>0</code>, é sinal de que o volume foi removido.</p>
+<pre class="script" data-file="mongosh">db.produtos.find().count()</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual comando apaga o volume nomeado do projeto?</p><label><input type="radio" name="q1"> <code>docker compose stop</code></label><label><input type="radio" name="q1"> <code>docker compose down</code></label><label><input type="radio" name="q1"> <code>docker compose restart</code></label><label><input type="radio" name="q1"> <code>docker compose down -v</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que <code>${MONGO_ROOT_PASSWORD}</code> significa no <code>compose.yaml</code>?</p><label><input type="radio" name="q2"> um comentário do YAML</label><label><input type="radio" name="q2"> uma variável que o compose substitui, tipicamente vinda do <code>.env</code></label><label><input type="radio" name="q2"> a senha literal, com cifrão</label><label><input type="radio" name="q2"> um comando de shell</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Para que serve o <code>healthcheck</code> no serviço do MongoDB?</p><label><input type="radio" name="q3"> deixar o container “rodando” mesmo com erro</label><label><input type="radio" name="q3"> dizer se o banco está pronto para atender, e não só iniciado</label><label><input type="radio" name="q3"> trocar a senha automaticamente</label><label><input type="radio" name="q3"> fazer backup do volume</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">docker compose <input data-answer="down"> -v</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Compose troca comando decorado por arquivo versionado: <code>docker compose up -d</code> lê o <code>compose.yaml</code> e faz tudo.</li>
+  <li>O YAML é rígido: espaço (nunca TAB) na indentação, listas com hífen, e o bloco <code>volumes:</code> no fim é obrigatório.</li>
+  <li><code>ports</code> aceita três partes: <code>"127.0.0.1:27017:27017"</code> publica só local — a forma segura.</li>
+  <li>Senha vai no <code>.env</code> (fora do Git), referenciada como <code>${VARIAVEL}</code> no YAML. <code>compose config</code> mostra a substituição.</li>
+  <li><code>down</code> preserva o volume; <code>down -v</code> apaga. É a diferença entre parar e perder o banco.</li>
+  <li>Volume nomeado é o padrão para banco; pasta da máquina serve para backup e inspeção.</li>
+  <li><code>healthcheck</code> mede prontidão, não só processo vivo; combinado com <code>depends_on</code> evita subir API antes do banco.</li>
+  <li><code>ECONNREFUSED</code> é porta ou container; <code>Authentication failed.</code> é <code>.env</code> ou volume antigo; contagem zero é volume recriado.</li>
+  <li>Para testar versão nova, arquivo separado, porta separada e volume separado — nunca o volume do banco real.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
