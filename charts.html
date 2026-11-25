@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Atlas Charts — gráficos a partir dos seus dados | Guia MongoDB</title>
+<meta name="description" content="Atlas Charts para quem nunca usou banco: a agregação que alimenta cada gráfico, receita por mês, por categoria e ticket médio com saída real, e os erros que fazem o gráfico mentir.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Atlas Charts</span></h1>
+
+<p class="intro">A <strong>Ana</strong> sabe que vendeu bem em março — mas "bem" não paga as contas. Ela quer ver: quanto entrou por mês, qual categoria dá mais dinheiro, qual é o tíquete médio, quais produtos saem mais. Fazer isso no papel dá uma tarde; fazer na planilha dá umas três, e a planilha quebra quando o número muda. O <strong>Atlas Charts</strong> é a ferramenta do MongoDB para transformar consulta em gráfico: você aponta para uma coleção, escreve a agregação (aula <a href="aggregate.html">O Pipeline de Agregação</a>) e escolhe o tipo de gráfico. Nesta aula você monta os quatro gráficos da loja e vê a <strong>saída real</strong> da consulta que cada um usa — porque gráfico errado quase sempre é consulta errada, não é problema de cor.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o Atlas Charts e por que ele <strong>não</strong> guarda dados.</li>
+  <li>Por que o gráfico é só a última camada: antes dele vem a agregação.</li>
+  <li>A montar o dado de um gráfico de linha: receita por mês com <code>$dateToString</code>.</li>
+  <li>A montar o dado de um gráfico de barras: receita por categoria, com <code>$unwind</code>.</li>
+  <li>A calcular o tíquete médio com <code>$avg</code> e o que o <code>_id: null</code> faz.</li>
+  <li>Os quatro gráficos que toda loja precisa e quando cada tipo de gráfico mente.</li>
+  <li>Como ligar a coleção ao gráfico no Atlas (a parte ilustrativa da aula).</li>
+  <li>Filtro de período, painel (<em>dashboard</em>) e compartilhamento.</li>
+  <li>Os três erros reais que fazem o gráfico sair vazio ou mentir.</li>
+</ul>
+</div>
+
+<div class="note">
+<strong>Ilustrativo × rodado, de novo</strong>
+<p>O Atlas Charts é um serviço da nuvem: a tela dele não existe nesta máquina. O que <strong>foi rodado</strong>, num MongoDB 8.0.4 de verdade, é o mais importante: cada agregação que alimenta um gráfico, com a saída exata. O que é <strong>ilustrativo</strong>: os cliques no Atlas (fonte de dados, tipo de gráfico, painel) e as imagens de tela — descritas em texto, nunca inventadas como saída.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: a lousa na parede da loja</h2>
+
+<p>Toda loja de bairro tem uma lousa atrás do balcão: "MARÇO — R$ 3.780". Alguém apagou, escreveu o número novo e pendurou. A lousa não sabe vender nem contar: ela só mostra o número que alguém apurou. Se quem apurou errou, a lousa mostra o erro com toda a confiança do mundo — e é por isso que se diz que gráfico é a mentira mais bem desenhada do escritório.</p>
+
+<p>No Atlas Charts, a lousa é o gráfico e o "alguém que apurou" é a <strong>agregação</strong>. Você não digita o número: você escreve a consulta que calcula o número, e o gráfico se redesenha cada vez que a página abre. Isso resolve o problema da planilha (o número muda e ninguém atualiza), mas cria uma responsabilidade nova: <strong>a consulta fica lá, visível e permanente</strong>. Um <code>$match</code> esquecido não é um erro que passa; é um gráfico que vai mentir todo dia, para sempre, com o mesmo sorriso.</p>
+
+<p>É por isso que esta aula começa pelo <code>aggregate()</code> e só depois fala da tela. Se você entender o dado, o gráfico é escolher entre barra, linha e pizza. Se você não entender o dado, nenhum tipo de gráfico salva.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na lousa da loja</th><th>No Atlas Charts</th></tr>
+<tr><td>A lousa pendurada na parede</td><td>O gráfico do painel</td></tr>
+<tr><td>Quem apura os números no caderno</td><td>A agregação que alimenta o gráfico</td></tr>
+<tr><td>O caderno de pedidos</td><td>A coleção (<code>vendas</code>, <code>pedidos</code>)</td></tr>
+<tr><td>O período que a lousa mostra ("março")</td><td>O filtro de data do painel</td></tr>
+<tr><td>Apagar e reescrever todo dia</td><td>Atualização automática ao abrir</td></tr>
+<tr><td>Um erro de soma que ninguém percebe</td><td>Um <code>$match</code> esquecido no pipeline</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que é (e o que não é) o Atlas Charts</h2>
+
+<p>O Atlas Charts é uma ferramenta de <strong>visualização de dados</strong> ligada ao seu projeto no Atlas. Ela se conecta a uma fonte (o cluster, uma coleção, até um arquivo CSV), monta gráficos e junta tudo num painel. Três coisas importantes para não se perder:</p>
+
+<ul>
+  <li><strong>Ele não guarda dados.</strong> Não existe "banco do Charts". Ele lê a sua coleção a cada consulta; os únicos dados dele são a <em>definição</em> dos gráficos e o layout do painel.</li>
+  <li><strong>Ele não é o Atlas Search nem o Data API.</strong> São produtos diferentes no mesmo guarda-chuva: um busca texto, o outro serve HTTP, este desenha. Cada um tem seu custo e sua configuração.</li>
+  <li><strong>Ele é um serviço de nuvem.</strong> Como o Atlas Search, não existe no <code>mongod</code> da sua máquina. O que você aprende aqui sobre agregação vale em qualquer MongoDB; o que você aprende sobre a tela, só no Atlas.</li>
+</ul>
+
+<p>A boa notícia para quem está começando: a parte difícil do Charts é a <strong>consulta</strong>, e consulta você já está aprendendo desde o nível 2. A parte fácil é a tela — escolher "linha", "barra" ou "número grande". Muita gente trava porque tenta aprender a tela primeiro e fica clicando sem saber o que está pedindo ao banco.</p>
+
+<hr>
+
+<h2>3. O dado antes do gráfico: receita por mês</h2>
+
+<p>Um gráfico de linha precisa de duas colunas: um rótulo (o mês) e um valor (a receita). A coleção da Ana guarda pedidos com data e itens; transformar isso em "receita por mês" exige três estágios: separar os itens, calcular o total de cada item e somar por mês.</p>
+
+<pre class="file" data-file="por-mes.js">db.vendas.aggregate([
+  { $match: { status: "pago" } },
+  { $unwind: "$itens" },
+  { $addFields: { total: { $multiply: ["$itens.qtd", "$itens.preco"] } } },
+  { $group: {
+      _id: { $dateToString: { format: "%Y-%m", date: "$criado" } },
+      total: { $sum: "$total" },
+      pedidos: { $sum: 1 }
+  } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$match</dt><dd>o <strong>filtro</strong> de status. Sem ele, pedido cancelado entra na conta. Primeiro estágio sempre que possível: ele reduz o volume antes de qualquer trabalho caro.</dd>
+  <dt>$unwind: "$itens"</dt><dd>transforma cada pedido em <strong>uma linha por item</strong>. É obrigatório aqui: um pedido com duas camisetas e uma caneca vira três linhas, e é assim que se soma por produto e por categoria. Sem o <code>$unwind</code>, o <code>$sum</code> não enxerga dentro do array.</dd>
+  <dt>$multiply</dt><dd>multiplica quantidade por preço — o total daquela linha. Note o caminho: depois do <code>$unwind</code>, cada item é um documento, então o campo é <code>$itens.qtd</code>.</dd>
+  <dt>$dateToString</dt><dd>converte a data num <strong>texto de formato fixo</strong>: <code>%Y-%m</code> dá <code>"2025-03"</code>. É o que o eixo X do gráfico vai mostrar. Outros formatos: <code>%Y</code> (ano), <code>%Y-%m-%d</code> (dia), <code>%d/%m</code> (dia e mês).</dd>
+  <dt>_id</dt><dd>no <code>$group</code>, o <code>_id</code> é o <strong>agrupador</strong>, não o identificador do documento. Cada valor diferente de <code>_id</code> vira uma linha do resultado — e, no gráfico, um ponto da linha ou uma barra.</dd>
+  <dt>$sum: "$total"</dt><dd>soma o campo <code>total</code> das linhas que caíram no mesmo grupo. <code>$sum: 1</code> contaria linhas em vez de somar dinheiro.</dd>
+  <dt>$sort: { _id: 1 }</dt><dd>ordena por mês, do mais antigo para o mais novo. Sem isso, o gráfico de linha liga os pontos na ordem em que o banco devolveu — e a linha vira um zigue-zague sem sentido.</dd>
+</dl>
+
+<p>O resultado, colhido no laboratório com seis vendas:</p>
+
+<pre class="term">loja> db.vendas.aggregate([
+...   { $match: { status: "pago" } },
+...   { $unwind: "$itens" },
+...   { $addFields: { total: { $multiply: ["$itens.qtd", "$itens.preco"] } } },
+...   { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$criado" } }, total: { $sum: "$total" }, pedidos: { $sum: 1 } } },
+...   { $sort: { _id: 1 } }
+... ])
+[
+  { _id: '2025-03', total: 144.7, pedidos: 3 },
+  { _id: '2025-04', total: 49.9, pedidos: 1 },
+  { _id: '2025-05', total: 50, pedidos: 1 }
+]</pre>
+
+<p>Três pontos no gráfico, e três detalhes que só quem olha o dado vê. Primeiro: <strong>março</strong> tem 144,70 e três pedidos — dois pagos com dois e três itens. Segundo: <strong>abril</strong> mostra 49,90 e um pedido, porque o outro pedido do mês estava cancelado e o <code>$match</code> o cortou. Terceiro: <code>total: 50</code> aparece sem casas decimais, e isso não é erro — 5,00 × 10 dá exatamente 50, e o MongoDB não inventa <code>50.0</code>. Se o seu gráfico mostrar "50" onde você esperava "50,00", o problema é formatação no gráfico, não no dado.</p>
+
+<div class="warning">
+<strong>O gráfico não inventa o que não existe</strong>
+<p>Só há três meses no resultado porque só há vendas em três meses. Um gráfico de linha liga março a abril e abril a maio; se houvesse um mês vazio no meio, a linha passaria por cima do buraco e daria a impressão de continuidade. Em painel de verdade, isso se resolve com um "esqueleto" de meses: uma coleção de calendário ou um <code>$unionWith</code> com os meses vazios. É trabalho chato e é o que separa o painel honesto do painel bonito.</p>
+</div>
+
+<hr>
+
+<h2>4. Receita por categoria: o <code>$unwind</code> que muda tudo</h2>
+
+<p>O gráfico de barras por categoria é o mais pedido e o que mais gente erra. A pergunta é "quanto cada categoria faturou", e o dado está espalhado dentro do array <code>itens</code>. Sem <code>$unwind</code>, o MongoDB não vê os itens como documentos — vê como um valor só, e somar isso não dá o que você quer.</p>
+
+<pre class="file" data-file="por-categoria.js">db.vendas.aggregate([
+  { $match: { status: "pago" } },
+  { $unwind: "$itens" },
+  { $group: {
+      _id: "$itens.categoria",
+      receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } },
+      itens: { $sum: "$itens.qtd" }
+  } },
+  { $sort: { receita: -1 } }
+])</pre>
+
+<pre class="term">loja> db.vendas.aggregate([
+...   { $match: { status: "pago" } },
+...   { $unwind: "$itens" },
+...   { $group: { _id: "$itens.categoria", receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } }, itens: { $sum: "$itens.qtd" } } },
+...   { $sort: { receita: -1 } }
+... ])
+[
+  { _id: 'roupa', receita: 149.7, itens: 3 },
+  { _id: 'casa', receita: 94.9, itens: 14 }
+]</pre>
+
+<p>Duas barras: roupa com 149,70 em 3 unidades, casa com 94,90 em 14 unidades. Repare na lição escondida — <strong>casa vende muito mais peças e fatura menos</strong>. Um gráfico de "quantidade de itens" diria que casa é o campeão; um de receita diz o contrário. Os dois estão certos, e é você quem escolhe qual pergunta o painel responde. A Ana precisa dos dois lado a lado: é assim que ela percebe que o adesivo de R$ 5,00 traz movimento, mas não traz margem.</p>
+
+<p>Agora o teste que separa o painel honesto do mentiroso. Mesmo pipeline, <strong>sem</strong> o <code>$match</code> de status:</p>
+
+<pre class="term">loja> db.vendas.aggregate([
+...   { $unwind: "$itens" },
+...   { $group: { _id: "$itens.categoria", receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } },
+...   { $sort: { receita: -1 } }
+... ])
+[
+  { _id: 'roupa', receita: 349.29999999999995 },
+  { _id: 'casa', receita: 154.7 }
+]</pre>
+
+<p>A diferença é brutal: roupa salta de 149,70 para 349,29 porque o pedido cancelado do Davi (3 camisetas) entrou na conta. E note o <code>349.29999999999995</code> — é a <strong>imprecisão de ponto flutuante</strong>, o mesmo motivo pelo qual 0,1 + 0,2 não dá 0,3 exato em qualquer linguagem. Em gráfico, isso aparece como "349,3" e ninguém nota; em relatório de contabilidade, isso é a linha que não fecha. Para dinheiro sério, o caminho é guardar centavos em inteiro (<code>4990</code>) ou usar <code>Decimal128</code>, e dividir por 100 só na hora de mostrar.</p>
+
+<hr>
+
+<h2>5. Tíquete médio: o cartão com um número grande</h2>
+
+<p>Nem todo gráfico é gráfico. O "número grande" no topo de um painel é um gráfico de uma linha só, e é o que a Ana olha primeiro. A consulta:</p>
+
+<pre class="file" data-file="ticket.js">db.vendas.aggregate([
+  { $match: { status: "pago" } },
+  { $addFields: { total: { $sum: { $map: {
+      input: "$itens", as: "i", in: { $multiply: ["$$i.qtd", "$$i.preco"] }
+  } } } } },
+  { $group: { _id: null, ticket: { $avg: "$total" }, pedidos: { $sum: 1 } } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$map</dt><dd>percorre o array <code>itens</code> e transforma cada item num número. Aqui evita o <code>$unwind</code>, porque queremos o total <strong>do pedido</strong>, não de cada item.</dd>
+  <dt>as: "i"</dt><dd>o apelido de cada item durante a volta. <code>$$i</code> (com dois cifrões) é "a variável <code>i</code>"; <code>$itens</code> (um cifrão) seria "o campo <code>itens</code> do documento". Trocar um pelo outro é erro clássico.</dd>
+  <dt>$sum: { $map: … }</dt><dd>o <code>$sum</code> aqui está <strong>dentro do <code>$addFields</code></strong>, então ele soma o array resultante do <code>$map</code> e devolve um número. No <code>$group</code>, o <code>$sum</code> tem outro papel: acumular entre documentos. Mesmo nome, dois trabalhos.</dd>
+  <dt>_id: null</dt><dd>o agrupador "todos juntos". Um único grupo, uma única linha de saída. É o padrão para <em>totais gerais</em>.</dd>
+  <dt>$avg: "$total"</dt><dd>a média entre os totais dos pedidos do grupo. Média de médias é armadilha: se você agrupar por mês e tirar a média das médias mensais, o resultado não é o tíquete médio do ano.</dd>
+</dl>
+
+<pre class="term">loja> db.vendas.aggregate([
+...   { $match: { status: "pago" } },
+...   { $addFields: { total: { $sum: { $map: { input: "$itens", as: "i", in: { $multiply: ["$$i.qtd", "$$i.preco"] } } } } } },
+...   { $group: { _id: null, ticket: { $avg: "$total" }, pedidos: { $sum: 1 } } }
+... ])
+[ { _id: null, ticket: 61.15, pedidos: 4 } ]</pre>
+
+<p>Tíquete de 61,15 em quatro pedidos pagos. Confira a conta de cabeça: (99,80 + 44,90 + 49,90 + 50,00) ÷ 4 = 244,60 ÷ 4 = 61,15. Se o seu gráfico mostrar outro número, o problema quase sempre é o filtro — pedido pendente, cancelado ou duplicado entrando na média.</p>
+
+<hr>
+
+<h2>6. Top produtos: o gráfico que o dono da loja ama</h2>
+
+<p>Barras horizontais, ordenadas por receita, cortadas nas três primeiras. O pipeline é o da categoria com dois ajustes: agrupar por produto e limitar:</p>
+
+<pre class="file" data-file="top-produtos.js">db.vendas.aggregate([
+  { $match: { status: "pago" } },
+  { $unwind: "$itens" },
+  { $group: {
+      _id: "$itens.produto",
+      receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } },
+      unidades: { $sum: "$itens.qtd" }
+  } },
+  { $sort: { receita: -1 } },
+  { $limit: 3 }
+])</pre>
+
+<pre class="term">loja> db.vendas.aggregate([
+...   { $match: { status: "pago" } },
+...   { $unwind: "$itens" },
+...   { $group: { _id: "$itens.produto", receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } }, unidades: { $sum: "$itens.qtd" } } },
+...   { $sort: { receita: -1 } },
+...   { $limit: 3 }
+... ])
+[
+  { _id: 'Camiseta', receita: 199.6, unidades: 4 },
+  { _id: 'Adesivo', receita: 65, unidades: 13 },
+  { _id: 'Caneca', receita: 29.9, unidades: 1 }
+]</pre>
+
+<p>Camiseta lidera, adesivo em segundo com 13 unidades e só R$ 65, caneca em terceiro. O <code>$limit</code> depois do <code>$sort</code> é o que faz o "top 3": se você inverter a ordem, pega três produtos quaisquer e ordena — e o gráfico vira uma mentira elegante. Essa inversão é tão comum que vale decorar: <strong><code>$sort</code> sempre antes de <code>$limit</code></strong>.</p>
+
+<div class="trymongosh" data-goal="cmd:aggregate outre:media: 28\.26 semerro">
+<p class="try-task"><strong>Missão:</strong> o cartão de "preço médio" do painel precisa de média, não de soma. Abaixo o pipeline soma os preços e devolve <code>84.8</code>; troque o acumulador para que a saída seja a <strong>média</strong> dos três produtos.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([
+  { $group: { _id: null, media: { $sum: "$preco" } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([
+  { $group: { _id: null, media: { $avg: "$preco" } } }
+])</pre>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta da Ana</th><th>Agrupador</th><th>Tipo de gráfico</th></tr>
+<tr><td>Como a receita evoluiu no tempo?</td><td><code>$dateToString</code> do mês</td><td>linha</td></tr>
+<tr><td>Qual categoria dá mais dinheiro?</td><td><code>$itens.categoria</code></td><td>barras verticais</td></tr>
+<tr><td>Qual é o tíquete médio?</td><td><code>_id: null</code></td><td>número grande</td></tr>
+<tr><td>Quais produtos vendem mais?</td><td><code>$itens.produto</code> + <code>$limit</code></td><td>barras horizontais</td></tr>
+<tr><td>Como a receita se distribui por faixa de preço?</td><td><code>$bucket</code></td><td>histograma</td></tr>
+<tr><td>Quantos pedidos por status?</td><td><code>$status</code></td><td>pizza (com poucos status) ou barras</td></tr>
+</table>
+</div>
+
+<p>E o <code>$bucket</code>, para quem quiser a faixa de preço, roda assim no laboratório:</p>
+
+<pre class="term">loja> db.vendas.aggregate([
+...   { $unwind: "$itens" },
+...   { $bucket: { groupBy: "$itens.preco", boundaries: [0, 10, 30, 50, 100], default: "outros", output: { n: { $sum: 1 } } } }
+... ])
+[
+  { _id: 0, n: 2 },
+  { _id: 10, n: 2 },
+  { _id: 30, n: 4 }
+]</pre>
+
+<p>Quatro itens entre 30 e 50 reais, dois entre 10 e 30, dois abaixo de 10 — e nenhum acima de 50, por isso o <code>_id: 50</code> não aparece. O <code>_id</code> de cada faixa é o <strong>limite inferior</strong>, não o meio: <code>_id: 30</code> significa "de 30 até menos de 50". É assim que o gráfico sabe onde começar a barra.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'casa', n: 2 cmd:aggregate semerro">
+<p class="try-task"><strong>Missão:</strong> o simulador não desenha gráfico, mas roda a agregação que o gráfico usa. Monte o dado de um gráfico de barras: na coleção <code>produtos</code>, agrupe por <code>categoria</code> e conte quantos produtos há em cada uma (<code>n</code>), do maior para o menor. A saída tem de começar com <code>casa</code> e <code>n: 2</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({}, { categoria: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([
+  { $group: { _id: "$categoria", n: { $sum: 1 } } },
+  { $sort: { n: -1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>7. Ligando a coleção ao gráfico (a parte do Atlas)</h2>
+
+<p>Com o dado resolvido, a tela é curta. O caminho, no Atlas, é este: abrir o <em>Charts</em> do projeto, adicionar uma <strong>fonte de dados</strong> (o cluster, o banco <code>loja</code>, a coleção <code>vendas</code>), escolher o tipo de gráfico e preencher o painel de configuração com os campos que a sua agregação devolveu. Três jeitos de chegar ao dado:</p>
+
+<ul>
+  <li><strong>Campos diretos</strong>: arrastar <code>status</code> para "filtrar" e <code>_id</code> para o eixo X. Funciona para o caso simples e gera a consulta por você.</li>
+  <li><strong>Query bar</strong>: escrever o filtro (o mesmo objeto do <code>find()</code>) e o <code>$match</code> à mão. É o meio do caminho.</li>
+  <li><strong>Aggregation pipeline</strong>: colar o seu pipeline inteiro, do jeito que você testou no <code>mongosh</code>. É o que esta aula fez — e o único jeito de ter <code>$unwind</code>, <code>$bucket</code> e <code>$dateToString</code> sem brigar com a interface.</li>
+</ul>
+
+<p>A ordem que funciona na prática: <strong>primeiro</strong> escreva e teste o pipeline no <code>mongosh</code>, até a saída ter exatamente as colunas que o gráfico precisa (um rótulo e um número). <strong>Depois</strong> cole no Charts e escolha o tipo. Quem faz o contrário fica clicando em "agregar" sem saber o que está pedindo, e o gráfico sai com dois campos trocados.</p>
+
+<div class="note">
+<strong>Ilustrativo: como o gráfico fica</strong>
+<p>No Charts, cada gráfico é uma "marca" com três encaixes: <em>eixo X</em> (o rótulo), <em>eixo Y</em> (o número) e <em>série</em> (opcional, para separar por cor). No pipeline da seção 3, o encaixe é: <code>_id</code> no eixo X (é o mês) e <code>total</code> no eixo Y. Se você colocar <code>pedidos</code> no eixo Y por engano, o gráfico desenha a contagem de pedidos — que é um número correto e uma resposta diferente da pergunta "quanto eu faturei".</p>
+</div>
+
+<hr>
+
+<h2>8. Painel, filtro de período e compartilhamento</h2>
+
+<p>Um gráfico sozinho não é um painel. O <strong>dashboard</strong> do Charts junta vários gráficos, e o recurso mais útil dele é o <strong>filtro de período</strong>: um seletor de datas no topo que vale para todos os gráficos ao mesmo tempo. Para isso funcionar, dois cuidados:</p>
+
+<p><strong>1. O campo de data tem de ser data de verdade.</strong> Se <code>criado</code> foi gravado como texto (<code>"2025-03-04"</code>), o filtro de período não consegue comparar e o gráfico fica vazio. É o erro da seção 9, e acontece muito em importação de planilha.</p>
+
+<p><strong>2. Todo pipeline precisa respeitar o filtro.</strong> No Charts, o filtro entra como um <code>$match</code> automático sobre o campo escolhido. Se o seu pipeline já tem um <code>$match</code> que descarta o campo, ou se a data vem de outro campo calculado, o filtro não pega — e o painel mostra números de períodos diferentes lado a lado sem avisar.</p>
+
+<p>Para <strong>compartilhar</strong>, o Charts oferece três caminhos: convidar pessoas do projeto (com permissão de leitura), gerar um <em>link</em> público somente-leitura (útil para mandar para o contador) e <strong>embutir</strong> o painel no site, como um iframe. O embutido tem duas consequências práticas: (a) quem vê não precisa de conta no Atlas, mas o link não pode vazar, porque ele mostra dados reais; (b) o painel fica mais lento no celular do cliente, e um gráfico que gira por dez segundos é pior que um gráfico que não existe.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três erros reais, colhidos no MongoDB 8.0.4. O primeiro é o mais caro de todos, porque chega de fora: vindo de planilha, o campo de data costuma vir como texto.</p>
+
+<div class="cenario">
+<strong>Erro 1 — a data gravada como texto</strong>
+<p>Um pedido entrou com <code>criado: "2025-06-01"</code> (texto) em vez de <code>ISODate("2025-06-01")</code>. O <code>$dateToString</code> não consegue converter e o pipeline aborta inteiro:</p>
+<pre class="file" data-file="errado1.js">db.vendas.aggregate([{ $group: { _id: { $dateToString: { format: "%Y-%m", date: "$criado" } }, n: { $sum: 1 } } }])</pre>
+<pre class="out">MongoServerError: PlanExecutor error during aggregation :: caused by :: $dateToString parameter 'date' must be coercible to date</pre>
+<p><em>"O parâmetro 'date' tem de ser conversível para data."</em> Note que o erro cita o <strong>parâmetro</strong>, não o documento que causou o problema — e é por isso que ele dá trabalho: com um milhão de documentos, você sabe que <em>algum</em> tem data em texto, não qual. A correção é converter na consulta com <code>$toDate</code> (com cuidado: texto em formato inesperado vira erro de novo) e, de preferência, corrigir os documentos de uma vez com um <code>updateMany</code>, para o problema não voltar amanhã:</p>
+<pre class="file" data-file="certo1.js">db.vendas.updateMany(
+  { criado: { $type: "string" } },
+  [{ $set: { criado: { $toDate: "$criado" } } }]
+)</pre>
+<p>A regra que evita tudo isso: <strong>data se grava como data</strong>. Todo campo de data que nasce de texto — de planilha, de formulário, de API alheia — precisa de conversão na entrada, não na leitura.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>$group</code> sem <code>_id</code></strong>
+<p>Quem quer "o total geral" tenta tirar o <code>_id</code> do agrupador, e o MongoDB recusa:</p>
+<pre class="file" data-file="errado2.js">db.vendas.aggregate([{ $group: { total: { $sum: 1 } } }])</pre>
+<pre class="out">MongoServerError: a group specification must include an _id</pre>
+<p><em>"A especificação de grupo precisa incluir um _id."</em> O <code>_id</code> não é opcional porque ele é <strong>o agrupador</strong>; sem ele, o MongoDB não saberia dizer em que grupos dividir os documentos. Para agrupar tudo junto, o valor é <code>null</code>: <code>{ $group: { _id: null, total: { $sum: 1 } } }</code>. Guarde a diferença entre <em>omitir</em> o <code>_id</code> (erro) e <em>pôr null</em> nele (um grupo só).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o silêncio do campo que não existe</strong>
+<p>Este não dá erro e é o que faz o gráfico mentir com cara de sério. A Ana quis ver as vendas por canal (<em>site</em>, <em>WhatsApp</em>, <em>loja</em>), mas ninguém gravou o campo <code>canal</code> nos pedidos antigos:</p>
+<pre class="file" data-file="errado3.js">db.vendas.aggregate([{ $group: { _id: "$canal", n: { $sum: 1 } } }])</pre>
+<pre class="out">[ { _id: null, n: 7 } ]</pre>
+<p>Sete documentos, todos num grupo chamado <code>null</code>. O gráfico desenha uma barra só, com rótulo vazio, e a Ana jura que o banco "não tem esse dado" — quando o dado nunca foi gravado. Duas defesas: conferir com <code>countDocuments({ canal: { $exists: false } })</code> quantos documentos estão sem o campo, e usar <code>$ifNull</code> no agrupador para o rótulo ficar honesto:</p>
+<pre class="file" data-file="certo3.js">db.vendas.aggregate([{ $group: { _id: { $ifNull: ["$canal", "não informado"] }, n: { $sum: 1 } } }])</pre>
+<p>Aí a barra se chama "não informado" e o problema aparece no gráfico em vez de se esconder atrás do <code>null</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. O custo escondido: cada gráfico é uma consulta</h2>
+
+<p>Um painel com dez gráficos é <strong>dez agregações</strong> rodando contra o mesmo cluster, a cada atualização. Se cada uma varre a coleção inteira, você acabou de criar um jeito elegante de deixar o banco lento. Três cuidados que pagam o investimento:</p>
+
+<ul>
+  <li><strong>Índice no campo do filtro.</strong> Se todo painel filtra por data, um índice em <code>criado</code> (aula <a href="indices.html">O que é um Índice</a>) é obrigatório. Sem ele, cada atualização de painel lê a coleção toda.</li>
+  <li><strong><code>$match</code> sempre primeiro.</strong> Filtrar antes de agrupar reduz o volume de tudo o que vem depois. É a diferença entre agrupar 10 mil e 10 milhões de documentos.</li>
+  <li><strong>Cuidado com o tempo real.</strong> Atualização automática a cada 10 segundos é linda na demonstração e cara em produção. Prefira atualizar ao abrir e deixar um botão "atualizar"; quem precisa de segundo a segundo usa outro produto (change stream, por exemplo).</li>
+</ul>
+
+<p>Vale ainda saber que o Charts pode ler de uma <strong>fonte materializada</strong>: em vez de agrupar a coleção de pedidos a cada abertura, um gatilho agendado (aula <a href="triggers.html">Triggers e Functions</a>) grava o resumo do dia numa coleção pequena, e o gráfico lê dela. Custa mais uma coleção e um pouco de lógica; ganha um painel que abre em milissegundos e não pesa no banco de produção. Em loja que cresce, esse é o caminho.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Planilha</th><th>Atlas Charts</th><th>BI tradicional</th></tr>
+<tr><td>De onde vêm os dados</td><td>colados à mão</td><td>consulta ao vivo na coleção</td><td>extração periódica</td></tr>
+<tr><td>Atualiza sozinho</td><td>não</td><td>sim, ao abrir ou por intervalo</td><td>sim, na carga agendada</td></tr>
+<tr><td>Custo de montar</td><td>uma tarde e uma fórmula errada</td><td>uma agregação por gráfico</td><td>semanas de projeto</td></tr>
+<tr><td>Quem consegue criar</td><td>qualquer pessoa</td><td>quem sabe agregação</td><td>analista de dados</td></tr>
+<tr><td>Roda fora do Atlas</td><td>sim</td><td>não</td><td>sim</td></tr>
+<tr><td>Bom para</td><td>conta de padeiro, uma vez</td><td>painel interno da loja</td><td>empresa com várias fontes</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Peça</th><th>O que faz</th><th>Onde usar</th></tr>
+<tr><td><code>$dateToString</code></td><td>data → texto de formato fixo (<code>%Y-%m</code>)</td><td>eixo de tempo</td></tr>
+<tr><td><code>$toDate</code></td><td>texto → data</td><td>consertar campo gravado errado</td></tr>
+<tr><td><code>$unwind</code></td><td>um documento por item do array</td><td>vender por produto/categoria</td></tr>
+<tr><td><code>$multiply</code></td><td>quantidade × preço</td><td>total de cada linha</td></tr>
+<tr><td><code>$map</code> + <code>$$i</code></td><td>total por pedido sem <code>$unwind</code></td><td>tíquete médio</td></tr>
+<tr><td><code>$group: { _id: null }</code></td><td>um grupo só (total geral)</td><td>número grande</td></tr>
+<tr><td><code>$avg</code></td><td>média dos valores do grupo</td><td>tíquete médio</td></tr>
+<tr><td><code>$sum: 1</code></td><td>conta documentos</td><td>"quantos", não "quanto"</td></tr>
+<tr><td><code>$bucket</code></td><td>faixas com limites</td><td>histograma de preço</td></tr>
+<tr><td><code>$ifNull</code></td><td>rótulo para campo ausente</td><td>não deixar barra "null"</td></tr>
+<tr><td><code>$sort</code> antes de <code>$limit</code></td><td>o "top N" de verdade</td><td>ranking de produtos</td></tr>
+<tr><td><code>countDocuments({ campo: { $exists: false } })</code></td><td>quantos estão sem o campo</td><td>antes de confiar no agrupamento</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:Caneca', receita: 59.8 cmd:aggregate semerro">
+<p class="try-task"><strong>Missão:</strong> o gráfico de receita por produto precisa descer até os itens do pedido. Monte o pipeline na coleção <code>pedidos</code>: <code>$unwind</code> em <code>itens</code>, agrupe por <code>$itens.produto</code> e some <code>$itens.qtd * $itens.preco</code> num campo <code>receita</code>, do maior para o menor. A Caneca tem de sair com <code>receita: 59.8</code>.</p>
+<pre class="script" data-file="mongosh">db.pedidos.aggregate([
+  { $group: { _id: "$cliente", total: { $sum: 1 } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$itens.produto", receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } },
+  { $sort: { receita: -1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O Atlas Charts guarda os dados dos gráficos onde?</p><label><input type="radio" name="q1"> numa coleção <code>charts.dados</code></label><label><input type="radio" name="q1"> em lugar nenhum: ele lê a sua coleção e guarda só a definição do gráfico</label><label><input type="radio" name="q1"> no arquivo <code>mongod.conf</code></label><label><input type="radio" name="q1"> no navegador do visitante</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Para somar receita por categoria, por que o <code>$unwind</code> é necessário?</p><label><input type="radio" name="q2"> porque o <code>$group</code> exige array</label><label><input type="radio" name="q2"> porque deixa o pipeline mais rápido</label><label><input type="radio" name="q2"> porque os itens estão dentro de um array; sem separar, não há um documento por item para agrupar</label><label><input type="radio" name="q2"> porque o <code>$multiply</code> só funciona com <code>$unwind</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O gráfico por categoria mostrou 349,29 em vez de 149,70. O que aconteceu?</p><label><input type="radio" name="q1"> faltou o <code>$match</code> de status: o pedido cancelado entrou na soma</label><label><input type="radio" name="q1"> o <code>$sum</code> está errado e precisa de <code>$avg</code></label><label><input type="radio" name="q1"> o <code>$unwind</code> duplicou os itens</label><label><input type="radio" name="q1"> o banco está corrompido</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.vendas.aggregate([ { $match: { status: "pago" } }, { <input data-answer="$unwind">: "$itens" }, { $group: { _id: "$itens.categoria", receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } }, { $sort: { receita: <input data-answer="-1"> } } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Atlas Charts é a <strong>lousa</strong>: não guarda dados, só a definição dos gráficos e do painel.</li>
+  <li>Cada gráfico é uma <strong>agregação</strong>; teste o pipeline no <code>mongosh</code> antes de colar na tela.</li>
+  <li>Linha no tempo: <code>$dateToString</code> com <code>%Y-%m</code> no <code>_id</code> do <code>$group</code>, e <code>$sort</code> pelo mês.</li>
+  <li>Barras por categoria: <code>$unwind</code> em <code>itens</code>, <code>$group</code> por <code>$itens.categoria</code>, <code>$sum</code> de <code>qtd × preco</code>.</li>
+  <li>Número grande: <code>$group: { _id: null }</code>. Omitir o <code>_id</code> é erro: <em>a group specification must include an _id</em>.</li>
+  <li><code>$sort</code> sempre antes de <code>$limit</code> — senão o "top 3" não é top.</li>
+  <li>Data em texto quebra o gráfico: <em>$dateToString parameter 'date' must be coercible to date</em>. Grave data como data.</li>
+  <li>Campo que não existe vira uma barra <code>null</code> e mente sem avisar; <code>$ifNull</code> e <code>$exists</code> são a defesa.</li>
+  <li>Filtro de status não é detalhe: sem ele, a receita de roupa foi de 149,70 para 349,29 no laboratório.</li>
+  <li>Dez gráficos são dez consultas: índice no campo de data, <code>$match</code> primeiro e, se precisar, fonte materializada por gatilho agendado.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

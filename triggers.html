@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Triggers e Functions — reagindo sozinho às mudanças | Guia MongoDB</title>
+<meta name="description" content="Triggers e Functions do Atlas para quem nunca usou banco: o evento que a função recebe, os tipos de gatilho, a função de verdade rodando com a saída real e os erros comuns.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Triggers e Functions</span></h1>
+
+<p class="intro">A <strong>Ana</strong> tem um problema que toda lojinha tem: quando um pedido entra, alguém precisa separar as camisetas. Hoje quem faz isso é ela, olhando a lista de pedidos de hora em hora — e às vezes esquece. O que ela quer é o que o supermercado tem: a <strong>campainha</strong> que toca sozinha quando o cliente passa na porta. No MongoDB Atlas isso existe e se chama <strong>trigger</strong> (gatilho): uma regra que diz "quando um documento novo entrar em <code>pedidos</code>, rode esta função". A função, por sua vez, é código JavaScript que roda no servidor e faz o trabalho. Nesta aula você vê o formato exato do evento que a função recebe — colhido num MongoDB de verdade —, escreve a função que separa pedidos e aprende onde isso pode dar errado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um gatilho (trigger) e o que é uma função (Function) no Atlas.</li>
+  <li>Os dois tipos de gatilho: <strong>de banco</strong> (quando um documento muda) e <strong>agendado</strong> (por horário).</li>
+  <li>O <strong>evento</strong>: o documento exato que a função recebe em insert, update e delete.</li>
+  <li>Onde os gatilhos se criam — e a mensagem real de quem tenta criar pelo <code>mongosh</code>.</li>
+  <li>A anatomia de uma função: <code>exports</code>, <code>async</code>, <code>changeEvent</code> e o <code>context</code>.</li>
+  <li>Como o <code>context.services</code> dá acesso ao banco dentro da função.</li>
+  <li>Como testar a lógica da função <strong>no seu computador</strong>, sem Atlas, com a saída real.</li>
+  <li>Gatilho agendado: o que roda, quando e em que fuso.</li>
+  <li>Os três erros reais desta aula e os cuidados de projeto (laço infinito, idempotência).</li>
+</ul>
+</div>
+
+<div class="note">
+<strong>O que aqui é ilustrativo — e o que foi rodado</strong>
+<p>Criar um gatilho no Atlas exige a interface (ou a API) do Atlas, que esta aula não tem. O que <strong>foi rodado</strong> num MongoDB 8.0.4 de verdade: o <em>evento</em> que a função recebe (capturado com um <em>change stream</em>, que é a mesma fonte que o Atlas usa), a função rodando sobre esse evento e o resultado gravado na coleção. O que é <strong>ilustrativo</strong>: os cliques no painel do Atlas e o código de configuração do gatilho — esses aparecem como código, nunca com saída fingida embaixo.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: a campainha e quem atende</h2>
+
+<p>Pense na padaria da esquina. Existe a <strong>campainha</strong> em cima do balcão: quando o cliente encosta, ela toca. E existe o <strong>atendente</strong>, que ouve o toque e faz alguma coisa — pega o pão, anota o pedido, avisa a cozinha. São duas peças separadas: a campainha não sabe fazer pão, e o atendente não sabe detectar cliente. Juntas, funcionam.</p>
+
+<p>No Atlas é assim também. O <strong>gatilho</strong> é a campainha: ele vigia uma coleção e avisa quando algo acontece. A <strong>função</strong> é o atendente: um pedaço de JavaScript que recebe o aviso e decide o que fazer. Você configura a campainha ("toque quando entrar pedido novo"), escreve o atendente ("se o pedido está pendente, põe na fila de separação") e o resto acontece sem ninguém olhando a tela.</p>
+
+<p>O que o gatilho <em>não</em> faz: não impede a escrita, não valida o documento, não pede confirmação. Ele acontece <strong>depois</strong> que a gravação já foi aceita, e quem espera uma resposta é o seu programa, não ele. Quem precisa dizer "não aceito este documento" é a validação de esquema (aula <a href="json-schema.html">Validação com JSON Schema</a>), que é outra ferramenta e outro momento. Confundir as duas é o erro de projeto mais comum de quem chega aqui.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na padaria</th><th>No Atlas</th></tr>
+<tr><td>A campainha em cima do balcão</td><td>O gatilho (<em>trigger</em>)</td></tr>
+<tr><td>O que faz a campainha tocar</td><td>O tipo de operação: <code>insert</code>, <code>update</code>, <code>delete</code>, <code>replace</code></td></tr>
+<tr><td>O toque em si</td><td>O <strong>evento</strong>: um documento com o que mudou</td></tr>
+<tr><td>O atendente</td><td>A função (<em>Function</em>), em JavaScript</td></tr>
+<tr><td>O pão que ele pega na prateleira</td><td>O banco que ele altera pelo <code>context.services</code></td></tr>
+<tr><td>A comanda anotada na cozinha</td><td>O documento inserido na coleção <code>fila</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O gatilho de banco: quando um documento muda</h2>
+
+<p>Um gatilho de banco (<em>database trigger</em>) tem quatro informações essenciais: <strong>onde</strong> ele vigia (banco e coleção), <strong>o que</strong> ele escuta (os tipos de operação), <strong>o que</strong> ele roda (o nome da função) e <strong>se</strong> ele está ligado. No Atlas, isso é um formulário; por baixo, é um documento de configuração parecido com este:</p>
+
+<pre class="file" data-file="gatilho.json">{
+  "name": "aoEntrarPedido",
+  "type": "DATABASE",
+  "config": {
+    "operationTypes": ["INSERT"],
+    "database": "loja",
+    "collection": "pedidos",
+    "fullDocument": true
+  },
+  "function_name": "separarPedido",
+  "disabled": false
+}</pre>
+
+<p>Cada peça tem uma consequência. <code>operationTypes</code> aceita <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code> e <code>REPLACE</code> — a lista pode ter mais de um, e aí a função precisa saber distinguir (é o que a seção 3 mostra). <code>fullDocument: true</code> pede que o evento traga o documento <strong>inteiro</strong> depois da mudança; sem isso, um evento de update traz só os campos alterados. E <code>disabled</code> é o interruptor: desligado, o gatilho continua existindo e não roda — útil quando você precisa alterar muitos documentos de uma vez e não quer disparar a função um milhão de vezes.</p>
+
+<div class="warning">
+<strong>Todo gatilho custa tempo de escrita</strong>
+<p>O gatilho roda depois da gravação, mas o Atlas precisa <em>entregar</em> o evento. Numa importação de 100 mil documentos com gatilho ligado, você paga isso. Para carga em massa, desligue o gatilho (<code>disabled: true</code>), importe e ligue de novo — depois rodando a função uma vez sobre o resultado, se fizer sentido. Não é gambiarra: é o mesmo cuidado que se tem ao desligar um alarme antes de uma obra.</p>
+</div>
+
+<hr>
+
+<h2>3. O evento: o documento que a função recebe</h2>
+
+<p>Aqui está o coração da aula. Quando um gatilho dispara, ele chama a função passando <strong>um</strong> argumento: o <em>evento</em>. Esse documento não é invenção do Atlas — é o mesmo formato do <em>change stream</em> (fluxo de mudanças) do MongoDB, que qualquer servidor em <em>replica set</em> produz. No laboratório desta aula, subi um MongoDB 8.0.4 em replica set de um nó, abri o fluxo e inseri um pedido. O evento que chegou foi este:</p>
+
+<pre class="file" data-file="evento.js">const fluxo = db.pedidos.watch()
+db.pedidos.insertOne({ _id: 3, cliente: "Carla", status: "pendente", itens: [ { produto: "Adesivo", qtd: 5, preco: 5.0 } ] })
+printjson(fluxo.tryNext())</pre>
+
+<pre class="term">loja> const fluxo = db.pedidos.watch()
+loja> db.pedidos.insertOne({ _id: 3, cliente: "Carla", status: "pendente", itens: [ { produto: "Adesivo", qtd: 5, preco: 5.0 } ] })
+{ acknowledged: true, insertedId: 3 }
+loja> printjson(fluxo.tryNext())
+{
+  _id: {
+    _data: '826B076D7A000000012B042C0100296E5A10044E1D9EC24C6341A88C2D7CF2C0CC6238463C6F7065726174696F6E54797065003C696E736572740046646F63756D656E744B657900461E5F6964002B06000004'
+  },
+  operationType: 'insert',
+  clusterTime: Timestamp({ t: 1795648890, i: 1 }),
+  wallTime: ISODate('2026-11-25T23:21:30.198Z'),
+  fullDocument: {
+    _id: 3,
+    cliente: 'Carla',
+    status: 'pendente',
+    itens: [ { produto: 'Adesivo', qtd: 5, preco: 5 } ]
+  },
+  ns: { db: 'loja', coll: 'pedidos' },
+  documentKey: { _id: 3 }
+}</pre>
+
+<p>Vale ler campo por campo, porque a função vai usar quase todos:</p>
+
+<ul>
+  <li><code>_id</code> é o <strong>token de retomada</strong> (<em>resume token</em>): um carimbo que diz "eu estava aqui" no fluxo de eventos. Serve para reconectar de onde parou se a conexão cair. Sua função nunca mexe nele.</li>
+  <li><code>operationType</code> é o que aconteceu: <code>'insert'</code>, <code>'update'</code>, <code>'delete'</code> ou <code>'replace'</code>.</li>
+  <li><code>clusterTime</code> e <code>wallTime</code> são o quando: o primeiro é o relógio interno do cluster (o que manda, se houver relógios diferentes), o segundo é a hora do servidor.</li>
+  <li><code>fullDocument</code> é o documento <strong>depois</strong> da mudança. Existe no insert, no replace e no update quando você pediu <code>fullDocument: "updateLookup"</code>. Em update sem esse pedido, ele não vem (seção 10).</li>
+  <li><code>ns</code> é o "<em>namespace</em>": banco (<code>db</code>) e coleção (<code>coll</code>).</li>
+  <li><code>documentKey</code> é o <strong>endereço</strong> do documento que mudou, na prática o <code>_id</code> — e é o que você usa para achar o documento de novo.</li>
+</ul>
+
+<p>No update, o evento muda de cara. Ele não traz o documento inteiro: traz a <strong>lista do que mudou</strong>, em <code>updateDescription</code>. Este é o evento de um <code>$set: { status: "enviado" }</code>, com os campos que interessam:</p>
+
+<pre class="term">loja> const cs = db.pedidos.watch()
+loja> db.pedidos.updateOne({ _id: 2 }, { $set: { status: "enviado" } })
+{ acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0, upsertedId: null }
+loja> printjson({ operationType: ev.operationType, documentKey: ev.documentKey, updatedFields: ev.updateDescription.updatedFields })
+{
+  operationType: 'update',
+  documentKey: { _id: 2 },
+  updatedFields: { status: 'enviado' }
+}</pre>
+
+<p>Repare: para ver o evento de update "inteiro" seria preciso pedir <code>watch({ fullDocument: "updateLookup" })</code>, e aí o MongoDB busca o documento atual e coloca em <code>fullDocument</code>. Isso custa uma leitura a mais por evento. A decisão de projeto é sua: se a função só precisa do campo que mudou, use <code>updatedFields</code> e economize; se precisa do documento completo, peça o <code>updateLookup</code>.</p>
+
+<hr>
+
+<h2>4. Os tipos de gatilho do Atlas</h2>
+
+<p>O Atlas tem mais de um tipo de gatilho, e cada um serve a uma pergunta diferente. Os dois que você vai usar de verdade:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Tipo</th><th>Dispara quando</th><th>Uso típico na loja da Ana</th></tr>
+<tr><td><strong>Database</strong> (<code>DATABASE</code>)</td><td>um documento muda na coleção vigiada</td><td>pedido entrou → põe na fila de separação</td></tr>
+<tr><td><strong>Scheduled</strong> (<code>SCHEDULED</code>)</td><td>chega o horário escolhido (tipo cron)</td><td>toda segunda às 8h → resumo de vendas por e-mail</td></tr>
+<tr><td><em>Authentication</em></td><td>um usuário é criado, apagado ou entra</td><td>boas-vindas a quem acabou de se cadastrar</td></tr>
+</table>
+</div>
+
+<p>Os <strong>gatilhos de banco</strong> são os mais usados, e dentro deles existem três decisões: a coleção, os tipos de operação e o <code>fullDocument</code>. Já os <strong>agendados</strong> não olham coleção nenhuma: eles só sabem dizer "agora". A função recebe um evento bem menor, sem <code>fullDocument</code>, porque nada mudou. O que ela faz é procurar os dados de que precisa:</p>
+
+<pre class="file" data-file="resumo-semanal.js">// função de um gatilho SCHEDULED, uma vez por dia
+exports = async function () {
+  const col = context.services.get("mongodb-atlas").db("loja").collection("pedidos");
+  const pendentes = await col.find({ status: "pendente" }).toArray();
+  console.log("pedidos pendentes: " + pendentes.length);
+  return pendentes.length;
+};</pre>
+
+<p>É a mesma ideia de qualquer script agendado que você já viu — a diferença é que o Atlas cuida do relógio e das tentativas de reexecução. Horário de gatilho agendado é em <strong>UTC</strong>: 8h UTC é 5h em São Paulo (<code>America/Sao_Paulo</code>). Se você quer que o resumo chegue às 8h da manhã da Ana, o cron tem de dizer 11h UTC — no horário de verão de outros países isso muda, e no Brasil não muda mais desde 2019, mas o fuso do servidor e o do seu relógio continuam sendo coisas diferentes.</p>
+
+<hr>
+
+<h2>5. Onde o gatilho se cria (e o erro de quem tenta pelo <code>mongosh</code>)</h2>
+
+<p>Uma coisa que decepciona muita gente: <strong>não existe comando de criar gatilho no <code>mongosh</code></strong>. Gatilho é um recurso do Atlas, e quem o cria é o painel, a API administrativa do Atlas ou a CLI. Tentar pelo shell do banco dá isto, no MongoDB 8.0.4 de verdade:</p>
+
+<pre class="file" data-file="errado-criar.js">db.runCommand({ createTrigger: { name: "aoEntrarPedido", type: "DATABASE" } })</pre>
+
+<pre class="term">loja> db.runCommand({ createTrigger: { name: "aoEntrarPedido", type: "DATABASE" } })
+MongoServerError: no such command: 'createTrigger'</pre>
+
+<p><em>"Comando inexistente: 'createTrigger'"</em>. Não adianta procurar na ajuda (aula <a href="help.html">Pedindo Ajuda</a>): o comando não existe no servidor, porque quem guarda a definição dos gatilhos é outro serviço. Isso vale para Functions também — elas vivem no projeto do Atlas, não no banco.</p>
+
+<p>A consequência prática é boa, se você pensar direito: o gatilho é <strong>configuração de infraestrutura</strong>, versionável, igual a um arquivo de deploy. Em projeto sério, a definição do gatilho entra no repositório como JSON, e a criação é feita pela CLI ou pela API — nunca "na mão" no painel de produção sem registro em lugar nenhum. O painel serve para aprender e para depurar.</p>
+
+<hr>
+
+<h2>6. A anatomia da função</h2>
+
+<p>A função é JavaScript comum, com uma assinatura específica e um objeto <code>context</code> que o Atlas entrega pronto:</p>
+
+<pre class="file" data-file="separarPedido.js">exports = async function (changeEvent) {
+  const { operationType, fullDocument, documentKey } = changeEvent;
+
+  if (operationType !== "insert") return;
+  if (fullDocument.status !== "pendente") return;
+
+  const col = context.services.get("mongodb-atlas").db("loja").collection("fila");
+  await col.insertOne({
+    pedido: documentKey._id,
+    cliente: fullDocument.cliente,
+    situacao: "separar"
+  });
+};</pre>
+
+<dl class="anatomy">
+  <dt>exports</dt><dd>o nome que o Atlas procura. A função não é declarada como <code>function separarPedido()</code>: ela é <strong>atribuída</strong> a <code>exports</code>, que é como o JavaScript diz "isto é o que este arquivo entrega para fora". Sem <code>exports</code>, a função existe no arquivo e o gatilho não a encontra.</dd>
+  <dt>= async function</dt><dd>o <code>async</code> avisa que dentro dela haverá espera (<code>await</code>) por banco, rede ou HTTP. Sem ele, o <code>await</code> é erro de sintaxe — e a mensagem é do JavaScript, não do MongoDB.</dd>
+  <dt>(changeEvent)</dt><dd>o <strong>único argumento</strong>: o evento da seção 3. O nome é livre; <code>changeEvent</code> é o que a documentação do Atlas usa, e o guia segue a documentação para você não se perder entre dois nomes.</dd>
+  <dt>{ operationType, fullDocument, documentKey }</dt><dd>a <strong>desestruturação</strong>: em vez de escrever <code>changeEvent.operationType</code> cinco vezes, você tira os três campos de uma vez. É JavaScript puro, não magia do Atlas.</dd>
+  <dt>return</dt><dd>o <code>return</code> sem valor <strong>encerra</strong> a função. Os dois <code>if</code> acima dele são as <em>guardas</em>: se o evento não for do tipo que interessa, sai sem fazer nada. Guarda é o que separa uma função que funciona de uma que quebra no primeiro evento diferente.</dd>
+  <dt>context</dt><dd>o objeto que o Atlas injeta: a porta para o banco, para os valores secretos e para a rede. Você não o cria.</dd>
+</dl>
+
+<p>E agora o <code>context</code>, que é a parte que não existe no seu <code>mongosh</code>:</p>
+
+<dl class="anatomy">
+  <dt>context</dt><dd>o "kit de ferramentas" da função. Fora do Atlas ele não existe; é por isso que uma função escrita para lá não roda colada no shell sem adaptação.</dd>
+  <dt>.services</dt><dd>o registro de <strong>serviços</strong> ligados ao projeto. O principal é o <code>"mongodb-atlas"</code>, que é o próprio cluster onde os dados estão.</dd>
+  <dt>.get("mongodb-atlas")</dt><dd>pega o serviço pelo <strong>nome</strong>. Se o projeto tem mais de uma fonte de dados (outro cluster, um serviço HTTP), é aqui que você escolhe qual usar.</dd>
+  <dt>.db("loja")</dt><dd>entra no banco. Igual ao <code>use loja</code> do shell, com a diferença de que aqui é uma chamada de função.</dd>
+  <dt>.collection("fila")</dt><dd>escolhe a coleção. Daqui para a frente, os métodos são os mesmos que você já conhece: <code>insertOne</code>, <code>updateOne</code>, <code>find</code>.</dd>
+  <dt>await</dt><dd>espera a operação terminar. <strong>Toda</strong> chamada ao banco dentro de uma função do Atlas devolve uma promessa e precisa de <code>await</code>; sem ele, a função termina antes da gravação e o Atlas registra um erro silencioso no log.</dd>
+</dl>
+
+<div class="note">
+<strong>As funções também são um serviço</strong>
+<p>Uma <strong>Function</strong> no Atlas não precisa de gatilho: ela pode ser chamada por um endpoint HTTPS (o <em>HTTPS endpoint</em>), por outra função, ou pelo seu aplicativo. O gatilho é só <em>um</em> jeito de chamá-la. Por isso o nome do recurso é "Functions" e o do gatilho é "Triggers": a função é o código, o gatilho é o disparo.</p>
+</div>
+
+<hr>
+
+<h2>7. Testando a lógica no seu computador (saída real)</h2>
+
+<p>Você não precisa de Atlas para escrever e testar a <em>lógica</em> da função. O que o Atlas faz é: pegar o evento e chamar a função. Você faz o mesmo com um laço no <code>mongosh</code> ligado a um change stream. Aqui está o teste que rodei no laboratório, com a função de verdade e dois eventos (um insert e um update):</p>
+
+<pre class="file" data-file="ensaio.js">function aoMudarPedido(ev) {
+  if (ev.operationType === "insert" &amp;&amp; ev.fullDocument.status === "pendente") {
+    db.fila.insertOne({ pedido: ev.documentKey._id, cliente: ev.fullDocument.cliente, situacao: "separar" });
+  }
+  if (ev.operationType === "update" &amp;&amp; ev.updateDescription.updatedFields.status === "pago") {
+    db.fila.updateOne({ pedido: ev.documentKey._id }, { $set: { situacao: "enviar" } });
+  }
+}
+
+const fluxo = db.pedidos.watch({ fullDocument: "updateLookup" });
+db.pedidos.insertOne({ _id: 3, cliente: "Carla", status: "pendente", itens: [ { produto: "Adesivo", qtd: 5, preco: 5.0 } ] });
+aoMudarPedido(fluxo.tryNext());
+db.pedidos.updateOne({ _id: 3 }, { $set: { status: "pago" } });
+aoMudarPedido(fluxo.tryNext());
+db.fila.find()</pre>
+
+<pre class="term">loja> ... (as duas chamadas aoMudarPedido rodaram)
+loja> db.fila.find()
+[
+  {
+    _id: ObjectId('6b076d885049e8849c89b03d'),
+    pedido: 3,
+    cliente: 'Carla',
+    situacao: 'enviar'
+  }
+]</pre>
+
+<p>Leia esse resultado com atenção, porque ele ensina três coisas de uma vez. Primeiro: o insert criou a linha na fila com <code>situacao: 'separar'</code>; o update <strong>mudou para 'enviar'</strong> — o documento final mostra o estado depois das duas passadas, porque a fila é um documento só, atualizado. Segundo: a função não precisou do documento inteiro no update; bastou <code>updateDescription.updatedFields.status</code>. Terceiro: o <code>ObjectId</code> aí é gerado pelo banco, não pela função — ela nunca escreve <code>_id</code>.</p>
+
+<div class="tip">
+<strong>Por que testar assim vale a pena</strong>
+<p>Depurar gatilho no Atlas é lento: você salva, espera, olha o log. Localmente o ciclo é de segundos, e você vê a coleção mudar na sua frente. Escreva e teste a lógica no <code>mongosh</code>; depois copie o corpo para o Atlas e troque <code>db.</code> por <code>context.services.get("mongodb-atlas").db("loja").</code>. É uma troca mecânica — e é a razão de a seção 6 ter mostrado os dois jeitos lado a lado.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:esgotado: true semerro">
+<p class="try-task"><strong>Missão:</strong> o simulador não tem gatilho, mas tem o que a função faz: escrever no banco. A regra da Ana é "produto com estoque 0 fica marcado como esgotado". Abaixo, a função marca a Caneca como <strong>disponível</strong> por engano. Corrija o valor para <code>true</code> e confira com o <code>findOne</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.updateOne({ nome: "Caneca" }, { $set: { esgotado: false } })
+db.produtos.findOne({ nome: "Caneca" }, { _id: 0, esgotado: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateOne({ nome: "Caneca" }, { $set: { esgotado: true } })
+db.produtos.findOne({ nome: "Caneca" }, { _id: 0, esgotado: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>8. O padrão que aparece em toda função: atualizar e devolver</h2>
+
+<p>Muita função de gatilho precisa <strong>atualizar e já saber como ficou</strong> — por exemplo, marcar o pedido como pago e usar o valor total para gerar a nota. Fazer <code>updateOne()</code> e depois <code>findOne()</code> abre uma janela em que outro processo pode mudar o documento no meio. Para isso existe o <code>findOneAndUpdate()</code>, que faz as duas coisas numa operação só e devolve o documento:</p>
+
+<pre class="file" data-file="atualiza-devole.js">db.pedidos.findOneAndUpdate(
+  { _id: 2 },
+  { $set: { status: "pago" } },
+  { returnDocument: "after" }
+)</pre>
+
+<pre class="term">loja> db.pedidos.findOneAndUpdate({ _id: 2 }, { $set: { status: "pago" } }, { returnDocument: "after" })
+{
+  _id: 2,
+  cliente: 'Bruno',
+  status: 'pago',
+  itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+}</pre>
+
+<p>O detalhe que pega todo mundo: sem <code>returnDocument: "after"</code>, o MongoDB devolve o documento <strong>como estava antes</strong> da atualização. É o comportamento padrão, e é de propósito — quem atualiza costuma querer o valor antigo para comparar. Numa função de gatilho você quase sempre quer o novo, então escreva o <code>after</code> explicitamente. Custa uma palavra e economiza uma hora de depuração.</p>
+
+<div class="trymongosh" data-goal="outre:status: 'pago' semerro">
+<p class="try-task"><strong>Missão:</strong> a função precisa devolver o pedido <strong>já atualizado</strong>. Abaixo, a resposta vem com <code>status: 'pendente'</code>, porque falta a opção que pede o documento de depois. Acrescente <code>{ returnDocument: "after" }</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.findOneAndUpdate({ _id: 2 }, { $set: { status: "pago" } })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.findOneAndUpdate({ _id: 2 }, { $set: { status: "pago" } }, { returnDocument: "after" })</pre>
+</div>
+
+<hr>
+
+<h2>9. Gatilho agendado: a função que roda no relógio</h2>
+
+<p>Nem todo trabalho nasce de uma mudança. "Toda manhã, me diga quais pedidos estão pendentes há mais de um dia" não reage a nada: reage ao tempo. Para isso existe o gatilho agendado, com uma expressão de cron (<code>0 11 * * *</code> = 11h UTC, todos os dias) e uma função sem evento de documento.</p>
+
+<p>O corpo da função é o mesmo tipo de consulta que você já sabe escrever. Aqui está a consulta que ela faria, rodada de verdade no laboratório com dois pedidos pendentes:</p>
+
+<pre class="file" data-file="pendentes.js">db.pedidos.find({ status: "pendente" }, { _id: 1, cliente: 1, criado: 1 })</pre>
+
+<pre class="term">loja> db.pedidos.find({ status: "pendente" }, { _id: 1, cliente: 1, criado: 1 })
+[
+  { _id: 2, cliente: 'Bruno' },
+  { _id: 4, cliente: 'Davi', criado: ISODate('2025-05-01T10:00:00.000Z') }
+]</pre>
+
+<p>Note que o pedido 2 não tem o campo <code>criado</code> — ele foi inserido antes de a Ana começar a gravar a data. Isso importa: se a função filtrar por <code>criado: { $lt: ontem }</code>, o pedido do Bruno <strong>não aparece</strong>, porque campo inexistente não casa com <code>$lt</code>. Em código de produção, é assim que pedidos antigos somem dos relatórios. A defesa é escrever o filtro pensando no documento incompleto (<code>$or</code> com <code>$exists: false</code>, ou um valor padrão na inserção) e nunca supor que todo documento tem todos os campos.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Expressão cron</th><th>Quando roda (UTC)</th><th>Na vida da Ana</th></tr>
+<tr><td><code>0 11 * * *</code></td><td>todo dia às 11h UTC (8h em São Paulo)</td><td>resumo matinal dos pendentes</td></tr>
+<tr><td><code>0 21 * * *</code></td><td>todo dia às 21h UTC (18h em São Paulo)</td><td>fechamento do dia</td></tr>
+<tr><td><code>0 12 * * 1</code></td><td>segunda-feira às 12h UTC</td><td>relatório semanal de vendas</td></tr>
+<tr><td><code>*/15 * * * *</code></td><td>a cada 15 minutos</td><td>reprocessar fila travada</td></tr>
+<tr><td><code>0 3 1 * *</code></td><td>dia 1º, às 3h UTC</td><td>limpeza mensal de logs</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>Três erros reais. O primeiro é de quem procura o comando no lugar errado (seção 5). O segundo e o terceiro são os que mais aparecem quando você testa no seu computador antes de subir para o Atlas.</p>
+
+<div class="cenario">
+<strong>Erro 1 — tentar criar o gatilho por comando no banco</strong>
+<p>Já vimos a mensagem na seção 5, e ela merece o lugar de honra porque é a primeira parede:</p>
+<pre class="file" data-file="errado1.js">db.runCommand({ createTrigger: { name: "aoEntrarPedido", type: "DATABASE" } })</pre>
+<pre class="out">MongoServerError: no such command: 'createTrigger'</pre>
+<p><em>"Comando inexistente: createTrigger"</em>. O comando não existe no <code>mongod</code>; o recurso é do Atlas. Não é falha de permissão nem de versão: é outro produto. A correção é ir para o painel do Atlas (aba <em>Triggers</em> do App Services) ou para a API/CLI administrativa.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — abrir o fluxo de mudanças num servidor comum</strong>
+<p>Para testar localmente você precisa de change stream, e change stream precisa de <strong>replica set</strong>. Num <code>mongod</code> sozinho (o modo mais comum de instalar), a resposta é:</p>
+<pre class="file" data-file="errado2.js">db.pedidos.watch()</pre>
+<pre class="out">MongoServerError: The $changeStream stage is only supported on replica sets</pre>
+<p><em>"O estágio $changeStream só é suportado em replica sets."</em> Um <strong>replica set</strong> é um conjunto de servidores que guardam a mesma cópia dos dados; um deles manda (o primário) e os outros acompanham. O fluxo de mudanças depende dessa estrutura, porque precisa saber a <em>ordem</em> dos eventos. O Atlas é sempre replica set — é uma das razões de ele existir. Na sua máquina, dá para subir um replica set de um nó só, para teste, e foi o que este laboratório fez.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a função que só funciona em insert</strong>
+<p>Este é o erro de lógica mais comum, e ele só aparece quando o <em>segundo</em> tipo de evento chega. A função abaixo assume que todo evento traz <code>fullDocument</code>:</p>
+<pre class="file" data-file="errado3.js">function aoMudarPedido(ev) {
+  if (ev.fullDocument.status === "pendente") {
+    db.fila.insertOne({ pedido: ev.documentKey._id });
+  }
+}</pre>
+<p>No insert, funciona. No primeiro update, quebra:</p>
+<pre class="out">TypeError: Cannot read properties of undefined (reading 'status')</pre>
+<p><em>"Não é possível ler propriedades de undefined (lendo 'status')"</em>: <code>ev.fullDocument</code> não existe no evento de update, a menos que o fluxo tenha sido aberto com <code>fullDocument: "updateLookup"</code>. Confirmei no laboratório: no evento de update, <code>temFullDocument: false</code> e <code>temUpdateDescription: true</code>. A correção é a guarda da seção 6 — testar <code>operationType</code> antes de tocar em <code>fullDocument</code>:</p>
+<pre class="file" data-file="certo3.js">function aoMudarPedido(ev) {
+  if (ev.operationType !== "insert") return;
+  if (ev.fullDocument.status !== "pendente") return;
+  db.fila.insertOne({ pedido: ev.documentKey._id });
+}</pre>
+<p>No Atlas, esse erro não aparece no console do site: ele vai para o <strong>log do gatilho</strong>, na aba de atividades. Se o seu gatilho "não faz nada", o primeiro lugar a olhar é esse log — e a mensagem vai ser parecida com esta.</p>
+</div>
+
+<hr>
+
+<h2>11. Cuidados de projeto (os que custam caro)</h2>
+
+<p>Gatilho é fácil de ligar e difícil de conviver. Quatro armadilhas que aparecem em quase todo projeto real:</p>
+
+<p><strong>1. Laço infinito.</strong> Se a função de um gatilho em <code>pedidos</code> escrever em <code>pedidos</code>, ela dispara a si mesma — e o Atlas tem limite de execuções. A regra prática: a função deve escrever em <strong>outra</strong> coleção ou com uma marca que ela mesma saiba ignorar. No nosso caso, ela escreve em <code>fila</code>, que não tem gatilho nenhum. Simples e seguro.</p>
+
+<p><strong>2. Idempotência.</strong> O Atlas pode entregar o mesmo evento mais de uma vez (o compromisso é "pelo menos uma vez", não "exatamente uma vez"). Se a função insere na fila sem checar, você acaba com dois pedidos na fila. A defesa é um <code>upsert</code> com chave natural, ou um <code>_id</code> determinístico como <code>{ pedido: 3, tipo: "separar" }</code>. Escrever a função pensando em "e se rodar duas vezes?" é o que separa o amador do profissional aqui.</p>
+
+<p><strong>3. Tempo e tamanho.</strong> Função de gatilho tem tempo máximo de execução e memória limitada. Fazer <code>find({}).toArray()</code> numa coleção de milhões é o caminho mais rápido para o erro de tempo esgotado. Sempre filtre, sempre pagine, e prefira <code>updateMany</code> a um laço em JavaScript.</p>
+
+<p><strong>4. Segredo no código.</strong> Chave de API, senha de e-mail, token do WhatsApp: nada disso vai escrito na função. O Atlas tem um cofre de <em>Values</em>, lido por <code>context.values.get("nome")</code>. Código com senha dentro vaza no primeiro print de tela que alguém manda no grupo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sintoma</th><th>Causa provável</th><th>O que fazer</th></tr>
+<tr><td>O gatilho não dispara nunca</td><td><code>disabled: true</code> ou coleção/banco com nome errado</td><td>conferir a configuração e o log de atividades</td></tr>
+<tr><td>Dispara e não grava nada</td><td>falta <code>await</code> na chamada do banco</td><td>colocar <code>await</code> em toda operação</td></tr>
+<tr><td>Dispara duas vezes</td><td>entrega "pelo menos uma vez"</td><td>tornar a função idempotente (upsert)</td></tr>
+<tr><td>Dispara em cascata</td><td>a função escreve na coleção vigiada</td><td>escrever em outra coleção</td></tr>
+<tr><td>Erro de "undefined"</td><td>evento de update sem <code>fullDocument</code></td><td>guardar por <code>operationType</code></td></tr>
+<tr><td>Horário errado no agendado</td><td>cron em UTC</td><td>converter para o fuso de <code>America/Sao_Paulo</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Peça</th><th>O que é</th><th>Onde vive</th></tr>
+<tr><td><code>type: "DATABASE"</code></td><td>gatilho que reage a mudança em documento</td><td>configuração do gatilho</td></tr>
+<tr><td><code>type: "SCHEDULED"</code></td><td>gatilho que reage ao relógio (cron em UTC)</td><td>configuração do gatilho</td></tr>
+<tr><td><code>operationTypes</code></td><td><code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>, <code>REPLACE</code></td><td>configuração do gatilho</td></tr>
+<tr><td><code>fullDocument: true</code></td><td>o evento traz o documento inteiro</td><td>configuração do gatilho</td></tr>
+<tr><td><code>exports = async function (changeEvent)</code></td><td>a assinatura que o Atlas procura</td><td>código da função</td></tr>
+<tr><td><code>changeEvent.operationType</code></td><td>o que aconteceu</td><td>evento</td></tr>
+<tr><td><code>changeEvent.fullDocument</code></td><td>o documento depois da mudança</td><td>evento (insert/replace)</td></tr>
+<tr><td><code>changeEvent.updateDescription.updatedFields</code></td><td>só o que mudou no update</td><td>evento (update)</td></tr>
+<tr><td><code>changeEvent.documentKey._id</code></td><td>o endereço do documento</td><td>evento</td></tr>
+<tr><td><code>changeEvent.ns</code></td><td>banco e coleção (<code>db</code>, <code>coll</code>)</td><td>evento</td></tr>
+<tr><td><code>context.services.get("mongodb-atlas")</code></td><td>o acesso ao banco dentro da função</td><td>função</td></tr>
+<tr><td><code>context.values.get("segredo")</code></td><td>lê um valor do cofre do Atlas</td><td>função</td></tr>
+<tr><td><code>db.colecao.watch()</code></td><td>o fluxo de mudanças (a fonte do evento)</td><td>replica set / Atlas</td></tr>
+<tr><td><code>findOneAndUpdate(..., { returnDocument: "after" })</code></td><td>atualiza e devolve o documento novo</td><td>função ou script</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:situacao: 'separar' semerro">
+<p class="try-task"><strong>Missão:</strong> faça o papel do gatilho. O pedido 2 do Bruno está <code>pendente</code>; a função precisa gravar na coleção <code>fila</code> um documento com <code>pedido: 2</code>, <code>cliente: "Bruno"</code> e <code>situacao: "separar"</code>, e depois mostrar a fila. Hoje o código só olha uma fila vazia.</p>
+<pre class="script" data-file="mongosh">db.fila.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.fila.insertOne({ pedido: 2, cliente: "Bruno", situacao: "separar" })
+db.fila.find({})</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="1"><p class="mc-q">1. Um gatilho de banco dispara…</p><label><input type="radio" name="q1"> depois que a gravação foi aceita, quando um documento muda na coleção vigiada</label><label><input type="radio" name="q1"> antes da gravação, para validar o documento</label><label><input type="radio" name="q1"> só quando alguém roda o <code>mongosh</code></label><label><input type="radio" name="q1"> apenas em <code>insert</code>, nunca em <code>update</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Onde está a definição de um gatilho?</p><label><input type="radio" name="q2"> na coleção <code>system.triggers</code></label><label><input type="radio" name="q2"> dentro do documento que dispara</label><label><input type="radio" name="q2"> no projeto do Atlas (painel, API ou CLI)</label><label><input type="radio" name="q2"> no arquivo <code>mongod.conf</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. Por que a função quebrou com "Cannot read properties of undefined (reading 'status')" num evento de update?</p><label><input type="radio" name="q3"> porque o <code>status</code> não existe nesse documento</label><label><input type="radio" name="q3"> porque o evento de update não traz <code>fullDocument</code>; só <code>updateDescription</code></label><label><input type="radio" name="q3"> porque faltou <code>exports</code> na função</label><label><input type="radio" name="q3"> porque o Atlas não aceita <code>async</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code"><input data-answer="exports"> = async function (changeEvent) { const col = context.services.get("mongodb-atlas").db("loja").collection("fila"); await col.insertOne({ pedido: changeEvent.documentKey._id }); }</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><strong>Gatilho</strong> é a campainha; <strong>Function</strong> é quem atende. Juntos reagem a mudanças ou ao relógio.</li>
+  <li>Tipos: <code>DATABASE</code> (mudou documento), <code>SCHEDULED</code> (cron em UTC) e os de autenticação.</li>
+  <li>A função recebe <strong>um</strong> argumento, o evento, com <code>operationType</code>, <code>ns</code>, <code>documentKey</code> e <code>fullDocument</code> (insert/replace).</li>
+  <li>No <code>update</code> vem <code>updateDescription.updatedFields</code>; o documento inteiro só com <code>fullDocument: "updateLookup"</code>.</li>
+  <li>Gatilho <strong>não</strong> se cria no <code>mongosh</code>: <code>no such command: 'createTrigger'</code>. Vive no projeto do Atlas.</li>
+  <li>A assinatura é <code>exports = async function (changeEvent)</code>; sem <code>exports</code> o Atlas não acha a função.</li>
+  <li>O banco dentro da função vem de <code>context.services.get("mongodb-atlas")</code>, com <code>await</code> em toda chamada.</li>
+  <li>Change stream só funciona em <strong>replica set</strong>: <code>The $changeStream stage is only supported on replica sets</code>.</li>
+  <li>Testar localmente: <code>watch()</code> + chamar a função na mão. Depois é só trocar <code>db.</code> por <code>context.services…</code>.</li>
+  <li>Escreva pensando em rodar duas vezes (idempotência), nunca escreva na coleção vigiada (laço) e guarde a função contra eventos que não interessam.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
