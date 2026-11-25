@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Data API — falando com o banco por HTTP | Guia MongoDB</title>
+<meta name="description" content="O Data API do Atlas para quem nunca usou banco: a requisição HTTP com apiKey, as ações find, insertOne e aggregate, as respostas reais com $oid e os erros 400, 401 e curl (7).">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Data API</span></h1>
+
+<p class="intro">A <strong>Ana</strong> contratou um sobrinho para fazer o site da lojinha. Ele sabe JavaScript de navegador, mas nunca escreveu um servidor e não faz ideia do que seja um driver. Ela quer que o site liste as camisetas e grave os pedidos — e não quer aprender Node no meio do caminho. Existe um caminho do meio: o site conversa com o banco por <strong>HTTP</strong>, do mesmo jeito que conversa com qualquer serviço da internet. Você manda um <code>POST</code> com um JSON dizendo o que quer, o banco responde com um JSON. Esse é o <strong>Data API</strong>: uma janela HTTP para o MongoDB, sem driver, sem instalação, sem laço de conexão. Nesta aula você vê a requisição exata, a resposta exata e o que cada código de erro quer dizer.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é uma API HTTP e por que alguém preferiria isso a um driver.</li>
+  <li>O formato da requisição: método, endereço, cabeçalho com a chave e corpo JSON.</li>
+  <li>A anatomia do corpo: <code>dataSource</code>, <code>database</code>, <code>collection</code> e <code>filter</code>.</li>
+  <li>As nove ações (<code>find</code>, <code>findOne</code>, <code>insertOne</code>, <code>aggregate</code>…) e o que cada uma devolve.</li>
+  <li>O que é JSON estendido (<code>$oid</code>, <code>$date</code>) e por que ele existe.</li>
+  <li>Os códigos de status: 200, 201, 400, 401, 404, 405.</li>
+  <li>Como testar tudo isso <strong>no seu computador</strong>, com um servidor de treino e <code>curl</code>.</li>
+  <li>Os erros reais: chave errada, campo faltando, operador inválido, JSON quebrado e servidor fora do ar.</li>
+  <li>Segurança: onde a chave pode e não pode aparecer.</li>
+  <li>Quando o Data API é a escolha certa e quando o driver é melhor.</li>
+</ul>
+</div>
+
+<div class="warning">
+<strong>Notícia importante antes de investir tempo</strong>
+<p>O MongoDB anunciou a <strong>descontinuação do Data API</strong> (o encerramento estava marcado para 30 de setembro de 2025) e recomenda, no lugar dele, uma API própria — feita com o driver oficial — ou os endpoints HTTPS do App Services. Se você está lendo isto depois dessa data, confira a página oficial do MongoDB antes de planejar um projeto em cima dele. Publiquei a aula porque o <em>raciocínio</em> dela continua valendo para qualquer API HTTP sobre o banco: é o mesmo JSON, os mesmos códigos de status, os mesmos cuidados com a chave.</p>
+</div>
+
+<div class="note">
+<strong>Como esta aula foi feita (leia, é importante)</strong>
+<p>O Data API é um serviço do <strong>Atlas</strong> e não existe nesta máquina. Para você ver requisição e resposta de verdade, em vez de uma tela imaginária, escrevi um <strong>servidor de treino</strong> local que implementa o <em>mesmo contrato</em> — mesmas ações, mesmo formato de corpo, mesmos códigos de status — e traduz cada chamada numa consulta real ao MongoDB 8.0.4 desta máquina. Todas as respostas abaixo saíram de <code>curl</code> de verdade contra ele. O que muda no Atlas é o endereço, a chave e o nome da fonte de dados; o formato, não. Onde eu não pude rodar (o painel do Atlas), está dito.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: a janela do balcão</h2>
+
+<p>Numa loja, existem dois jeitos de comprar. No primeiro, o cliente entra, senta, conversa com o vendedor, escolhe, paga — uma <strong>relação contínua</strong>, com ida e volta o tempo todo. No segundo, ele vai até a <strong>janela do balcão</strong>, entrega um papel escrito "2 camisetas brancas tamanho M", e recebe outro papel: "pronto, R$ 99,80". Não precisa entrar, não precisa saber onde fica o estoque, não conversa com ninguém.</p>
+
+<p>O driver é a primeira relação: o seu programa abre uma conexão com o banco e conversa. O Data API é a janela: você entrega um JSON e recebe outro. Cada requisição é <strong>independente</strong> — não há sessão, não há cursor aberto esperando, não há objeto de conexão para lembrar de fechar. Isso tem um custo (cada chamada paga o preço de uma conexão nova, e você não tem transações nem cursores longos) e um benefício enorme (funciona de qualquer linguagem, de qualquer lugar, até de um script de planilha).</p>
+
+<p>O público do Data API é quem <strong>não quer</strong> programar servidor: site estático, aplicativo simples, automação de planilha, protótipo. Se você já tem um servidor Node, o driver é melhor em tudo — mais rápido, mais completo, com transações. O Data API é para quando não existe servidor nenhum e você só quer ler e gravar dados.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No Data API</th></tr>
+<tr><td>A janela do balcão</td><td>O endereço HTTPS do serviço</td></tr>
+<tr><td>O papel com o pedido</td><td>O corpo JSON da requisição</td></tr>
+<tr><td>O crachá que identifica o cliente autorizado</td><td>O cabeçalho <code>apiKey</code></td></tr>
+<tr><td>O papel com a resposta</td><td>O JSON da resposta</td></tr>
+<tr><td>"Não aceito este pedido"</td><td>Código 400 com <code>error</code> e <code>error_code</code></td></tr>
+<tr><td>"Você não é cliente daqui"</td><td>Código 401 (chave inválida)</td></tr>
+<tr><td>A porta fechada (loja sem luz)</td><td><code>curl: (7) Failed to connect…</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. A janela é uma URL: <code>/action/…</code></h2>
+
+<p>Toda operação é um <code>POST</code> para um endereço que termina com <code>/action/</code> e o nome da ação. No Atlas, o começo do endereço é o identificador do seu aplicativo:</p>
+
+<pre class="file" data-file="endereco.txt">https://data.mongodb-api.com/app/loja-ana/endpoint/data/v1/action/find</pre>
+
+<p>Trocar a última palavra troca a operação: <code>/action/findOne</code>, <code>/action/insertOne</code>, <code>/action/aggregate</code>. O resto do endereço é sempre igual. É diferente de uma API "bonitinha" com <code>/produtos/1</code>: aqui a operação diz <em>o que fazer</em> e o corpo diz <em>com o quê</em>. Isso permite que as nove ações usem exatamente o mesmo formato de corpo.</p>
+
+<p>O método é <strong>POST</strong>, e não GET, por dois motivos: o corpo pode ser grande (um <code>insertMany</code> de mil documentos), e GET é cacheável — você não quer que um cache devolva a resposta de ontem para um pedido de hoje.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Ação</th><th>O que faz</th><th>Equivalente no <code>mongosh</code></th></tr>
+<tr><td><code>/action/find</code></td><td>lista documentos</td><td><code>db.col.find(filtro)</code></td></tr>
+<tr><td><code>/action/findOne</code></td><td>o primeiro documento</td><td><code>db.col.findOne(filtro)</code></td></tr>
+<tr><td><code>/action/insertOne</code></td><td>grava um documento</td><td><code>db.col.insertOne(doc)</code></td></tr>
+<tr><td><code>/action/insertMany</code></td><td>grava uma lista</td><td><code>db.col.insertMany([...])</code></td></tr>
+<tr><td><code>/action/updateOne</code></td><td>altera um documento</td><td><code>db.col.updateOne(f, u)</code></td></tr>
+<tr><td><code>/action/updateMany</code></td><td>altera vários</td><td><code>db.col.updateMany(f, u)</code></td></tr>
+<tr><td><code>/action/deleteOne</code></td><td>remove um</td><td><code>db.col.deleteOne(f)</code></td></tr>
+<tr><td><code>/action/deleteMany</code></td><td>remove vários</td><td><code>db.col.deleteMany(f)</code></td></tr>
+<tr><td><code>/action/aggregate</code></td><td>roda um pipeline</td><td><code>db.col.aggregate([...])</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>3. A requisição, por dentro</h2>
+
+<p>Aqui está a chamada que lista os clientes de São Paulo, mostrando só nome e cidade. É <code>curl</code> — o programa de linha de comando que faz requisições HTTP e que já vem instalado em qualquer Linux e no macOS:</p>
+
+<pre class="file" data-file="pedido.sh">curl -i -X POST http://127.0.0.1:8099/action/find \
+  -H 'Content-Type: application/json' \
+  -H 'apiKey: chave-de-treino' \
+  -d '{"dataSource":"Cluster0","database":"loja","collection":"usuarios",
+       "filter":{"cidade":"São Paulo"},"projection":{"nome":1,"cidade":1}}'</pre>
+
+<dl class="anatomy">
+  <dt>curl</dt><dd>o programa que faz a requisição. O <code>-i</code> pede que ele mostre também os <strong>cabeçalhos</strong> da resposta (sem ele, você vê só o corpo). O <code>-X POST</code> diz o método.</dd>
+  <dt>http://127.0.0.1:8099/action/find</dt><dd>o <strong>endereço</strong>. Aqui é o servidor de treino; no Atlas é <code>https://…</code> com o identificador do app. Note o <code>/action/find</code>: é ele que escolhe a operação.</dd>
+  <dt>-H 'Content-Type: application/json'</dt><dd>um <strong>cabeçalho</strong>: "o corpo que eu vou mandar é JSON". Sem ele, o servidor não sabe como ler o pedido. Este é obrigatório em toda chamada.</dd>
+  <dt>-H 'apiKey: …'</dt><dd>o cabeçalho que carrega a <strong>chave</strong>. É o crachá. Sem ele ou com a chave errada, a resposta é 401.</dd>
+  <dt>-d '{ … }'</dt><dd>o <strong>corpo</strong> da requisição, entre aspas simples para o shell não mexer no JSON. É o papel com o pedido.</dd>
+</dl>
+
+<pre class="term">$ curl -i -X POST http://127.0.0.1:8099/action/find \
+&gt;   -H 'Content-Type: application/json' \
+&gt;   -H 'apiKey: chave-de-treino' \
+&gt;   -d '{"dataSource":"Cluster0","database":"loja","collection":"usuarios","filter":{"cidade":"São Paulo"},"projection":{"nome":1,"cidade":1}}'
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 183
+Date: Wed, 25 Nov 2026 23:25:55 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{
+  "documents": [
+    {
+      "_id": 1,
+      "nome": "Ana",
+      "cidade": "São Paulo"
+    },
+    {
+      "_id": 3,
+      "nome": "Carla",
+      "cidade": "São Paulo"
+    }
+  ]
+}</pre>
+
+<p>Duas coisas para reparar. Primeiro, os <strong>números saíram certos e o texto entre aspas duplas</strong> — diferente do <code>mongosh</code>, que usa aspas simples. É JSON, e JSON só tem aspas duplas. Segundo, a resposta vem embrulhada em <code>{"documents": […]}</code>: o Data API sempre devolve o resultado dentro de um campo com nome. Quem espera um array cru no topo do JSON vai apanhar um pouco até entender.</p>
+
+<p>Agora o corpo, campo por campo, porque é ele que você vai repetir em toda chamada:</p>
+
+<dl class="anatomy">
+  <dt>dataSource</dt><dd>o <strong>nome da fonte de dados</strong> do cluster, como está no Atlas (o padrão é <code>Cluster0</code>). É o equivalente a escolher o servidor. Esquecer este campo costuma dar erro de "dataSource não encontrado", e a mensagem fala de um nome que você nunca digitou.</dd>
+  <dt>database</dt><dd>o <strong>banco</strong>, igual ao <code>use loja</code> do shell.</dd>
+  <dt>collection</dt><dd>a <strong>coleção</strong> (a gaveta). Sem este campo não há como saber onde procurar, e a resposta é 400.</dd>
+  <dt>filter</dt><dd>o <strong>filtro</strong>, exatamente o mesmo objeto do <code>find()</code> (aula <a href="filtro.html">Filtro</a>). Aqui é <code>{"cidade":"São Paulo"}</code>, com aspas duplas. O que você aprendeu no nível 1 vale inteiro — inclusive os operadores <code>$gt</code>, <code>$in</code> e <code>$regex</code>.</dd>
+  <dt>projection</dt><dd>os <strong>campos que você quer</strong> (aula <a href="projecao.html">Projeção</a>): <code>1</code> inclui, <code>0</code> exclui. Sem projeção, vêm todos os campos — e a resposta fica grande à toa.</dd>
+  <dt>sort, limit, skip</dt><dd>ordenação, tamanho e página (aula <a href="agg-sort-limit.html">$sort, $limit e $skip</a>). São opcionais e seguem a mesma lógica do shell.</dd>
+</dl>
+
+<div class="trymongosh" data-goal="cmd:\$gt outre:\{ nome: 'Ana' \} semerro">
+<p class="try-task"><strong>Missão:</strong> o que vai no <code>filter</code> é o mesmo objeto do <code>find()</code>. O site da Ana precisa dos clientes de São Paulo com mais de 26 anos, mostrando só o nome. Abaixo a busca traz todos; escreva o filtro com as duas condições (e a projeção sem <code>_id</code>).</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" }, { nome: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo", idade: { $gt: 26 } }, { _id: 0, nome: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>4. As respostas: 200, 201 e o JSON estendido</h2>
+
+<p>Cada ação devolve um corpo e um código. <code>find</code> e <code>aggregate</code> devolvem <code>documents</code>; <code>findOne</code> devolve <code>document</code>; <code>insertOne</code> devolve <code>insertedId</code> e vem com status <strong>201</strong> (criado), não 200. Aqui, a prova:</p>
+
+<pre class="file" data-file="grava.sh">curl -i -X POST http://127.0.0.1:8099/action/insertOne \
+  -H 'Content-Type: application/json' -H 'apiKey: chave-de-treino' \
+  -d '{"database":"loja","collection":"pedidos","document":{"cliente":"Ana","status":"pendente",
+       "itens":[{"produto":"Camiseta","qtd":2,"preco":49.9}]}}'</pre>
+
+<pre class="term">$ curl -i -X POST http://127.0.0.1:8099/action/insertOne … (mesmo comando acima, numa linha)
+HTTP/1.1 201 Created
+Content-Type: application/json
+Content-Length: 64
+Date: Wed, 25 Nov 2026 23:25:55 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{
+  "insertedId": {
+    "$oid": "6b076e83735f750da4674be0"
+  }
+}</pre>
+
+<p>Olhe bem para esse <code>{"$oid": "…"}</code>. O <code>_id</code> que o MongoDB gerou é um <strong>ObjectId</strong>, um tipo que o JSON puro não tem (aula <a href="json-bson.html">JSON e BSON</a>). Para não perder essa informação no caminho, o Data API usa o <strong>JSON estendido</strong> (EJSON): um objeto com uma chave especial <code>$oid</code> e o valor em texto hexadecimal. Datas saem como <code>{"$date": "2025-05-07T11:00:00.000Z"}</code>, números especiais como <code>{"$numberInt": "42"}</code>.</p>
+
+<p>Consequência prática: no seu JavaScript de navegador, esse <code>_id</code> <strong>não é uma string</strong> — é um objeto. Se você jogar em <code>&lt;a href="/pedido/{"$oid":"…"}"&gt;</code>, vira lixo. O jeito certo é ler <code>doc._id.$oid</code> e usar só a parte hexadecimal. E, para mandar esse <code>_id</code> de volta numa busca, o corpo precisa do mesmo formato:</p>
+
+<pre class="term">$ curl -i -X POST http://127.0.0.1:8099/action/find \
+&gt;   -H 'Content-Type: application/json' -H 'apiKey: chave-de-treino' \
+&gt;   -d '{"database":"loja","collection":"pedidos","filter":{"_id":{"$oid":"6b076e83735f750da4674be0"}},"projection":{"cliente":1,"status":1}}'
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 154
+
+{
+  "documents": [
+    {
+      "_id": {
+        "$oid": "6b076e83735f750da4674be0"
+      },
+      "cliente": "Ana",
+      "status": "pendente"
+    }
+  ]
+}</pre>
+
+<p>É o erro silencioso mais comum de quem começa: mandar <code>"_id": "6b076e…"</code> como texto. O MongoDB compara tipos, não aparências — string não é ObjectId, e a resposta vem <code>{"documents": []}</code>, sem erro nenhum. Se a sua busca por identificador volta vazia, o problema quase sempre é esse.</p>
+
+<hr>
+
+<h2>5. <code>aggregate</code>: o pipeline inteiro por HTTP</h2>
+
+<p>A ação <code>aggregate</code> aceita o <code>pipeline</code> — o mesmo array de estágios que você escreve no shell (aula <a href="aggregate.html">O Pipeline de Agregação</a>). Aqui, quantos produtos por categoria:</p>
+
+<pre class="file" data-file="agg.sh">curl -X POST http://127.0.0.1:8099/action/aggregate \
+  -H 'Content-Type: application/json' -H 'apiKey: chave-de-treino' \
+  -d '{"database":"loja","collection":"produtos",
+       "pipeline":[{"$group":{"_id":"$categoria","n":{"$sum":1}}},{"$sort":{"n":-1}}]}'</pre>
+
+<pre class="term">$ curl -X POST http://127.0.0.1:8099/action/aggregate … (comando acima)
+{
+  "documents": [
+    {
+      "_id": "casa",
+      "n": 2
+    },
+    {
+      "_id": "roupa",
+      "n": 1
+    }
+  ]
+}</pre>
+
+<p>Funciona igual, e isso é uma vantagem grande do Data API: <strong>todo o conhecimento de agregação continua valendo</strong>. O painel de vendas, o resumo por mês, o top de produtos — tudo o que você aprendeu em <a href="charts.html">Atlas Charts</a> pode ser servido por HTTP a um site que não tem servidor. O limite é o tamanho da resposta e o tempo de execução: <code>aggregate</code> com <code>$lookup</code> pesado num pedido HTTP é uma receita de tempo esgotado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Ação</th><th>Campo obrigatório no corpo</th><th>Resposta</th><th>Status</th></tr>
+<tr><td><code>find</code></td><td><code>collection</code></td><td><code>{"documents":[…]}</code></td><td>200</td></tr>
+<tr><td><code>findOne</code></td><td><code>collection</code></td><td><code>{"document":{…}}</code> ou <code>null</code></td><td>200</td></tr>
+<tr><td><code>insertOne</code></td><td><code>document</code></td><td><code>{"insertedId":{"$oid":…}}</code></td><td>201</td></tr>
+<tr><td><code>insertMany</code></td><td><code>documents</code> (array)</td><td><code>{"insertedIds":[…]}</code></td><td>201</td></tr>
+<tr><td><code>updateOne</code> / <code>updateMany</code></td><td><code>update</code></td><td><code>{"matchedCount":n,"modifiedCount":n}</code></td><td>200</td></tr>
+<tr><td><code>deleteOne</code> / <code>deleteMany</code></td><td>nada além de <code>filter</code></td><td><code>{"deletedCount":n}</code></td><td>200</td></tr>
+<tr><td><code>aggregate</code></td><td><code>pipeline</code> (array)</td><td><code>{"documents":[…]}</code></td><td>200</td></tr>
+</table>
+</div>
+
+<p>Um aviso que vale mais que a tabela: <strong><code>deleteMany</code> com filtro vazio apaga a coleção inteira</strong>. Se o filtro chegar <code>undefined</code> porque um campo do formulário veio vazio, o corpo fica <code>{"filter":{}}</code> e a coleção vai embora. No código do site, valide antes: se não há filtro, não chame. O Data API não tem "modo seguro".</p>
+
+<div class="trymongosh" data-goal="cmd:aggregate outre:_id: 'casa', n: 2 semerro">
+<p class="try-task"><strong>Missão:</strong> o site vai pedir o gráfico por categoria pela ação <code>aggregate</code>. Escreva o <code>pipeline</code> correspondente no simulador: agrupe <code>produtos</code> por <code>categoria</code>, conte em <code>n</code> e ordene do maior para o menor.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({}, { categoria: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([
+  { $group: { _id: "$categoria", n: { $sum: 1 } } },
+  { $sort: { n: -1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>6. Quando dá errado: os códigos de status</h2>
+
+<p>O Data API usa os códigos HTTP com honestidade. Aprender a ler a primeira linha da resposta economiza horas: ela diz se o problema é seu (400), de credencial (401), de endereço (404), de método (405) ou do servidor (500).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Código</th><th>Significa</th><th>Causa típica</th></tr>
+<tr><td><code>200 OK</code></td><td>deu certo</td><td>consulta, alteração, remoção</td></tr>
+<tr><td><code>201 Created</code></td><td>criou algo</td><td><code>insertOne</code> e <code>insertMany</code></td></tr>
+<tr><td><code>400 Bad Request</code></td><td>o pedido está malformado</td><td>campo faltando, JSON quebrado, operador inválido</td></tr>
+<tr><td><code>401 Unauthorized</code></td><td>credencial inválida</td><td>chave errada, expirada ou ausente</td></tr>
+<tr><td><code>404 Not Found</code></td><td>endereço não existe</td><td><code>/action/findall</code> (ação que não existe)</td></tr>
+<tr><td><code>405 Method Not Allowed</code></td><td>método errado</td><td><code>GET</code> em vez de <code>POST</code></td></tr>
+<tr><td><code>500</code></td><td>erro do servidor</td><td>raro; se persistir, é com o suporte</td></tr>
+</table>
+</div>
+
+<div class="cenario">
+<strong>Erro 1 — a chave errada (401)</strong>
+<p>Você colou a chave com um espaço no fim, ou pegou a chave de outro projeto:</p>
+<pre class="file" data-file="errado1.sh">curl -i -X POST http://127.0.0.1:8099/action/find \
+  -H 'Content-Type: application/json' -H 'apiKey: errada' \
+  -d '{"database":"loja","collection":"usuarios"}'</pre>
+<pre class="out">HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Content-Length: 64
+
+{
+  "error": "invalid API key",
+  "error_code": "Unauthorized"
+}</pre>
+<p><em>"Chave de API inválida."</em> Note que o servidor <strong>não diz</strong> qual é a chave certa nem se ela existe — de propósito, para não ajudar quem está tentando adivinhar. Também não diz se o banco existe: a checagem de credencial vem antes de tudo. Quando você vir 401, o problema é o cabeçalho <code>apiKey</code> e mais nada.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — faltou dizer a coleção (400)</strong>
+<p>O corpo tem banco e fonte de dados, mas esqueceu a gaveta:</p>
+<pre class="file" data-file="errado2.sh">curl -i -X POST http://127.0.0.1:8099/action/find \
+  -H 'Content-Type: application/json' -H 'apiKey: chave-de-treino' \
+  -d '{"database":"loja"}'</pre>
+<pre class="out">HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 75
+
+{
+  "error": "collection is required",
+  "error_code": "InvalidParameter"
+}</pre>
+<p><em>"collection é obrigatório."</em> A mensagem é direta e o <code>error_code</code> (<code>InvalidParameter</code>) diz a família do problema: parâmetro inválido, ou seja, o pedido não chegou a ser executado. É a categoria de erro mais fácil de consertar, porque o servidor está dizendo exatamente qual campo falta.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o operador que não existe (400 com a mensagem do banco)</strong>
+<p>Aqui o pedido está bem formado, mas o conteúdo não faz sentido para o MongoDB. Você escreveu <code>$foo</code>, quem sabe por analogia com outro operador:</p>
+<pre class="file" data-file="errado3.sh">curl -X POST http://127.0.0.1:8099/action/find \
+  -H 'Content-Type: application/json' -H 'apiKey: chave-de-treino' \
+  -d '{"database":"loja","collection":"usuarios","filter":{"$foo":1}}'</pre>
+<pre class="out">{
+  "error": "unknown top level operator: $foo. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.",
+  "error_code": "BadValue"
+}</pre>
+<p><em>"Operador desconhecido no nível de cima: $foo."</em> Esta mensagem vem <strong>do MongoDB</strong>, não do serviço HTTP: o serviço repassa o que o banco disse, e é isso que você quer, porque a mensagem do banco é a que tem a dica certa. Guarde o hábito: os erros de <code>filter</code> e <code>pipeline</code> são do banco; os de campo faltando e chave são do serviço.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — JSON quebrado e método errado</strong>
+<p>Dois erros de encanamento, que acontecem antes de o banco ser consultado. A vírgula sobrando no fim do objeto:</p>
+<pre class="file" data-file="errado4.sh">curl -X POST http://127.0.0.1:8099/action/find -H 'apiKey: chave-de-treino' -d '{"database":"loja",}'</pre>
+<pre class="out">{ "error": "Invalid JSON in request body", "error_code": "InvalidParameter" }</pre>
+<p>E o <code>GET</code>, que muita gente tenta no navegador "só para ver":</p>
+<pre class="out">HTTP/1.1 405 Method Not Allowed
+
+{ "error": "Only POST is allowed", "error_code": "MethodNotAllowed" }</pre>
+<p>Abrir o endereço na barra do navegador é um <code>GET</code> e vai dar 405 — não porque a API esteja quebrada, mas porque ela só aceita <code>POST</code>. Para testar no navegador, use uma ferramenta que monte o <code>POST</code> com cabeçalhos.</p>
+</div>
+
+<p>Falta o erro que não é HTTP: o servidor fora do ar. Quando o endereço está certo mas não há ninguém atendendo na porta, o <code>curl</code> reclama sozinho, sem resposta nenhuma:</p>
+
+<pre class="term">$ curl -sS -m 3 -X POST http://127.0.0.1:8098/action/find -H 'apiKey: chave-de-treino' -d '{}'
+curl: (7) Failed to connect to 127.0.0.1 port 8098 after 0 ms: Couldn't connect to server
+(retorno 7)</pre>
+
+<p><em>"Falha ao conectar… não foi possível conectar ao servidor"</em>, com código de saída 7. Isso não é erro de banco nem de chave: é rede. As causas honestas são três — endereço/porta errados, serviço desligado, ou firewall no caminho. Na nuvem, a quarta causa é a mais comum: o cluster está pausado. Cluster gratuito do Atlas pausa sozinho depois de um tempo sem uso, e a primeira requisição do dia recebe exatamente esta cara.</p>
+
+<hr>
+
+<h2>7. Segurança: a chave não é enfeite</h2>
+
+<p>A <code>apiKey</code> do Data API dá acesso ao banco inteiro, com os poderes que a regra de acesso dela permitir. Trate como senha. Quatro regras que evitam manchete de jornal:</p>
+
+<ul>
+  <li><strong>Nunca no código do navegador.</strong> Se a chave está no JavaScript do site, qualquer visitante a lê com "ver código-fonte". Um site estático que precisa falar com o banco deve pedir ao <em>seu</em> servidor (ou a uma função do Atlas) que faça a chamada.</li>
+  <li><strong>Nunca na URL.</strong> Chave em <code>?apiKey=…</code> acaba em log de servidor, histórico do navegador e no <code>Referer</code> enviado a terceiros. Cabeçalho é o lugar certo.</li>
+  <li><strong>Uma chave por aplicação.</strong> Se o site e o aplicativo de celular usam a mesma, revogar uma derruba os dois. Chaves separadas permitem revogar sem apagar incêndio.</li>
+  <li><strong>Cuidado com o que a regra permite.</strong> A regra de acesso pode limitar banco, coleção e operação. Uma chave que só pode <code>find</code> em <code>produtos</code> transforma um vazamento em susto, não em tragédia.</li>
+</ul>
+
+<p>E um detalhe de arquitetura que o pessoal esquece: se o site é público, o <strong>CORS</strong> do serviço precisa permitir a origem dele; se o site é de terceiros, o navegador bloqueia a chamada e o erro aparece no console do navegador, não no <code>curl</code>. Quando a chamada funciona no <code>curl</code> e falha no navegador, a causa quase sempre é CORS ou chave no lugar errado — nunca "o banco não respondeu".</p>
+
+<hr>
+
+<h2>8. Data API, driver ou endpoint HTTPS?</h2>
+
+<p>Três caminhos para o mesmo destino, com custos diferentes. Escolha pelo contexto, não pelo gosto:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Data API</th><th>Driver (Node, Python…)</th><th>Endpoint HTTPS do App Services</th></tr>
+<tr><td>Precisa de servidor</td><td>não</td><td>sim</td><td>não</td></tr>
+<tr><td>Linguagem</td><td>qualquer uma que faça HTTP</td><td>a da sua aplicação</td><td>qualquer uma que faça HTTP</td></tr>
+<tr><td>Velocidade</td><td>média (conexão por chamada)</td><td>alta (conexão reaproveitada)</td><td>média</td></tr>
+<tr><td>Transações</td><td>não</td><td>sim</td><td>só dentro da função</td></tr>
+<tr><td>Lógica no servidor</td><td>não tem</td><td>você escreve</td><td>sim, em função JavaScript</td></tr>
+<tr><td>Status</td><td>descontinuado (ver aviso no começo)</td><td>recomendado</td><td>recomendado pelo MongoDB</td></tr>
+</table>
+</div>
+
+<p>A recomendação prática, hoje: <strong>se você tem servidor, use o driver</strong>; se não tem e precisa de lógica, use um endpoint HTTPS (que é uma função do Atlas, aula <a href="triggers.html">Triggers e Functions</a>); se está só estudando o conceito de API sobre banco — que é o caso desta aula —, o Data API é o exemplo mais didático que existe, e é por isso que ele está no guia mesmo descontinuado.</p>
+
+<hr>
+
+<h2>9. O servidor de treino: o que ele faz e o que ele não faz</h2>
+
+<p>Para esta aula ser honesta, vale explicar a ferramenta. O servidor de treino é um programa de umas 120 linhas que: (1) escuta na porta 8099; (2) confere o cabeçalho <code>apiKey</code>; (3) lê o JSON; (4) chama o driver oficial do MongoDB; (5) embrulha a resposta no formato do Data API, convertendo ObjectId e data para EJSON. Ele <strong>não</strong> tem autenticação de verdade, não tem limite de uso, não tem CORS configurado e não tem as regras de acesso por coleção. Ou seja: ele serve para você treinar o formato, não para ir para produção.</p>
+
+<p>Escrever esse servidor é, por si só, uma boa aula de arquitetura: mostra que "API sobre banco" é uma tradução de JSON para chamadas de driver e de volta. Se um dia o Data API não existir mais, é exatamente isso que você vai escrever — com autenticação de verdade no lugar da chave fixa.</p>
+
+<div class="trymongosh" data-goal="outre:cliente: 'Bruno' cmd:insertOne semerro">
+<p class="try-task"><strong>Missão:</strong> a ação <code>insertOne</code> grava um documento; no simulador, quem grava é o <code>insertOne()</code> do shell. Grave um pedido do Bruno com <code>status: "pendente"</code> e mostre a coleção <code>pedidos</code> para conferir que ele entrou.</p>
+<pre class="script" data-file="mongosh">db.pedidos.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.insertOne({ _id: 3, cliente: "Bruno", status: "pendente", itens: [] })
+db.pedidos.find({})</pre>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Peça</th><th>O que é</th><th>Exemplo</th></tr>
+<tr><td><code>POST</code></td><td>o único método aceito</td><td><code>curl -X POST …</code></td></tr>
+<tr><td><code>/action/find</code></td><td>o endereço da ação</td><td><code>/action/aggregate</code>, <code>/action/insertOne</code></td></tr>
+<tr><td><code>Content-Type</code></td><td>diz que o corpo é JSON</td><td><code>application/json</code></td></tr>
+<tr><td><code>apiKey</code></td><td>a credencial, no cabeçalho</td><td><code>-H 'apiKey: …'</code></td></tr>
+<tr><td><code>dataSource</code></td><td>a fonte de dados do cluster</td><td><code>"Cluster0"</code></td></tr>
+<tr><td><code>database</code></td><td>o banco</td><td><code>"loja"</code></td></tr>
+<tr><td><code>collection</code></td><td>a coleção</td><td><code>"produtos"</code></td></tr>
+<tr><td><code>filter</code></td><td>o filtro, igual ao do <code>find()</code></td><td><code>{"cidade":"São Paulo"}</code></td></tr>
+<tr><td><code>projection</code></td><td>os campos que voltam</td><td><code>{"nome":1,"_id":0}</code></td></tr>
+<tr><td><code>document</code> / <code>documents</code></td><td>o que será gravado</td><td><code>{"nome":"Camiseta"}</code></td></tr>
+<tr><td><code>update</code></td><td>o que será alterado</td><td><code>{"$set":{"estoque":5}}</code></td></tr>
+<tr><td><code>pipeline</code></td><td>os estágios da agregação</td><td><code>[{"$group":…}]</code></td></tr>
+<tr><td><code>$oid</code> / <code>$date</code></td><td>JSON estendido para tipos do BSON</td><td><code>{"$oid":"6b07…"}</code></td></tr>
+<tr><td><code>error_code</code></td><td>a família do erro</td><td><code>Unauthorized</code>, <code>InvalidParameter</code>, <code>BadValue</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual desses pedidos está no formato certo para o Data API?</p><label><input type="radio" name="q1"> <code>GET /action/find?collection=produtos</code> com a chave na URL</label><label><input type="radio" name="q1"> <code>POST /action/find</code> com <code>Content-Type: application/json</code>, cabeçalho <code>apiKey</code> e corpo com <code>database</code> e <code>collection</code></label><label><input type="radio" name="q1"> <code>PUT /find</code> com a chave no corpo</label><label><input type="radio" name="q1"> <code>POST /action/find</code> sem cabeçalho nenhum</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. A resposta de <code>insertOne</code> trouxe <code>{"insertedId": {"$oid": "6b076e…"}}</code>. Por quê?</p><label><input type="radio" name="q2"> porque o banco não gera <code>_id</code> e o serviço inventa um</label><label><input type="radio" name="q2"> porque é um erro de formatação</label><label><input type="radio" name="q2"> porque o <code>_id</code> é ObjectId, um tipo que o JSON puro não tem, e vai em JSON estendido</label><label><input type="radio" name="q2"> porque a chave está errada</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O <code>curl</code> respondeu <code>curl: (7) Failed to connect…</code>. O que isso indica?</p><label><input type="radio" name="q3"> que não houve resposta HTTP: endereço/porta errados, serviço desligado ou cluster pausado</label><label><input type="radio" name="q3"> que a chave está inválida</label><label><input type="radio" name="q3"> que o filtro tem operador desconhecido</label><label><input type="radio" name="q3"> que a coleção não existe</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">curl -X <input data-answer="POST"> http://127.0.0.1:8099/action/find -H 'Content-Type: application/json' -H '<input data-answer="apiKey">: chave-de-treino' -d '{"database":"loja","collection":"usuarios","filter":{"cidade":"São Paulo"}}'</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O Data API é uma <strong>janela HTTP</strong> para o banco: <code>POST /action/ação</code> com um JSON dentro.</li>
+  <li>Cabeçalhos obrigatórios: <code>Content-Type: application/json</code> e <code>apiKey</code>.</li>
+  <li>O corpo leva <code>dataSource</code>, <code>database</code>, <code>collection</code> e a operação (<code>filter</code>, <code>document</code>, <code>update</code> ou <code>pipeline</code>).</li>
+  <li>As respostas embrulham tudo: <code>{"documents":[…]}</code>, <code>{"document":…}</code>, <code>{"insertedId":…}</code>.</li>
+  <li><code>insertOne</code> devolve <strong>201</strong>; as consultas devolvem 200.</li>
+  <li>ObjectId e data saem em <strong>JSON estendido</strong> (<code>$oid</code>, <code>$date</code>); para buscar por <code>_id</code>, mande no mesmo formato.</li>
+  <li>401 é chave; 400 é pedido malformado (ou erro do MongoDB repassado); 405 é método errado; 404 é ação inexistente.</li>
+  <li><code>curl: (7)</code> é rede: endereço, serviço desligado ou cluster pausado — não é o banco.</li>
+  <li>A chave nunca vai no navegador nem na URL; uma por aplicação, com o mínimo de permissão.</li>
+  <li>O Data API foi <strong>descontinuado</strong>; o raciocínio vale para qualquer API HTTP e o caminho recomendado hoje é driver ou endpoint HTTPS.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -200,6 +200,12 @@ db.artigos.getIndexes()</pre>
 <pre class="term">loja> db.artigos.countDocuments({ $text: { $search: "camiseta" } })
 2</pre>
 
+<div class="trymongosh" data-goal="out:2 semerro">
+<p class="try-task"><strong>Missão:</strong> "quantos produtos têm <code>ca</code> no nome?" é a pergunta que a busca do site faz a cada tecla, e a resposta vem com <code>countDocuments()</code>. No simulador não há <code>$text</code>, então conte com <code>$regex</code> e a opção <code>"i"</code> — o código abaixo compara o nome inteiro e devolve zero.</p>
+<pre class="script" data-file="mongosh">db.produtos.countDocuments({ nome: "ca" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.countDocuments({ nome: { $regex: "ca", $options: "i" } })</pre>
+</div>
+
 <p>Agora o mesmo <code>explain()</code> da seção 2, do lado do índice:</p>
 
 <pre class="term">loja> db.artigos.find({ $text: { $search: "camiseta" } }).explain("executionStats")

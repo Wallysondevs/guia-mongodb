@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB JavaScript no Servidor — $where, $function e $accumulator | Guia MongoDB</title>
+<meta name="description" content="JavaScript rodando dentro do servidor MongoDB para quem nunca usou banco: $where, $function, $accumulator e mapReduce com saída real, o custo no explain() e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">JavaScript no Servidor</span></h1>
+
+<p class="intro">A <strong>Ana</strong> quer uma regra que o banco não sabe escrever com os operadores comuns: "produto cuja margem é menor que 30% do preço de custo" — uma conta entre dois campos do mesmo documento, com desconto e imposto no meio. No <code>find()</code>, comparar um campo com outro não sai. Então ela descobre que dá para mandar <strong>JavaScript para o servidor rodar</strong>: <code>$where</code> num filtro, <code>$function</code> num pipeline, <code>$accumulator</code> num agrupamento. Funciona — e é, ao mesmo tempo, o recurso mais mal visto do MongoDB. Nesta aula você vê cada um funcionando de verdade, aprende por que eles <strong>não</strong> podem usar índice (com o <code>explain()</code> provando) e conhece os operadores que substituem quase todos eles.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Onde o MongoDB executa JavaScript e por que isso existe.</li>
+  <li>A usar <code>$where</code> com texto e com função, e o que é o <code>this</code> ali dentro.</li>
+  <li>Por que <code>$where</code> força varredura completa, com o <code>explain()</code> real.</li>
+  <li>A criar campos calculados com <code>$function</code> dentro de <code>$addFields</code> e <code>$project</code>.</li>
+  <li>A escrever um acumulador próprio com <code>$accumulator</code>.</li>
+  <li>O que é <code>mapReduce</code>, por que ele ainda existe e o aviso que ele imprime.</li>
+  <li>Os substitutos modernos: <code>$expr</code>, <code>$cond</code>, <code>$sum</code> com <code>$multiply</code>.</li>
+  <li>Os três erros reais: variável inexistente, corpo que não é <code>function</code> e servidor sem motor JavaScript.</li>
+  <li>Por que quase toda equipe séria desliga esse recurso — e o que fazer no lugar.</li>
+</ul>
+</div>
+
+<p>Todas as saídas foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, com o banco <code>loja</code> e o shell <code>mongosh</code> 2.5.6. As mensagens aparecem em inglês, como o servidor fala, e a tradução vem logo abaixo de cada uma.</p>
+
+<hr>
+
+<h2>1. A ideia: a calculadora atrás do balcão</h2>
+
+<p>Numa loja, há dois jeitos de calcular o desconto. No primeiro, o atendente <strong>traz o produto para o balcão</strong>, olha a etiqueta, faz a conta na calculadora e devolve. No segundo, existe uma <strong>calculadora atrás do balcão</strong> — o produto nem sai do lugar: o atendente grita "quanto fica com 10%?" e alguém responde de lá de dentro.</p>
+
+<p>O MongoDB funciona assim. Normalmente, o banco filtra e devolve os documentos, e <em>o seu programa</em> faz as contas (é o "primeiro jeito"). Com JavaScript no servidor, você manda a conta junto com a consulta: o banco calcula e devolve o resultado pronto. Isso economiza tráfego — em vez de trazer 10 mil documentos para somar no seu computador, você traz um número.</p>
+
+<p>Só que a calculadora atrás do balcão tem um problema: <strong>ela não conhece o estoque</strong>. O servidor não consegue usar o índice para avaliar código arbitrário, porque um índice guarda valores ordenados, e não o resultado de uma função qualquer. Resultado: toda linha passa pela calculadora. Com dez documentos, ninguém sente. Com dez milhões, é a consulta que trava o banco inteiro. Guarde essa imagem: é o resumo desta aula.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No MongoDB</th></tr>
+<tr><td>Trazer o produto e calcular no balcão</td><td>Trazer os documentos e calcular no seu programa</td></tr>
+<tr><td>A calculadora atrás do balcão</td><td><code>$where</code>, <code>$function</code>, <code>$accumulator</code></td></tr>
+<tr><td>Gritar "quanto fica com 10%?"</td><td>Passar o código JavaScript na consulta</td></tr>
+<tr><td>A etiqueta com o preço já calculado</td><td>Um campo gravado na inserção ou um índice</td></tr>
+<tr><td>Não saber o estoque sem ir na prateleira</td><td>Não poder usar índice</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. <code>$where</code>: um filtro escrito em JavaScript</h2>
+
+<p>O <code>$where</code> é o operador mais antigo do grupo. Ele vai dentro do filtro do <code>find()</code> e recebe <strong>texto</strong> que o servidor executa como JavaScript, uma vez por documento. Dentro desse código, <code>this</code> é o documento que está sendo avaliado:</p>
+
+<pre class="file" data-file="onde.js">db.produtos.find({ $where: "this.preco &gt; 10" }, { _id: 0, nome: 1, preco: 1 })</pre>
+
+<dl class="anatomy">
+  <dt>$where</dt><dd>o operador. O cifrão indica que é comando, não campo. Ele só pode aparecer no <strong>nível de cima</strong> do filtro (ou dentro de <code>$and</code>/<code>$or</code>), nunca dentro de um campo como <code>{ preco: { $where: … } }</code>.</dd>
+  <dt>"this.preco &gt; 10"</dt><dd>o código, <strong>entre aspas</strong> — é uma string, não uma função de verdade. O servidor compila e roda esse texto para cada documento.</dd>
+  <dt>this</dt><dd>o <strong>documento atual</strong>. <code>this.preco</code> é o campo <code>preco</code> daquele documento. Sem o <code>this</code>, o JavaScript procura uma variável global chamada <code>preco</code> — e não acha (seção 9).</dd>
+  <dt>&gt; 10</dt><dd>a comparação. Aqui você pode usar qualquer JavaScript: <code>&amp;&amp;</code>, <code>||</code>, chamadas de método de string, contas com dois campos. É essa liberdade que os operadores não dão.</dd>
+  <dt>{ _id: 0, nome: 1, preco: 1 }</dt><dd>a projeção, para a saída ficar curta. O <code>_id: 0</code> tira o identificador.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.find({ $where: "this.preco &gt; 10" }, { _id: 0, nome: 1, preco: 1 })
+[
+  { nome: 'Camiseta', preco: 49.9 },
+  { nome: 'Caneca', preco: 29.9 }
+]</pre>
+
+<p>Funciona. E, em vez de texto, você pode passar uma <strong>função JavaScript de verdade</strong> — mais legível, e o <code>mongosh</code> converte para o servidor:</p>
+
+<pre class="file" data-file="onde2.js">db.produtos.find({ $where: function () { return this.estoque &gt; 0; } }, { _id: 0, nome: 1 })</pre>
+
+<pre class="term">loja> db.produtos.find({ $where: function () { return this.estoque &gt; 0; } }, { _id: 0, nome: 1 })
+[
+  { nome: 'Camiseta' },
+  { nome: 'Caneca' },
+  { nome: 'Adesivo' }
+]</pre>
+
+<p>Três produtos, porque os três têm <code>estoque</code> maior que zero. Note que o <strong>retorno</strong> da função é o que decide: <code>true</code> mantém o documento, <code>false</code> descarta. E note também o que <strong>não</strong> aconteceu: nenhum erro se o campo não existir — <code>undefined &gt; 0</code> é <code>false</code>, e o documento é descartado em silêncio. Com operadores, o comportamento seria outro (campo inexistente não casa com <code>$gt</code>, o que dá no mesmo, mas a regra é do banco, não do JavaScript).</p>
+
+<p>Um uso em que o <code>$where</code> realmente brilha: comparar <strong>dois campos</strong> do mesmo documento, com lógica. Aqui, quem tem idade de adulto na coleção de usuários:</p>
+
+<pre class="term">loja> db.usuarios.find({ $where: "this.idade >= 28" }, { _id: 0, nome: 1, idade: 1 })
+[
+  { nome: 'Ana', idade: 28 },
+  { nome: 'Bruno', idade: 34 }
+]</pre>
+
+<hr>
+
+<h2>3. O preço: <code>$where</code> não usa índice</h2>
+
+<p>Agora a parte que separa o tutorial bonito do guia honesto. Vamos criar um índice no campo <code>preco</code> (aula <a href="indices.html">O que é um Índice</a>) e comparar três consultas com o mesmo resultado:</p>
+
+<pre class="file" data-file="compara.js">db.produtos.createIndex({ preco: 1 })
+
+db.produtos.find({ $where: "this.preco &gt; 10" }).explain("executionStats")
+db.produtos.find({ preco: { $gt: 10 } }).explain("executionStats")
+db.produtos.find({ $where: "this.preco &gt; 10", preco: { $gt: 10 } }).explain("executionStats")</pre>
+
+<pre class="term">loja> db.produtos.createIndex({ preco: 1 })
+preco_1
+loja> db.produtos.find({ $where: "this.preco &gt; 10" }).explain("executionStats")
+$where          -> COLLSCAN docsExamined=3 keys=0 n=2
+loja> db.produtos.find({ preco: { $gt: 10 } }).explain("executionStats")
+preco: {$gt:10} -> FETCH docsExamined=2 keys=2 n=2
+loja> db.produtos.find({ $where: "this.preco &gt; 10", preco: { $gt: 10 } }).explain("executionStats")
+$where + $gt    -> FETCH docsExamined=2 keys=2 n=2</pre>
+
+<p>Leia linha por linha, porque a lição está nos números:</p>
+
+<ul>
+  <li><code>$where</code> sozinho: <strong>COLLSCAN</strong> (varredura da coleção), <code>docsExamined=3</code> e <code>keys=0</code> — o índice existe e <strong>não foi tocado</strong>. O servidor abriu os três documentos para avaliar o código em cada um.</li>
+  <li>Operador comum: <code>FETCH</code> com <code>keys=2</code> — dois itens do índice lidos, dois documentos abertos. Numa coleção de um milhão, a diferença é de segundos contra milissegundos.</li>
+  <li>Os dois juntos: o MongoDB usa o índice para reduzir a lista e só depois roda o JavaScript nos sobreviventes (<code>docsExamined=2</code>). É o jeito certo de usar <code>$where</code>.</li>
+</ul>
+
+<div class="warning">
+<strong>A regra de ouro do <code>$where</code></strong>
+<p>Sempre ponha uma condição <strong>indexável</strong> ao lado do <code>$where</code>. O índice corta o volume; o JavaScript resolve só o que sobrou. Usar <code>$where</code> como único filtro numa coleção grande é a receita mais rápida de banco travado que existe — e o pior é que, em coleção pequena, ela funciona lindamente e dá confiança para ir para produção.</p>
+</div>
+
+<hr>
+
+<h2>4. <code>$function</code>: lógica dentro do pipeline</h2>
+
+<p>O <code>$where</code> filtra; o <code>$function</code> <strong>calcula</strong>. Ele é uma expressão de agregação: aparece dentro de <code>$addFields</code>, <code>$project</code> ou <code>$group</code>, recebe argumentos (os campos, por <code>$campo</code>) e devolve um valor que vira campo no resultado:</p>
+
+<pre class="file" data-file="funcao.js">db.pedidos.aggregate([
+  { $project: {
+      _id: 0, cliente: 1,
+      total: { $function: {
+        body: "function(itens) { let t = 0; for (const i of itens) { t += i.qtd * i.preco; } return t; }",
+        args: ["$itens"],
+        lang: "js"
+      } }
+  } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$function</dt><dd>a expressão. Ela precisa dos quatro campos abaixo — e o <code>body</code> é o único que muita gente erra (seção 9).</dd>
+  <dt>body</dt><dd>o <strong>código em texto</strong>. Tem de ser uma <strong>função declarada</strong> (<code>function (…) { … }</code>). Flecha (<code>p =&gt; …</code>) não serve: o servidor não executa, devolve o texto como valor — e você recebe <code>Code('p =&gt; …')</code> na saída em vez de um resultado.</dd>
+  <dt>args</dt><dd>a lista de <strong>argumentos</strong>, um array. Cada item é uma expressão: <code>"$itens"</code> é o campo <code>itens</code> do documento; <code>10</code> seria um número fixo; <code>"$preco"</code> pode ir junto com <code>"$custo"</code>.</dd>
+  <dt>lang</dt><dd>a linguagem. Hoje só existe <code>"js"</code>, e ela é obrigatória. Serve para o dia em que houver outra.</dd>
+  <dt>function(itens)</dt><dd>a função recebe os argumentos <strong>na ordem do array</strong>. Um argumento por parâmetro, sempre.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $project: { _id: 0, cliente: 1,
+...       total: { $function: { body: "function(itens) { let t = 0; for (const i of itens) { t += i.qtd * i.preco; } return t; }", args: ["$itens"], lang: "js" } } } }
+... ])
+[
+  { cliente: 'Ana', total: 49.9 },
+  { cliente: 'Bruno', total: 59.8 }
+]</pre>
+
+<p>Cada pedido devolveu o total dos seus itens, calculado no servidor, sem nenhum documento trazido para o seu computador. O do Bruno é 2 × 29,90 = 59,80. E aqui vem a pergunta que todo mundo faz depois de ver isso funcionar: <strong>precisava de JavaScript?</strong> Para somar <code>qtd * preco</code> de um array, não: o <code>$sum</code> com <code>$map</code> (ou <code>$reduce</code>) faz o mesmo sem sair do motor de consulta, mais rápido e mais seguro. O <code>$function</code> é para o que o pipeline <em>não</em> sabe expressar — uma validação de dígito verificador, um formato de documento fiscal, uma biblioteca JavaScript que você já tem pronta.</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Camiseta'[\s\S]*nome: 'Caneca' semerro">
+<p class="try-task"><strong>Missão:</strong> o simulador do site <strong>não tem</strong> <code>$where</code> (ele responde <code>unknown top level operator</code>, como um servidor sem motor JavaScript). Faça a mesma pergunta com operador comum: na coleção <code>produtos</code>, traga os que custam <strong>mais de 10</strong>, mostrando <code>nome</code> e <code>preco</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ $where: "this.preco > 10" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({ preco: { $gt: 10 } }, { _id: 0, nome: 1, preco: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>5. <code>$accumulator</code>: um acumulador feito por você</h2>
+
+<p>No <code>$group</code>, os acumuladores prontos são <code>$sum</code>, <code>$avg</code>, <code>$min</code>, <code>$max</code>, <code>$push</code>… Quando nenhum serve, existe o <code>$accumulator</code>, que deixa você escrever o acumulador. Ele tem quatro funções e uma regra:</p>
+
+<pre class="file" data-file="acumulador.js">db.produtos.aggregate([
+  { $group: {
+      _id: null,
+      total: { $accumulator: {
+        init: function () { return 0; },
+        accumulate: function (soma, preco, qtd) { return soma + preco * qtd; },
+        accumulateArgs: ["$preco", "$estoque"],
+        merge: function (a, b) { return a + b; },
+        lang: "js"
+      } }
+  } }
+])</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Peça do <code>$accumulator</code></th><th>O que faz</th></tr>
+<tr><td><code>init</code></td><td>o <strong>valor inicial</strong> do acumulador, antes do primeiro documento. Aqui, zero.</td></tr>
+<tr><td><code>accumulate</code></td><td>a função chamada <strong>uma vez por documento</strong>. O primeiro parâmetro é o acumulador; os seguintes vêm de <code>accumulateArgs</code>. O retorno vira o novo acumulador.</td></tr>
+<tr><td><code>accumulateArgs</code></td><td>os <strong>campos</strong> passados para cada documento — na prática, o valor de cada linha: preço e estoque.</td></tr>
+<tr><td><code>merge</code></td><td>como <strong>juntar dois acumuladores</strong>. Existe porque o servidor pode dividir o trabalho em partes e somar no fim; se a sua conta não for comutativa (média de médias, por exemplo), é aqui que o resultado erra.</td></tr>
+<tr><td><code>lang: "js"</code></td><td>obrigatório, igual ao <code>$function</code>.</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $group: { _id: null, total: { $accumulator: {
+...       init: function () { return 0; },
+...       accumulate: function (soma, preco, qtd) { return soma + preco * qtd; },
+...       accumulateArgs: ["$preco", "$estoque"],
+...       merge: function (a, b) { return a + b; }, lang: "js" } } } }
+... ])
+[ { _id: null, total: 999 } ]</pre>
+
+<p>E o mesmo resultado com operadores, para você comparar o tamanho:</p>
+
+<pre class="term">loja> db.produtos.aggregate([{ $group: { _id: null, total: { $sum: { $multiply: ["$preco", "$estoque"] } } } }])
+[ { _id: null, total: 999 } ]</pre>
+
+<p>Mesmo número, uma linha contra dez. <strong>Isso é o resumo do assunto</strong>: JavaScript no servidor resolve, mas quase sempre existe um operador que resolve melhor. A regra prática que a documentação do MongoDB sugere: use JavaScript só quando a expressão de agregação não der conta — e, quando der, prefira o operador.</p>
+
+<div class="trymongosh" data-goal="outre:faixa: 'barato' cmd:addFields semerro">
+<p class="try-task"><strong>Missão:</strong> o <code>$function</code> do código abaixo calcula a faixa do produto ("barato" ou "medio"), mas o simulador não tem motor JavaScript e responde <code>Unrecognized expression '$function'</code>. Faça a mesma conta com <code>$cond</code> dentro de <code>$addFields</code>: preço abaixo de 10 vira <code>"barato"</code>, o resto <code>"medio"</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([
+  { $addFields: { faixa: { $function: { body: "function(p) { return p < 10 ? 'barato' : 'medio'; }", args: ["$preco"], lang: "js" } } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([
+  { $addFields: { faixa: { $cond: [{ $lt: ["$preco", 10] }, "barato", "medio"] } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>6. <code>mapReduce</code>: o avô, com o aviso na testa</h2>
+
+<p>Antes do pipeline de agregação existir, o MongoDB fazia relatórios com <code>mapReduce</code>: você escrevia uma função <em>map</em> que emitia pares chave-valor e uma <em>reduce</em> que juntava os valores. Ainda funciona no 8.0, mas o próprio shell avisa que ele está de saída:</p>
+
+<pre class="file" data-file="mapreduce.js">db.produtos.mapReduce(
+  function () { emit(this.categoria, this.preco); },
+  function (chave, valores) { return Array.sum(valores); },
+  { out: { inline: 1 } }
+)</pre>
+
+<pre class="term">loja> db.produtos.mapReduce(
+...   function () { emit(this.categoria, this.preco); },
+...   function (chave, valores) { return Array.sum(valores); },
+...   { out: { inline: 1 } }
+... )
+DeprecationWarning: Collection.mapReduce() is deprecated. Use an aggregation instead.
+See https://mongodb.com/docs/manual/core/map-reduce for details.
+{
+  results: [
+    { _id: 'roupa', value: 49.9 },
+    { _id: 'casa', value: 34.9 }
+  ],
+  ok: 1
+}</pre>
+
+<p>O aviso (<em>DeprecationWarning</em>) não é erro e não impede nada: é o MongoDB dizendo "isto vai sair, use agregação". O resultado é uma soma de preços por categoria — e o mesmo se faz, hoje, com <code>$group</code> e <code>$sum</code>, que é paralelizável, usa índice e não executa código arbitrário. Em código novo, <strong>não use <code>mapReduce</code></strong>. Você só precisa reconhecê-lo ao abrir um projeto antigo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O que você quer</th><th>Jeito antigo (JavaScript)</th><th>Jeito recomendado (operadores)</th><th>Por quê</th></tr>
+<tr><td>filtrar comparando dois campos</td><td><code>$where: "this.a &gt; this.b"</code></td><td><code>$expr: { $gt: ["$a", "$b"] }</code></td><td>o <code>$expr</code> pode usar índice em alguns casos e é compilado</td></tr>
+<tr><td>escolher entre dois valores</td><td><code>$function</code> com <code>if</code></td><td><code>$cond: [teste, seSim, seNao]</code></td><td>mais rápido e legível</td></tr>
+<tr><td>somar campo calculado</td><td><code>$accumulator</code></td><td><code>$sum: { $multiply: ["$preco","$qtd"] }</code></td><td>uma linha, sem motor JS</td></tr>
+<tr><td>percorrer um array</td><td><code>$function</code> com <code>for</code></td><td><code>$map</code>, <code>$filter</code>, <code>$reduce</code></td><td>nativos do pipeline</td></tr>
+<tr><td>relatório agrupado</td><td><code>mapReduce</code></td><td><code>$group</code> + <code>$sort</code></td><td>o <code>mapReduce</code> está descontinuado</td></tr>
+<tr><td>texto formatado</td><td><code>$function</code></td><td><code>$concat</code>, <code>$toUpper</code>, <code>$dateToString</code></td><td>não saem do motor</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.produtos.find({ $expr: { $gt: ["$preco", 10] } }, { _id: 0, nome: 1 })
+[ { nome: 'Camiseta' }, { nome: 'Caneca' } ]</pre>
+
+<hr>
+
+<h2>7. Onde o JavaScript roda, no fim das contas</h2>
+
+<p>Existem três lugares diferentes em que "JavaScript no MongoDB" aparece, e confundi-los é fonte de muita conversa errada:</p>
+
+<ul>
+  <li><strong>Dentro do motor de consulta</strong>: <code>$where</code>, <code>$function</code>, <code>$accumulator</code>, <code>mapReduce</code>. Roda no processo do <code>mongod</code>, usando um motor JavaScript embutido. É o assunto desta aula.</li>
+  <li><strong>Nas Functions do Atlas</strong> (aula <a href="triggers.html">Triggers e Functions</a>): código JavaScript que roda num serviço separado, com <code>context</code>, gatilho e HTTP. Não é o motor do banco — é uma plataforma em volta dele.</li>
+  <li><strong>No seu programa</strong>: o driver é JavaScript, o Node roda o seu código, mas a conta acontece na sua máquina, não no servidor. É o caso mais comum e o mais recomendado quando o volume não é problema.</li>
+</ul>
+
+<p>A confusão mais comum é achar que "Atlas Functions" e "$function" são a mesma coisa. Não são: uma é código que roda <em>em volta</em> do banco, a outra é código que roda <em>dentro</em> da consulta. A primeira pode fazer HTTP, usar bibliotecas e demorar segundos; a segunda roda dentro do plano de execução, e é por isso que ela precisa ser rápida e não pode fazer nada além de calcular.</p>
+
+<hr>
+
+<h2>8. Segurança: por que tanta gente desliga</h2>
+
+<p>O motor JavaScript embutido pode ser desligado na inicialização do servidor, com a opção <code>--noscripting</code> (ou <code>security.javascriptEnabled: false</code> no arquivo de configuração). Muitas empresas desligam, e não é paranoia:</p>
+
+<ul>
+  <li><strong>É execução de código no servidor.</strong> Um <code>$where</code> mal escrito pode consumir CPU por minutos. Um <code>$where</code> malicioso pode consumir memória até derrubar o processo — não é à toa que a documentação recomenda não aceitar <code>$where</code> vindo de usuário.</li>
+  <li><strong>Não usa índice</strong>, então a conta fica fácil de fazer por um atacante: mandar dez consultas com <code>$where</code> pesado é um ataque de negação de serviço barato.</li>
+  <li><strong>Não há sandbox perfeito.</strong> Historicamente, motores de script embutidos acumulam falhas de escape. Cada falha dessas é um problema de segurança sério.</li>
+  <li><strong>O motor mudou.</strong> O MongoDB trocou o motor JavaScript padrão (de SpiderMonkey para V8) e desencoraja depender de recursos específicos dele.</li>
+</ul>
+
+<p>Do lado do uso responsável: nunca monte o texto do <code>$where</code> costurando dados do usuário (<code>"this.nome === '" + entrada + "'"</code> é injeção de código, o mesmo problema do SQL injection); nunca aceite <code>$where</code> de formulário público; e prefira <code>$expr</code> quando a conta é simples. Se o seu servidor está com JavaScript desligado e você tentar usar, o erro é claro — e está na próxima seção.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Quatro erros reais, todos colhidos no MongoDB 8.0.4. Os três primeiros acontecem com o motor ligado; o último, com ele desligado.</p>
+
+<div class="cenario">
+<strong>Erro 1 — esquecer o <code>this</code></strong>
+<p>Você escreve o nome do campo direto, como se fosse uma variável do seu programa:</p>
+<pre class="file" data-file="errado1.js">db.produtos.find({ $where: "this.preco &gt; limite" })</pre>
+<pre class="out">MongoServerError: Executor error during find command: loja.produtos :: caused by :: ReferenceError: limite is not defined :
+@:1:15</pre>
+<p><em>"ReferenceError: limite is not defined"</em> — o JavaScript não conhece nenhuma variável chamada <code>limite</code>. E repare no rodapé <code>@:1:15</code>: linha 1, coluna 15 do código que você mandou. É por isso que <code>$where</code> com valores fixos é uma armadilha: se o limite vier de fora, você precisa interpolar o número no texto (com todo o risco de injeção) — e o erro só aparece quando a consulta roda. Com <code>$expr</code> ou com um operador comum, valores vêm como dados, nunca como código.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o corpo do <code>$function</code> que não é uma função declarada</strong>
+<p>Você escreve uma arrow function, que é JavaScript válido em qualquer editor:</p>
+<pre class="file" data-file="errado2.js">db.produtos.aggregate([{ $addFields: { x: { $function: { body: "p =&gt; p * 2", args: ["$preco"], lang: "js" } } } }])</pre>
+<pre class="out">[
+  { _id: 1, nome: 'Camiseta', preco: 49.9, estoque: 10, categoria: 'roupa', x: Code('p =&gt; p * 2') },
+  { _id: 2, nome: 'Caneca',   preco: 29.9, estoque: 0,  categoria: 'casa',  x: Code('p =&gt; p * 2') },
+  { _id: 3, nome: 'Adesivo',  preco: 5,    estoque: 100, categoria: 'casa', x: Code('p =&gt; p * 2') }
+]</pre>
+<p>O pior tipo de erro: <strong>nenhuma mensagem</strong>. O servidor não reconhece a arrow como função, então devolve o próprio texto embrulhado em <code>Code(…)</code> e coloca isso no campo. Numa tela, aparece <code>[object Object]</code> ou um "0" no gráfico, e você procura o problema no lugar errado. A correção é sempre a mesma: corpo <strong>declarado</strong>, com <code>function</code> e <code>return</code>:</p>
+<pre class="file" data-file="certo2.js">db.produtos.aggregate([{ $addFields: { x: { $function: { body: "function(p) { return p * 2; }", args: ["$preco"], lang: "js" } } } }])</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — texto no <code>$where</code> que não é expressão</strong>
+<p>Quem tenta escrever um programa em vez de uma expressão cai aqui. O <code>$where</code> espera uma <strong>expressão</strong> (ou uma função completa), não um bloco solto:</p>
+<pre class="file" data-file="errado3.js">db.produtos.find({ $where: "var x = 10; return this.preco &gt; x;" })</pre>
+<pre class="out">MongoServerError: Executor error during find command: loja.produtos :: caused by :: SyntaxError: Illegal return statement :
+@:1:14</pre>
+<p><em>"Illegal return statement"</em>: <code>return</code> só existe dentro de função. Para usar variável, mande uma <strong>função</strong> com <code>function () { var x = 10; return this.preco &gt; x; }</code>. E guarde a lição maior: quanto mais lógica você empurra para o <code>$where</code>, mais perto fica do dia em que a consulta vira um programa que ninguém consegue depurar.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — o servidor sem motor JavaScript</strong>
+<p>Depois de reiniciar o <code>mongod</code> com <code>--noscripting</code>, as duas mensagens mudam de cara:</p>
+<pre class="file" data-file="errado4.js">db.produtos.find({ $where: "this.preco &gt; 10" })
+db.produtos.aggregate([{ $addFields: { x: { $function: { body: "function(p){ return p; }", args: ["$preco"], lang: "js" } } } }])</pre>
+<pre class="out">MongoServerError: no globalScriptEngine in $where parsing
+MongoServerError: PlanExecutor error during aggregation :: caused by :: Cannot run server-side javascript without the javascript engine enabled</pre>
+<p>A primeira é curta e enigmática: <em>"nenhum globalScriptEngine na análise do $where"</em> — não há motor para compilar o texto. A segunda é explícita: <em>"não é possível rodar javascript do lado do servidor com o motor javascript desligado"</em>. Se um dia o seu <code>$where</code> funcionar na sua máquina e falhar no servidor da empresa, a causa provável é essa configuração — e o <code>noscripting</code> aparece no <code>mongod.conf</code> ou na linha de comando do processo, não no seu código.</p>
+</div>
+
+<hr>
+
+<h2>10. Quando vale a pena (e quando não vale)</h2>
+
+<p>Uma tabela de decisão honesta, sem demonizar o recurso:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Use</th><th>Por quê</th></tr>
+<tr><td>Comparar dois campos do mesmo documento</td><td><code>$expr</code></td><td>compilado, sem motor JS, e às vezes usa índice</td></tr>
+<tr><td>Escolher valor por condição</td><td><code>$cond</code></td><td>mais rápido e mais legível que <code>$function</code></td></tr>
+<tr><td>Somar com conta entre campos</td><td><code>$sum</code> + <code>$multiply</code></td><td>nativo do <code>$group</code></td></tr>
+<tr><td>Validar dígito verificador, CPF, código de barras</td><td><code>$where</code> ou <code>$function</code></td><td>a expressão de agregação não faz isso bem</td></tr>
+<tr><td>Usar uma biblioteca JS que você já tem</td><td><code>$function</code></td><td>não há equivalente nativo</td></tr>
+<tr><td>Coleção com milhões de documentos</td><td>nada de JS</td><td>sem índice, é varredura completa</td></tr>
+<tr><td>Filtro que vem de formulário público</td><td>nunca <code>$where</code></td><td>injeção de código no servidor</td></tr>
+<tr><td>Relatório agrupado novo</td><td><code>$group</code></td><td><code>mapReduce</code> está descontinuado</td></tr>
+</table>
+</div>
+
+<p>O caminho que a Ana escolheu, no fim: gravou o campo calculado (<code>margem</code>) na hora da inserção, com <code>$function</code> rodando uma vez no cadastro do produto, e passou a filtrar por ele com um índice comum. Uma conta por produto, mil consultas rápidas. Quando a regra mudar, ela roda um <code>updateMany</code> com o mesmo código uma vez. Esse é o padrão que escala: <strong>calcule na escrita, consulte na leitura</strong>.</p>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Peça</th><th>O que faz</th><th>Detalhe que pega</th></tr>
+<tr><td><code>$where: "expressão"</code></td><td>filtra com JavaScript</td><td>só no nível de cima do filtro</td></tr>
+<tr><td><code>$where: function () { … }</code></td><td>filtra com função declarada</td><td><code>this</code> é o documento</td></tr>
+<tr><td><code>$function</code></td><td>calcula valor numa expressão</td><td>exige <code>body</code>, <code>args</code> e <code>lang: "js"</code></td></tr>
+<tr><td><code>body: "function (x) { … }"</code></td><td>o código a executar</td><td>arrow function devolve <code>Code(…)</code>, sem erro</td></tr>
+<tr><td><code>args: ["$campo"]</code></td><td>os argumentos, na ordem</td><td><code>"$campo"</code> é o valor; <code>"campo"</code> é o texto</td></tr>
+<tr><td><code>$accumulator</code></td><td>acumulador próprio no <code>$group</code></td><td>precisa de <code>init</code>, <code>accumulate</code>, <code>merge</code></td></tr>
+<tr><td><code>accumulateArgs</code></td><td>campos passados por documento</td><td>vêm depois do acumulador</td></tr>
+<tr><td><code>mapReduce(map, reduce, opções)</code></td><td>relatório no estilo antigo</td><td>imprime <code>DeprecationWarning</code></td></tr>
+<tr><td><code>$expr</code></td><td>o substituto moderno para comparar campos</td><td><code>{ $gt: ["$a", "$b"] }</code></td></tr>
+<tr><td><code>--noscripting</code></td><td>desliga o motor JavaScript</td><td><code>no globalScriptEngine in $where parsing</code></td></tr>
+<tr><td><code>explain("executionStats")</code></td><td>mostra se o índice foi usado</td><td><code>COLLSCAN</code> com <code>keys=0</code> = índice ignorado</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:total: 999 semerro">
+<p class="try-task"><strong>Missão:</strong> o <code>$accumulator</code> da seção 5 virou uma linha só com operadores. Faça o mesmo cálculo no simulador: na coleção <code>produtos</code>, agrupe tudo (<code>_id: null</code>) e some <code>preco × estoque</code> num campo <code>total</code>. O resultado tem de ser <code>999</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([
+  { $group: { _id: null, total: { $sum: "$preco" } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([
+  { $group: { _id: null, total: { $sum: { $multiply: ["$preco", "$estoque"] } } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Por que o <code>$where</code> não usa índice?</p><label><input type="radio" name="q1"> porque o MongoDB esqueceu de implementar</label><label><input type="radio" name="q1"> porque o índice guarda valores ordenados, não o resultado de código arbitrário, então todo documento precisa ser avaliado</label><label><input type="radio" name="q1"> porque <code>$where</code> só aceita texto</label><label><input type="radio" name="q1"> porque falta permissão de administrador</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O <code>$function</code> devolveu <code>Code('p =&gt; p * 2')</code> no campo. O que aconteceu?</p><label><input type="radio" name="q2"> o servidor calculou e guardou o código por engano</label><label><input type="radio" name="q2"> faltou <code>lang: "js"</code></label><label><input type="radio" name="q2"> o <code>body</code> era uma arrow function; o servidor exige <code>function (…) { … }</code> declarada</label><label><input type="radio" name="q2"> a coleção está vazia</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual é o substituto moderno para comparar dois campos do mesmo documento?</p><label><input type="radio" name="q3"> <code>$expr: { $gt: ["$a", "$b"] }</code></label><label><input type="radio" name="q3"> <code>mapReduce</code></label><label><input type="radio" name="q3"> <code>$where</code></label><label><input type="radio" name="q3"> um índice de texto</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.aggregate([ { $addFields: { faixa: { <input data-answer="$cond">: [{ $lt: ["$preco", 10] }, "barato", "medio"] } } } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>JavaScript no servidor existe em três lugares: <code>$where</code>/<code>$function</code>/<code>$accumulator</code>/<code>mapReduce</code>, as Functions do Atlas e o seu próprio programa.</li>
+  <li><code>$where</code> filtra com código; dentro dele, <code>this</code> é o documento.</li>
+  <li>O <code>$where</code> <strong>nunca</strong> usa índice: <code>COLLSCAN</code> com <code>keys=0</code> no <code>explain()</code>. Sempre ponha um filtro indexável ao lado.</li>
+  <li><code>$function</code> calcula dentro de <code>$addFields</code>/<code>$project</code> e exige <code>body</code>, <code>args</code> e <code>lang</code>.</li>
+  <li><code>$accumulator</code> é o acumulador próprio do <code>$group</code>: <code>init</code>, <code>accumulate</code>, <code>merge</code>.</li>
+  <li><code>mapReduce</code> ainda funciona, mas imprime <code>DeprecationWarning</code>: não use em código novo.</li>
+  <li>Quase tudo se faz com <code>$expr</code>, <code>$cond</code>, <code>$sum</code> e <code>$multiply</code> — mais rápido e sem risco de código arbitrário.</li>
+  <li>Arrow function no <code>body</code> não é erro: devolve <code>Code(…)</code> calado e estraga o resultado.</li>
+  <li>Servidor com <code>--noscripting</code>: <code>no globalScriptEngine in $where parsing</code> e <code>Cannot run server-side javascript…</code>.</li>
+  <li>O padrão que escala: calcule na escrita (campo gravado), consulte na leitura (índice comum).</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
