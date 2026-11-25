@@ -62,7 +62,7 @@
 
 <div class="tip">
 <strong>Lista entre colchetes, sempre</strong>
-<p>O valor do <code>$in</code> e do <code>$nin</code> é <strong>sempre um array</strong> — colchetes, com os valores separados por vírgula. Um valor solto, mesmo entre colchetes de menos, dá erro na hora (seção 9). É a diferença de forma mais importante desta aula.</p>
+<p>O valor do <code>$in</code> e do <code>$nin</code> é <strong>sempre um array</strong> — colchetes, com os valores separados por vírgula. Um valor solto, mesmo entre colchetes de menos, dá erro na hora (seção 8). É a diferença de forma mais importante desta aula.</p>
 </div>
 
 <hr>
@@ -74,10 +74,10 @@
 <pre class="file" data-file="in.js">db.usuarios.find({ cidade: { $in: ["São Paulo", "Rio de Janeiro"] } })</pre>
 
 <dl class="anatomy">
-  <dt>cidade</dt><dd>o <strong>campo</strong> testado, um só. O <code>$in</code> compara <em>este</em> campo com a lista inteira; para testar dois campos diferentes, veja a seção 7.</dd>
+  <dt>cidade</dt><dd>o <strong>campo</strong> testado, um só. O <code>$in</code> compara <em>este</em> campo com a lista inteira; para testar dois campos diferentes, veja a seção 6.</dd>
   <dt>{ $in: … }</dt><dd>o <strong>objeto da condição</strong>, com o operador dentro — igual ao <code>$eq</code> e ao <code>$gt</code>.</dd>
   <dt>$in</dt><dd>o operador <em>in</em>: "está dentro desta lista". O cifrão faz parte do nome.</dd>
-  <dt>[ … ]</dt><dd>os <strong>colchetes</strong> delimitam a lista de valores aceitos. Sem eles, o servidor responde <code>$in needs an array</code> (seção 9, Erro 1).</dd>
+  <dt>[ … ]</dt><dd>os <strong>colchetes</strong> delimitam a lista de valores aceitos. Sem eles, o servidor responde <code>$in needs an array</code> (seção 8, Erro 1).</dd>
   <dt>"São Paulo"</dt><dd>o <strong>primeiro valor aceito</strong>, com aspas porque é texto.</dd>
   <dt>,</dt><dd>a <strong>vírgula</strong> que separa um valor do outro dentro da lista. Esquecê-la é erro de sintaxe.</dd>
   <dt>"Rio de Janeiro"</dt><dd>o <strong>segundo valor aceito</strong>. Podem ser dois, três, cinquenta — a lista não tem limite prático, mas tem custo (seção 10).</dd>
@@ -364,7 +364,7 @@ loja></pre>
 <tr><td>Valores de <strong>campos diferentes</strong></td><td><code>$or</code></td><td><code>$in</code> testa um campo só</td></tr>
 <tr><td>Cada alternativa tem <strong>vários</strong> campos</td><td><code>$or</code></td><td>Cada item do <code>$or</code> é um filtro completo</td></tr>
 <tr><td>Uma das alternativas é <strong>faixa</strong> (<code>$gt</code>, <code>$lt</code>)</td><td><code>$or</code></td><td><code>$in</code> aceita valores, não operadores</td></tr>
-<tr><td>Alternativa com <strong>expressão regular</strong></td><td>os dois</td><td><code>$in</code> aceita regex na lista (seção 8)</td></tr>
+<tr><td>Alternativa com <strong>expressão regular</strong></td><td>os dois</td><td><code>$in</code> aceita regex na lista (seção 7)</td></tr>
 </table>
 </div>
 

@@ -382,7 +382,7 @@ loja></pre>
 <div class="cenario">
 <strong>Erro 2 — faltou a vírgula entre os operadores</strong>
 <p>Quem tenta combinar <code>$eq</code> e <code>$ne</code> no mesmo campo e esquece a vírgula:</p>
-<pre class="file" data-file="errado2.js">db.usuarios.find({ nome: { $eq: "Ana" } $ne: "Ana" } )</pre>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ nome: { $eq: "Ana" } $ne: "Ana" })</pre>
 <pre class="out">SyntaxError: Unexpected token, expected "," (1:40)</pre>
 <p>"Token inesperado; esperava uma <code>,</code>, na coluna 40." Entre um par e outro, dentro do mesmo objeto, <strong>sempre</strong> há vírgula. O <code>mongosh</code> ainda mostra a linha com um acento circunflexo embaixo do ponto exato — a coluna 40 é onde começa o <code>$ne</code>. <strong>Como consertar:</strong> <code>{ nome: { $eq: "Ana", $ne: "Ana" } }</code>.</p>
 </div>

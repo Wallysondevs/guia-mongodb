@@ -104,7 +104,7 @@ loja> db.usuarios.find().limit(2)
 ]
 loja></pre>
 
-<p>Três documentos na gaveta, dois na tela. A Carla, que é a terceira, <strong>não</strong> foi apagada nem alterada: ela simplesmente não entrou na resposta. Repare também que a saída continua começando com <code>[</code> e terminando com <code>]</code> — o resultado do <code>find()</code> é sempre uma lista, mesmo quando tem um documento só (aula <a href="find.html">find()</a>, seção 5).</p>
+<p>Três documentos na gaveta, dois na tela. A Carla, que é a terceira, <strong>não</strong> foi apagada nem alterada: ela só não entrou na resposta. Repare também que a saída continua começando com <code>[</code> e terminando com <code>]</code> — o resultado do <code>find()</code> é sempre uma lista, mesmo quando tem um documento só (aula <a href="find.html">find()</a>, seção 5).</p>
 
 <p>Uma pergunta justa: por que a Ana e o Bruno, e não a Carla e o Bruno? Porque, <strong>sem <code>sort()</code></strong>, o MongoDB devolve os documentos na chamada <em>ordem natural</em> — grosseiramente, a ordem em que foram gravados. É o assunto da seção 5, e é a maior fonte de confusão de quem começa. Por enquanto, aceite: os "dois primeiros" são os dois primeiros <em>naquela</em> ordem.</p>
 
@@ -122,10 +122,11 @@ loja></pre>
 
 <pre class="file" data-file="pula-dois.js">db.usuarios.find().skip(2)</pre>
 
-<dl class="anatomy">
-  <dt>.skip</dt><dd>o <strong>método que pula</strong>. Como o <code>limit</code>, ele é chamado no cursor que o <code>find()</code> devolveu — primeiro vem a busca, depois o ajuste.</dd>
-  <dt>(2)</dt><dd><strong>quantos documentos descartar</strong> do começo da lista. Também é número inteiro e sem aspas. Com <code>0</code>, nada é pulado (é o padrão); com <code>1</code>, a lista começa no segundo documento.</dd>
-</dl>
+<ul>
+  <li><strong><code>db.usuarios.find()</code></strong> — o começo é sempre o mesmo: o banco, a coleção e a busca. Sem o <code>find()</code> não há cursor, e sem cursor não há o que pular.</li>
+  <li><strong><code>.skip</code></strong> — o <strong>método que pula</strong>. Como o <code>limit</code>, ele é chamado no cursor que o <code>find()</code> devolveu: primeiro vem a busca, depois o ajuste.</li>
+  <li><strong><code>(2)</code></strong> — <strong>quantos documentos descartar</strong> do começo da lista. Também é número inteiro e sem aspas. Com <code>0</code>, nada é pulado (é o padrão); com <code>1</code>, a lista começa no segundo documento.</li>
+</ul>
 
 <pre class="term">loja> db.usuarios.find().skip(2)
 [
@@ -233,7 +234,7 @@ loja></pre>
 
 <p>Aqui está a parte que separa quem usa <code>limit()</code> de quem usa <code>limit()</code> <em>direito</em>. O MongoDB <strong>não promete</strong> ordem nenhuma quando você não pede. Ele devolve os documentos na chamada ordem natural, que costuma ser a ordem de gravação — mas não é garantia: depois de muitas inserções, atualizações e remoções, o servidor pode reaproveitar espaço e mudar essa ordem. O resultado é que a "página 1" de hoje pode não ser a "página 1" de amanhã.</p>
 
-<p>Pense na planilha da Ana. Se ela ordena a coluna "nome" e depois olha as dez primeiras linhas, tudo bem. Mas se ela não ordena e simplesmente rola até o topo, o que aparece depende de como as linhas foram digitadas — e, se ela inserir uma linha no meio, o topo muda. Ordenar é o que transforma "primeiras dez linhas" em uma pergunta com resposta fixa.</p>
+<p>Pense na planilha da Ana. Se ela ordena a coluna "nome" e depois olha as dez primeiras linhas, tudo bem. Mas se ela não ordena e só rola até o topo, o que aparece depende de como as linhas foram digitadas — e, se ela inserir uma linha no meio, o topo muda. Ordenar é o que transforma "primeiras dez linhas" em uma pergunta com resposta fixa.</p>
 
 <p>No MongoDB, quem ordena é o <code>sort()</code> (aula <a href="sort.html">sort()</a>), chamado no cursor, com <code>1</code> para crescente e <code>-1</code> para decrescente:</p>
 
@@ -295,7 +296,7 @@ loja></pre>
 </table>
 </div>
 
-<p>Repare que a primeira página pode ser escrita de dois jeitos: <code>find().skip(0).limit(2)</code> ou simplesmente <code>find().limit(2)</code>. O <code>skip(0)</code> é inofensivo, mas é ruído: pular zero documentos é o mesmo que não pular. Na prática, quase todo código trata a primeira página como caso especial e só acrescenta o <code>skip()</code> quando o número da página é maior que 1.</p>
+<p>Repare que a primeira página pode ser escrita de dois jeitos: <code>find().skip(0).limit(2)</code> ou apenas <code>find().limit(2)</code>. O <code>skip(0)</code> é inofensivo, mas é ruído: pular zero documentos é o mesmo que não pular. Na prática, quase todo código trata a primeira página como caso especial e só acrescenta o <code>skip()</code> quando o número da página é maior que 1.</p>
 
 <p>Uma consequência que pega todo mundo: <strong>pular é caro</strong>. O servidor não tem como "teleportar" para o documento número 5000 — ele precisa <em>andar</em> pelos 5000 primeiros e jogá-los fora. Numa coleção grande, <code>skip(100000)</code> fica lento de um jeito perceptível, e a página 2 de um site pode demorar mais que a página 1. A saída profissional é paginar por um valor ("os pedidos com <code>_id</code> maior que o último que eu vi"), o que tem aula própria em <a href="sort.html">sort()</a> e nos índices. Para o tamanho da lojinha da Ana, <code>skip()</code> é perfeitamente adequado.</p>
 

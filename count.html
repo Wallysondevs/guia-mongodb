@@ -168,7 +168,7 @@ loja></pre>
 
 <div class="warning">
 <strong>Não use <code>find().toArray().length</code> em produção</strong>
-<p>É o jeito mais comum de "contar" sem saber que existe <code>countDocuments()</code>: buscar tudo, virar array e medir o tamanho. Funciona em teste e derruba o servidor em produção, porque o array inteiro fica na memória do programa. Aula <a href="count.html">countDocuments()</a> existe exatamente para isso.</p>
+<p>É o jeito mais comum de "contar" sem saber que existe <code>countDocuments()</code>: buscar tudo, virar array e medir o tamanho. Funciona em teste e derruba o servidor em produção, porque o array inteiro fica na memória do programa. O <code>countDocuments()</code> existe exatamente para isso.</p>
 </div>
 
 <hr>
@@ -185,7 +185,17 @@ loja> db.usuarios.estimatedDocumentCount()
 3
 loja></pre>
 
-<p>Nesta coleção os dois concordam, como era de se esperar. Eles podem divergir depois de uma queda feia do servidor (o MongoDB restaura a contagem a partir dos dados, e ela pode ficar aproximada) ou em coleções <em>capped</em>, que reciclam espaço. Guarde a regra: se o número vai aparecer para o cliente ou entrar numa conta, use <code>countDocuments()</code>; se é só para uma estimativa de tela ("cerca de 2 milhões de registros"), o estimado serve e é muito mais barato.</p>
+<p>Nesta coleção os dois concordam, como era de se esperar. Eles podem divergir depois de um desligamento brusco do servidor: nesse caso o MongoDB refaz a contagem a partir dos dados e o número guardado nos metadados pode ficar aproximado. Guarde a regra: se o número vai aparecer para o cliente ou entrar numa conta, use <code>countDocuments()</code>; se é só para uma estimativa de tela ("cerca de 2 milhões de registros"), o estimado serve e é muito mais barato.</p>
+
+<p>E tem uma armadilha que vale ver com os próprios olhos. Como o estimado não aceita filtro, passar um filtro para ele <strong>não dá erro</strong>: o argumento é ignorado, e você recebe o total da coleção achando que recebeu o total filtrado.</p>
+
+<pre class="term">loja> db.usuarios.estimatedDocumentCount({ idade: 28 })
+3
+loja> db.usuarios.countDocuments({ idade: 28 })
+1
+loja></pre>
+
+<p>Os dois comandos parecem a mesma pergunta — "quantos têm 28 anos?" — e respondem coisas diferentes: <code>3</code> e <code>1</code>. O primeiro contou a coleção inteira; o segundo contou de verdade. Se um número de tela sair maior do que devia, esta é a primeira linha a conferir no código.</p>
 
 <div class="table-wrap">
 <table class="ref">

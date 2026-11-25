@@ -299,7 +299,7 @@ loja></pre>
 
 <div class="note">
 <strong>Quando o cursor é pequeno, nada disso aparece</strong>
-<p>Com três documentos, o <code>mongosh</code> imprime tudo e nunca mostra <code>Type "it" for more</code>. O aviso só existe quando sobra documento para depois do primeiro lote. E note: o <code>it</code> é um comando do <strong>shell interativo</strong> — dentro de um script (<code>mongosh arquivo.js</code>) ele não funciona, porque não há ninguém para digitar.</p>
+<p>Com três documentos, o <code>mongosh</code> imprime tudo e nunca mostra <code>Type "it" for more</code>. O aviso só existe quando sobra documento para depois do primeiro lote. E note: o <code>it</code> é um comando do <strong>shell interativo</strong>. Dentro de um script (<code>mongosh arquivo.js</code>) ele não continua a leitura, porque não há ninguém para digitar — para ver todos os documentos num script, use <code>toArray()</code> ou trate os lotes no seu código.</p>
 </div>
 
 <hr>
