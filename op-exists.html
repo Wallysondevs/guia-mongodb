@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $exists — o campo existe ou não? | Guia MongoDB</title>
+<meta name="description" content="O $exists do MongoDB para quem nunca usou banco: separar a ficha que tem o campo da que não tem, a diferença entre null e ausente, e campos aninhados.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$exists</span></h1>
+
+<p class="intro">A <strong>Ana</strong> resolveu oferecer o cartão fidelidade da lojinha de camisetas só para quem já é cliente vip. Abriu a gaveta <code>usuarios</code> e fez a pergunta mais natural do mundo: "me mostra quem é vip". O resultado veio com <strong>uma</strong> ficha — e ela sabe que tem clientes que não são vip. O problema não é o filtro: é que a palavra "não" esconde duas perguntas diferentes. Uma é <em>"o valor é diferente de true?"</em>. A outra é <em>"o campo <code>vip</code> existe nesta ficha?"</em>. No MongoDB, a segunda pergunta tem um operador próprio, o <code>$exists</code> (do inglês <em>exists</em>, "existe"). Nesta aula você aprende a separar a ficha que tem o campo da que nunca recebeu a linha — e a não confundir <code>null</code> com ausência.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que um documento do MongoDB pode ter campos diferentes dos outros — e por que isso não é defeito.</li>
+  <li>A anatomia do <code>{ campo: { $exists: true } }</code> e do <code>{ campo: { $exists: false } }</code>.</li>
+  <li>A diferença entre campo <strong>ausente</strong>, campo com <code>null</code> e campo com <code>false</code>.</li>
+  <li>Por que <code>{ vip: null }</code> traz os dois casos e <code>$exists: false</code> traz só um.</li>
+  <li>O que o <code>$exists</code> aceita como verdadeiro e como falso além de <code>true</code> e <code>false</code>.</li>
+  <li>Como perguntar por campos aninhados, com ponto: <code>"endereco.cep"</code>.</li>
+  <li>Como usar a posição de um array (<code>"tags.0"</code>) e o caminho de um array de documentos.</li>
+  <li>Os três erros reais desta aula: <code>$exists</code> no nível de cima, valor sem aspas e <code>$exists</code> na projeção.</li>
+  <li>Quando usar <code>$exists</code>, <code>$ne</code> ou <code>$type: "null"</code> para a mesma dúvida.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code>. Quando a aula precisa de um cliente com endereço, inserimos antes um quarto documento — o Davi, de Santos — e o comando de inserção aparece no código para você repetir. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: a ficha em branco e a linha que não foi impressa</h2>
+
+<p>No fichário da lojinha, cada cliente tem uma ficha de papel com linhas impressas: nome, idade, cidade, etiquetas, vip. Quando o campo "vip" foi inventado, as fichas antigas não foram reimpressas — o atendente pegou a caneta e escreveu <code>true</code> só na ficha de quem era vip. Nas outras, a linha <strong>simplesmente não existe no papel</strong>. Não está vazia: não está lá.</p>
+
+<p>Um documento do MongoDB funciona assim. Ele é uma lista de pares <code>campo: valor</code>, e nada obriga dois documentos da mesma gaveta a terem os mesmos campos. Quando você insere o Bruno sem a chave <code>vip</code>, o banco guarda exatamente o que você mandou — não completa o resto com vazio, não grava <code>null</code> por conta própria. É por isso que a pergunta "quem é vip?" e a pergunta "quem <em>tem</em> o campo vip?" dão resultados diferentes, e é por isso que a segunda precisa de um operador dedicado.</p>
+
+<p>Compare com a planilha que travou na aula <a href="banco-vs-planilha.html">Banco × Planilha</a>: na planilha, toda linha tem todas as colunas, e a célula vazia é uma decisão do usuário (deixou em branco). No MongoDB, a ausência é a decisão <em>padrão</em>: o campo que você não escreveu não existe. Essa flexibilidade é o que permite evoluir o cadastro sem migrar tudo de uma vez — mas exige que você saiba perguntar pela presença.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário de papel</th><th>No MongoDB</th></tr>
+<tr><td>A linha "vip" não foi impressa na ficha</td><td>O campo <code>vip</code> não existe no documento</td></tr>
+<tr><td>A linha existe, mas ninguém preencheu</td><td>O campo existe com valor <code>null</code></td></tr>
+<tr><td>A linha existe com um "não" marcado</td><td>O campo existe com valor <code>false</code></td></tr>
+<tr><td>"Quem tem a linha vip preenchida?"</td><td><code>{ vip: { $exists: true } }</code></td></tr>
+<tr><td>"Em qual ficha a linha vip não está?"</td><td><code>{ vip: { $exists: false } }</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Três estados, não dois</strong>
+<p>Um campo booleano no MongoDB tem <strong>três</strong> estados possíveis: <code>true</code>, <code>false</code> e "não existe". Quem vem de banco de dados tradicional estranha no começo, porque lá a coluna existe sempre. Aqui, "não existe" é um estado legítimo e consultável — e é a fonte da maioria dos resultados vazios inexplicados.</p>
+</div>
+
+<hr>
+
+<h2>2. <code>$exists: true</code>: quem tem o campo</h2>
+
+<p>O <code>$exists</code> é um operador de campo, igual ao <code>$eq</code> ou ao <code>$gt</code>: ele mora dentro do objeto de um campo e recebe <code>true</code> ou <code>false</code>. Com <code>true</code>, ele aprova o documento quando o campo está presente, <strong>independentemente do valor</strong> — até um <code>false</code> ou um <code>null</code> contam como "presente".</p>
+
+<pre class="file" data-file="tem-vip.js">db.usuarios.find({ vip: { $exists: true } })</pre>
+
+<dl class="anatomy">
+  <dt>vip</dt><dd>o nome do campo que está sendo verificado, escrito exatamente como foi gravado. Um erro de letra aqui não dá mensagem de erro: simplesmente nenhum documento tem o campo (seção 9).</dd>
+  <dt>: &#123; … &#125;</dt><dd>o dois-pontos e as chaves abrem o <strong>objeto de operadores</strong> daquele campo. É o mesmo lugar onde você escreveria <code>{ vip: { $eq: true } }</code>. Sem as chaves, o valor seria comparado com o literal "objeto", e não é isso que queremos.</dd>
+  <dt>$exists</dt><dd>o operador. Ele não olha o conteúdo do campo: olha só se o campo está lá.</dd>
+  <dt>true</dt><dd>o argumento: "o campo tem de estar presente". Sem aspas, porque é o valor booleano. Com aspas, viraria o texto "true" — que também funciona, mas por acidente (seção 6).</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find({ vip: { $exists: true } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<p>Só a Ana, a única ficha em que a linha <code>vip</code> foi escrita. Repare numa coisa: o resultado é <strong>idêntico</strong> ao de <code>{ vip: true }</code>, e isso engana. As duas perguntas coincidem aqui porque todos os documentos que têm o campo têm o valor <code>true</code>. No dia em que alguém gravar <code>vip: false</code> — ou <code>vip: null</code> —, as respostas se separam. É exatamente o que a seção 4 mostra.</p>
+
+<hr>
+
+<h2>3. <code>$exists: false</code>: quem não tem o campo</h2>
+
+<p>Com <code>false</code>, o operador aprova o documento quando o campo <strong>não está presente</strong>. Não é "valor falso": é ausência mesmo. O código é o mesmo, trocando uma palavra.</p>
+
+<pre class="file" data-file="sem-vip.js">db.usuarios.find({ vip: { $exists: false } })</pre>
+
+<dl class="anatomy">
+  <dt>$exists</dt><dd>o mesmo operador da seção anterior. O que muda é só o argumento.</dd>
+  <dt>false</dt><dd>"o campo <strong>não</strong> tem de estar presente". O documento passa quando o campo não existe. Quem tem <code>vip: null</code> ou <code>vip: false</code> <em>não</em> passa, porque nesses casos o campo existe.</dd>
+  <dt>{ vip: { $exists: false } }</dt><dd>o filtro inteiro. Note que ele fala de um campo que, nos documentos aprovados, não está lá — o que parece contraditório e não é: o filtro descreve a <em>ausência</em>.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ vip: { $exists: false } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>O Bruno e a Carla. Nenhum dos dois tem a linha <code>vip</code> — dá para conferir olhando o documento impresso: em nenhum momento aparece <code>vip: ...</code> na ficha deles. Já na ficha da Ana, a linha está lá com <code>true</code>.</p>
+
+<p>Curiosidade: se você pedir só o campo <code>vip</code> na projeção, o <code>mongosh</code> mostra o documento sem ele, e o resultado fica ainda mais claro:</p>
+
+<pre class="term">loja> db.usuarios.find({ vip: { $exists: false } }, { _id: 0, nome: 1, vip: 1 })
+[ { nome: 'Bruno' }, { nome: 'Carla' } ]</pre>
+
+<p>A projeção pediu <code>nome</code> e <code>vip</code>, mas só o <code>nome</code> saiu. O MongoDB não inventa o campo que não existe para preencher a coluna — a aula <a href="projecao.html">Projeção</a> explica o segundo argumento do <code>find()</code> com calma.</p>
+
+<div class="trymongosh" data-goal="cmd:\$exists outre:'Ana'">
+<p class="try-task"><strong>Missão:</strong> o código abaixo procura <code>vip: false</code> e devolve lista vazia, porque ninguém gravou <code>false</code> nesse campo. Troque o filtro para achar <strong>quem tem o campo <code>vip</code></strong> (a Ana) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ vip: false })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ vip: { $exists: true } })</pre>
+</div>
+
+<hr>
+
+<h2>4. O caso clássico: <code>null</code> não é ausência</h2>
+
+<p>Aqui está o mal-entendido que mais custa tempo em quem começa. Um cliente novo, o Davi, foi cadastrado por um formulário que manda <code>vip: null</code> quando a caixinha não é marcada. A ficha dele tem a linha — com o valor <code>null</code>. Vamos ver o que cada pergunta devolve:</p>
+
+<pre class="file" data-file="davi.js">db.usuarios.insertOne({ _id: 4, nome: "Davi", idade: 41, cidade: "Santos",
+  tags: ["dev"], endereco: { cidade: "Santos", cep: "11000-000" }, vip: null })</pre>
+
+<pre class="term">loja> db.usuarios.find({ vip: null })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  },
+  {
+    _id: 4,
+    nome: 'Davi',
+    idade: 41,
+    cidade: 'Santos',
+    tags: [ 'dev' ],
+    endereco: { cidade: 'Santos', cep: '11000-000' },
+    vip: null
+  }
+]
+loja> db.usuarios.find({ vip: { $exists: false } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>Duas perguntas parecidas, resultados diferentes. <code>{ vip: null }</code> devolve <strong>três</strong> documentos: o Davi (que tem <code>null</code>) e mais o Bruno e a Carla (que não têm o campo). O <code>{ vip: { $exists: false } }</code> devolve <strong>dois</strong>: só os que realmente não têm a linha. Por que o <code>null</code> pega os dois casos? Porque no MongoDB a comparação com <code>null</code> significa "é nulo <strong>ou</strong> não existe" — a decisão histórica do banco, que serve para quem trata "sem valor" e "campo ausente" como a mesma coisa.</p>
+
+<p>Uma regra de bolso para não errar mais:</p>
+
+<ul>
+  <li><code>{ campo: null }</code> → "não tem valor útil": pega <code>null</code> <em>e</em> ausente.</li>
+  <li><code>{ campo: { $exists: false } }</code> → "a linha não está na ficha": pega <strong>só</strong> ausente.</li>
+  <li><code>{ campo: { $eq: null, $exists: true } }</code> → "a linha está na ficha e o valor é <code>null</code>": pega só o Davi.</li>
+</ul>
+
+<p>A terceira forma junta dois operadores no mesmo objeto, e o MongoDB exige que os dois valham: o <code>$eq: null</code> aceita nulo ou ausente, e o <code>$exists: true</code> descarta os ausentes. Sobra quem tem o campo com valor nulo. É assim que se responde "quem preencheu a linha e deixou em branco".</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Documento</th><th><code>{ vip: null }</code></th><th><code>{ $exists: false }</code></th><th><code>{ $exists: true }</code></th><th><code>{ vip: false }</code></th></tr>
+<tr><td>Ana — <code>vip: true</code></td><td>não</td><td>não</td><td><strong>sim</strong></td><td>não</td></tr>
+<tr><td>Bruno — sem o campo</td><td><strong>sim</strong></td><td><strong>sim</strong></td><td>não</td><td>não</td></tr>
+<tr><td>Davi — <code>vip: null</code></td><td><strong>sim</strong></td><td>não</td><td><strong>sim</strong></td><td>não</td></tr>
+<tr><td>Fictício — <code>vip: false</code></td><td>não</td><td>não</td><td><strong>sim</strong></td><td><strong>sim</strong></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:\$exists outre:^(?:(?!Davi)[\s\S])*$">
+<p class="try-task"><strong>Missão:</strong> o código abaixo insere o Davi (com <code>vip: null</code>) e busca <code>{ vip: null }</code>, que traz o Davi junto. Troque o filtro para trazer só quem <strong>não tem o campo</strong> — o Davi tem de sumir da saída — e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertOne({ _id: 4, nome: "Davi", idade: 41, cidade: "Santos", tags: ["dev"], vip: null })
+db.usuarios.find({ vip: null })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ _id: 4, nome: "Davi", idade: 41, cidade: "Santos", tags: ["dev"], vip: null })
+db.usuarios.find({ vip: { $exists: false } })</pre>
+</div>
+
+<hr>
+
+<h2>5. <code>false</code> é um valor; ausente é ausência</h2>
+
+<p>Vale insistir num ponto, porque o resultado vazio confunde muita gente. A pergunta <code>{ vip: false }</code> procura um <strong>valor</strong>: o booleano falso. Ela não pergunta "quem não é vip?". Se nenhuma ficha tem <code>vip: false</code> gravado, a resposta é a lista vazia — e a lista vazia não quer dizer "não há clientes", quer dizer "nenhuma ficha tem esse valor".</p>
+
+<pre class="term">loja> db.usuarios.find({ vip: false })
+(linha em branco — nenhum documento)
+loja> db.usuarios.distinct("vip")
+[ true ]</pre>
+
+<p>O <code>distinct("vip")</code> devolve a lista de valores distintos que existem naquele campo: só <code>true</code>. Nem <code>false</code>, nem <code>null</code>. É uma forma rápida de descobrir o que de fato está gravado antes de escrever um filtro: em vez de abrir a gaveta inteira e ler ficha por ficha, você pede a lista de valores daquele campo.</p>
+
+<p>Com o Davi inserido, o <code>distinct</code> muda — e a mudança é a prova do que a aula vem dizendo:</p>
+
+<pre class="term">loja> db.usuarios.distinct("vip")
+[ null, true ]</pre>
+
+<p>O <code>null</code> do Davi aparece, porque é um valor que está gravado. O campo ausente do Bruno e da Carla nunca aparece no <code>distinct</code>: não há valor para listar. Mais uma prova de que "ausente" é uma terceira coisa, distinta de "nulo".</p>
+
+<hr>
+
+<h2>6. O que o <code>$exists</code> aceita como verdadeiro</h2>
+
+<p>Aqui a documentação do MongoDB tem uma surpresa: o <code>$exists</code> não exige um booleano. Ele aceita qualquer valor e aplica a regra do JavaScript — tudo que não é <code>false</code>, <code>0</code>, <code>""</code>, <code>null</code>, <code>undefined</code> ou <code>NaN</code> conta como verdadeiro. Os testes abaixo foram rodados no banco padrão:</p>
+
+<pre class="term">loja> db.usuarios.find({ vip: { $exists: 1 } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' } ]
+loja> db.usuarios.find({ vip: { $exists: "sim" } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' } ]
+loja> db.usuarios.find({ vip: { $exists: 0 } }, { _id: 0, nome: 1 })
+[ { nome: 'Bruno' }, { nome: 'Carla' } ]
+loja> db.usuarios.find({ vip: { $exists: [] } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' } ]</pre>
+
+<p>Leia com atenção o último: uma <strong>lista vazia</strong> <code>[]</code> funcionou como verdadeiro. Isso acontece porque, em JavaScript, um array — mesmo vazio — é um objeto, e objetos são "verdadeiros". O <code>0</code> e o <code>null</code> caem do outro lado e funcionam como falso.</p>
+
+<div class="warning">
+<strong>Escreva <code>true</code> e <code>false</code>, sempre</strong>
+<p>O fato de <code>1</code> e <code>[]</code> funcionarem não quer dizer que você deva usá-los. Quem lê <code>{ $exists: [] }</code> não entende nada, e a chance de um erro de digitação passar batido é enorme: <code>{ $exists: "flase" }</code> (com o "flase" trocado) é uma string verdadeira e devolve o resultado do <code>true</code> sem avisar. Use o booleano e o código fica honesto.</p>
+</div>
+
+<hr>
+
+<h2>7. Campos aninhados: <code>"endereco.cep"</code></h2>
+
+<p>A ficha do Davi tem uma ficha menor dentro: <code>endereco</code>, com <code>cidade</code> e <code>cep</code>. Documento dentro de documento é o normal no MongoDB (aula <a href="campos-aninhados.html">Documentos Aninhados</a>). Para perguntar por um campo de dentro, você escreve o caminho separado por <strong>ponto</strong>, e o caminho vai <strong>entre aspas</strong> por causa do ponto.</p>
+
+<pre class="file" data-file="aninhado.js">db.usuarios.find({ "endereco.cep": { $exists: true } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ "endereco.cep": { $exists: true } })
+[
+  {
+    _id: 4,
+    nome: 'Davi',
+    idade: 41,
+    cidade: 'Santos',
+    tags: [ 'dev' ],
+    endereco: { cidade: 'Santos', cep: '11000-000' },
+    vip: null
+  }
+]
+loja> db.usuarios.find({ endereco: { $exists: true } }, { _id: 0, nome: 1, endereco: 1 })
+[ { nome: 'Davi', endereco: { cidade: 'Santos', cep: '11000-000' } } ]</pre>
+
+<p>As duas perguntas funcionam, mas não são a mesma. <code>{ endereco: { $exists: true } }</code> pergunta pelo objeto inteiro: passa quem tem <code>endereco</code>, tenha ele quais campos tiver. <code>{ "endereco.cep": { $exists: true } }</code> pergunta pelo CEP: passa só quem tem <code>endereco</code> <strong>e</strong> o <code>cep</code> dentro dele. Se alguém gravar <code>endereco: { cidade: "Santos" }</code>, sem CEP, a primeira pergunta aprova e a segunda reprova.</p>
+
+<p>E o contrário, "quem não tem CEP", também funciona com ponto:</p>
+
+<pre class="term">loja> db.usuarios.find({ "endereco.numero": { $exists: false } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' }, { nome: 'Davi' } ]</pre>
+
+<p>Os quatro aparecem, inclusive o Davi, que tem <code>endereco</code> mas não tem o campo <code>numero</code> dentro dele. O <code>$exists: false</code> em caminho aninhado é satisfeito em dois casos: quando o objeto do meio não existe (Ana, Bruno, Carla) e quando existe mas não tem o campo pedido (Davi).</p>
+
+<div class="trymongosh" data-goal="cmd:endereco\.cep outre:'Davi'">
+<p class="try-task"><strong>Missão:</strong> o código abaixo procura o campo <code>cep</code> no nível de cima, e por isso devolve lista vazia — o CEP do Davi está dentro de <code>endereco</code>. Corrija o caminho para achar o Davi e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertOne({ _id: 4, nome: "Davi", idade: 41, cidade: "Santos", tags: ["dev"], endereco: { cidade: "Santos", cep: "11000-000" } })
+db.usuarios.find({ cep: { $exists: true } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ _id: 4, nome: "Davi", idade: 41, cidade: "Santos", tags: ["dev"], endereco: { cidade: "Santos", cep: "11000-000" } })
+db.usuarios.find({ "endereco.cep": { $exists: true } })</pre>
+</div>
+
+<hr>
+
+<h2>8. Arrays: a posição e o caminho</h2>
+
+<p>Um array (lista) é um valor como outro qualquer, então <code>{ tags: { $exists: true } }</code> acha todo documento que tenha a lista de etiquetas — os três do banco padrão. O ponto também serve para falar de uma <strong>posição</strong> da lista, e a posição zero é um jeito esperto de perguntar "a lista tem pelo menos um item?".</p>
+
+<pre class="term">loja> db.usuarios.find({ "tags.0": { $exists: true } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]
+loja> db.pedidos.find({ "itens.qtd": { $exists: true } }, { _id: 0, cliente: 1 })
+[ { cliente: 'Ana' }, { cliente: 'Bruno' } ]</pre>
+
+<p>Nos dois casos o caminho com ponto atravessa a lista e pergunta: "existe algum item, em alguma posição, que tenha esse campo?". Para <code>tags.0</code> a pergunta é sobre a posição 0; para <code>itens.qtd</code>, sobre cada documento dentro de <code>itens</code>. Um documento com <code>tags: []</code> (lista vazia) <strong>não</strong> passaria em <code>"tags.0"</code>, porque não há posição zero — e é assim que se acha a lista vazia, um caso que o <code>{ tags: { $exists: true } }</code> aprova e o <code>"tags.0"</code> reprova.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Filtro</th><th>Aprova</th></tr>
+<tr><td>tem a lista <code>tags</code>?</td><td><code>{ tags: { $exists: true } }</code></td><td>quem tem a lista, mesmo vazia</td></tr>
+<tr><td>a lista tem pelo menos um item?</td><td><code>{ "tags.0": { $exists: true } }</code></td><td>quem tem lista com item na posição 0</td></tr>
+<tr><td>tem o campo <code>qtd</code> dentro de algum item?</td><td><code>{ "itens.qtd": { $exists: true } }</code></td><td>quem tem ao menos um item com <code>qtd</code></td></tr>
+<tr><td>tem exatamente 2 itens?</td><td><code>{ tags: { $size: 2 } }</code></td><td>quem tem a lista com tamanho 2 (aula <a href="op-size-all.html">$size e $all</a>)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As três mensagens abaixo são reais, copiadas do <code>mongosh</code> contra o MongoDB 8.0. A primeira é de forma (o operador no lugar errado); a segunda é de JavaScript, não do banco; a terceira é de uso indevido na projeção.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$exists</code> no nível de cima do filtro</strong>
+<p>O instinto é escrever o operador sozinho, com o nome do campo como valor:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.find({ $exists: "vip" })</pre>
+<pre class="out">MongoServerError: unknown top level operator: $exists. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.</pre>
+<p>"Unknown top level operator" é "operador desconhecido no nível de cima". O <code>$exists</code> só existe <em>dentro</em> do objeto de um campo. O conserto inverte a ordem dos dois pedaços:</p>
+<pre class="file" data-file="certo1.js">db.usuarios.find({ vip: { $exists: true } })</pre>
+<p>O MongoDB sugere <code>$getField</code> porque a mensagem é a mesma que aparece quando alguém tenta usar um campo cujo nome começa com <code>$</code>. Ignore a sugestão neste caso: o problema é só a posição do operador.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>true</code> sem aspas, mas com um nome qualquer</strong>
+<p><code>true</code> e <code>false</code> são palavras reservadas do JavaScript. Se você escrever outra coisa sem aspas, o <code>mongosh</code> tenta tratar como uma variável e não acha:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ vip: { $exists: yes } })</pre>
+<pre class="out">ReferenceError: yes is not defined</pre>
+<p>"<code>yes</code> is not defined" quer dizer "essa variável não existe". Curiosamente o texto <code>"sim"</code>, entre aspas, funciona (a seção 6 mostrou), mas é por acidente — string não vazia é verdadeira. O certo:</p>
+<pre class="file" data-file="certo2.js">db.usuarios.find({ vip: { $exists: true } })</pre>
+<p>Detalhe importante: esse erro nem chega ao servidor. Quem reclama é o JavaScript do shell, antes de enviar a consulta.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$exists</code> dentro da projeção</strong>
+<p>O segundo argumento do <code>find()</code> escolhe <em>quais campos aparecem</em>. Ele não é filtro, e os operadores de filtro não valem lá:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ vip: { $exists: true } }, { vip: { $exists: 1 } })</pre>
+<pre class="out">MongoServerError: Unknown expression $exists</pre>
+<p>"Unknown expression" é "expressão desconhecida". O conserto é usar <code>1</code> (incluir) ou <code>0</code> (excluir) direto no campo:</p>
+<pre class="file" data-file="certo3.js">db.usuarios.find({ vip: { $exists: true } }, { vip: 1, _id: 0 })</pre>
+<p>A saída é <code>[ { vip: true } ]</code>: um documento, só com o campo pedido.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de perguntar "existe?"</h2>
+
+<p>Nem toda dúvida sobre presença precisa do <code>$exists</code>. Conhecer os três caminhos evita filtro rebuscado:</p>
+
+<pre class="file" data-file="formas.js">// 1) o operador de presença (o mais claro)
+db.usuarios.find({ vip: { $exists: true } })
+
+// 2) "tem valor útil?" — null pega ausente também
+db.usuarios.find({ vip: { $ne: null } })
+
+// 3) "o valor é do tipo null?" — pega null explícito, não a ausência
+db.usuarios.find({ vip: { $type: "null" } })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Pega campo ausente?</th><th>Pega <code>null</code>?</th><th>Quando usar</th></tr>
+<tr><td><code>{ campo: { $exists: true } }</code></td><td>não aprova</td><td>aprova</td><td>pergunta pura sobre presença</td></tr>
+<tr><td><code>{ campo: { $exists: false } }</code></td><td><strong>aprova</strong></td><td>não aprova</td><td>achar quem nunca preencheu</td></tr>
+<tr><td><code>{ campo: null }</code></td><td><strong>aprova</strong></td><td><strong>aprova</strong></td><td>"não tem valor útil" — os dois casos juntos</td></tr>
+<tr><td><code>{ campo: { $ne: null } }</code></td><td>não aprova</td><td>não aprova</td><td>"tem valor de verdade gravado"</td></tr>
+<tr><td><code>{ campo: { $type: "null" } }</code></td><td>não aprova</td><td><strong>aprova</strong></td><td>achar só o <code>null</code> explícito</td></tr>
+</table>
+</div>
+
+<p>Repare que <code>{ $ne: null }</code> e <code>{ $exists: true }</code> quase sempre coincidem, mas divergem num caso: o campo com <code>null</code> explícito. O <code>$exists: true</code> aprova (a linha está lá); o <code>$ne: null</code> reprova (o valor é nulo). Se a sua pergunta é "tem conteúdo?", use <code>$ne: null</code>. Se é "a linha foi criada?", use <code>$exists</code>.</p>
+
+<p>Sobre custo: o <code>$exists</code> raramente usa índice sozinho, porque provar presença em documentos espalhados é o mesmo trabalho de varrer. A exceção é quando o campo está dentro de um índice composto e você pede <code>$exists: true</code> com mais uma condição indexada — aí o banco aproveita a parte que filtra. Em uma coleção de três fichas, nada disso aparece; o assunto volta com força no nível 2, nas aulas de <a href="indices.html">índice</a>.</p>
+
+<hr>
+
+<h2>11. Referência rápida do <code>$exists</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>Resultado no banco padrão</th></tr>
+<tr><td><code>{ vip: { $exists: true } }</code></td><td>Ana (1 documento)</td></tr>
+<tr><td><code>{ vip: { $exists: false } }</code></td><td>Bruno, Carla (2 documentos)</td></tr>
+<tr><td><code>{ vip: { $exists: 1 } }</code></td><td>igual ao <code>true</code> — prefira o booleano</td></tr>
+<tr><td><code>{ vip: { $exists: 0 } }</code></td><td>igual ao <code>false</code> — prefira o booleano</td></tr>
+<tr><td><code>{ vip: null }</code></td><td>Bruno, Carla e qualquer um com <code>null</code></td></tr>
+<tr><td><code>{ "endereco.cep": { $exists: true } }</code></td><td>quem tem o objeto e o campo dentro dele</td></tr>
+<tr><td><code>{ "tags.0": { $exists: true } }</code></td><td>quem tem lista com pelo menos um item</td></tr>
+<tr><td><code>db.col.countDocuments({ campo: { $exists: false } })</code></td><td>a contagem, sem listar</td></tr>
+</table>
+</div>
+
+<p>Uma última armadilha de digitação: <code>{ vipp: { $exists: true } }</code> não dá erro nenhum — devolve lista vazia, porque nenhum documento tem o campo <code>vipp</code>. Antes de concluir que o banco perdeu dados, rode <code>db.usuarios.findOne()</code> e confira o nome exato dos campos, com maiúsculas e acentos como estão.</p>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>{ vip: { $exists: false } }</code> devolve?</p><label><input type="radio" name="q1"> os documentos em que <code>vip</code> é <code>false</code></label><label><input type="radio" name="q1"> os documentos em que o campo <code>vip</code> não existe</label><label><input type="radio" name="q1"> os documentos em que <code>vip</code> é <code>false</code> ou não existe</label><label><input type="radio" name="q1"> erro, porque falta o valor <code>true</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. No banco padrão, quantos documentos <code>db.usuarios.find({ vip: null })</code> devolve?</p><label><input type="radio" name="q2"> nenhum, porque ninguém tem <code>null</code> gravado</label><label><input type="radio" name="q2"> um, só a Ana</label><label><input type="radio" name="q2"> dois: Bruno e Carla</label><label><input type="radio" name="q2"> três, porque erro de sintaxe</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Como pedir os documentos que têm o CEP dentro do objeto <code>endereco</code>?</p><label><input type="radio" name="q3"> <code>{ "endereco.cep": { $exists: true } }</code></label><label><input type="radio" name="q3"> <code>{ $exists: "endereco.cep" }</code></label><label><input type="radio" name="q3"> <code>{ endereco: { cep: { $exists: true } } }</code></label><label><input type="radio" name="q3"> <code>{ endereco.cep: { $exists: true } }</code> sem aspas</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.find({ vip: { <input data-answer="$exists">: true } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Documento do MongoDB pode ter campos que os outros não têm: ausência é o estado padrão.</li>
+  <li><code>{ campo: { $exists: true } }</code> aprova quem tem o campo, seja qual for o valor — até <code>null</code> e <code>false</code>.</li>
+  <li><code>{ campo: { $exists: false } }</code> aprova só quem <strong>não tem</strong> o campo; <code>{ campo: false }</code> procura o valor falso e não é a mesma pergunta.</li>
+  <li><code>{ campo: null }</code> aprova nulo <strong>e</strong> ausente; use <code>$exists: false</code> para separar os dois casos.</li>
+  <li>O <code>$exists</code> aceita <code>1</code>, <code>0</code>, texto e até lista vazia — funcionam por herança do JavaScript, mas escrever <code>true</code>/<code>false</code> é o único jeito legível.</li>
+  <li>Para campo aninhado, use caminho com ponto entre aspas: <code>"endereco.cep"</code>.</li>
+  <li><code>"tags.0"</code> pergunta pela primeira posição: é como achar lista vazia.</li>
+  <li>Erros reais: <code>unknown top level operator: $exists</code>, <code>ReferenceError: yes is not defined</code> e <code>Unknown expression $exists</code> (projeção).</li>
+  <li>Nome de campo com erro de digitação não dá erro: devolve lista vazia. Confira com <code>findOne()</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

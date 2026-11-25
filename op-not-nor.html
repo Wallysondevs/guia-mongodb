@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $not e $nor — negando condições | Guia MongoDB</title>
+<meta name="description" content="O $not e o $nor do MongoDB explicados do zero: como negar a condição de um campo, negar várias de uma vez, e por que quem não tem o campo aparece no resultado.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$not e $nor</span></h1>
+
+<p class="intro">A <strong>Ana</strong> ia mandar uma promoção para todos os clientes da lojinha de camisetas — menos para os de São Paulo, que já receberam na semana passada. Ela abriu a gaveta <code>usuarios</code> e travou: o <code>find()</code> dela busca <em>o que casa</em>, e ela precisava justamente do contrário, de <strong>quem não casa</strong>. Foi quando a planilha antiga veio à cabeça: lá bastava digitar "exceto São Paulo" no filtro e pronto. No MongoDB, esse "exceto" tem nome: <code>$not</code> quando é uma condição só, <code>$nor</code> quando são várias. Nesta aula você aprende os dois, vê a saída exata que o <code>mongosh</code> imprime e descobre o detalhe que faz a lista sair com gente a mais: o cliente que <strong>não tem</strong> o campo.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que "negar" uma busca é diferente de "buscar ao contrário" — e o que o banco faz por dentro.</li>
+  <li>A anatomia completa do <code>$not</code>: onde ele mora dentro do filtro e por que não pode ficar solto.</li>
+  <li>Como usar <code>$not</code> com <code>$eq</code>, <code>$gt</code>, <code>$in</code>, <code>$size</code> e até com uma expressão regular.</li>
+  <li>O furo do campo ausente: quem não tem <code>vip</code> aparece quando você pede "não é vip".</li>
+  <li>O <code>$nor</code>, o "nenhuma dessas condições" — a negação de uma lista inteira.</li>
+  <li>A regra de De Morgan aplicada ao filtro: negar o OU é exigir o E dos contrários.</li>
+  <li>A diferença prática entre <code>$ne</code>, <code>$not</code>, <code>$nin</code> e <code>$nor</code>, com tabela de decisão.</li>
+  <li>Os três erros reais desta aula: <code>$not</code> no lugar errado, <code>$nor</code> sem colchetes e <code>$not</code> com valor solto.</li>
+  <li>Como conferir quantos documentos sobraram com <code>countDocuments()</code>, sem listar tudo.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code>. Os três clientes do banco padrão são a Ana (São Paulo, 28 anos, <code>vip: true</code>), o Bruno (Rio de Janeiro, 34 anos, sem o campo <code>vip</code>) e a Carla (São Paulo, 25 anos, sem <code>vip</code>). As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador, com esses mesmos documentos.</p>
+
+<hr>
+
+<h2>1. A ideia: o caderno do "menos esse"</h2>
+
+<p>Pense no balcão da lojinha. A Ana tem um caderno com a lista de quem <em>recebe</em> a promoção. Um dia ela quer o contrário: a lista de quem <strong>não</strong> recebe. Se a regra é uma só — "moradores de São Paulo ficam de fora" —, ela escreve no caderno "todos, menos São Paulo". Se as regras são duas — "quem é de São Paulo fica de fora <em>e</em> quem é vip também" —, a frase muda de forma: agora ela precisa dizer "não é de São Paulo <strong>e</strong> não é vip", porque cada uma das duas exclusões vale sozinha.</p>
+
+<p>Essa troca de forma é o coração da aula. Negar uma condição é fácil: pega a condição e escreve "não" na frente. Negar <strong>várias</strong> condições de uma vez obriga a virar a frase do avesso: o "nenhuma dessas" do dia a dia é, no fundo, um "e" de "nãos". O MongoDB dá um operador para cada caso: <code>$not</code> para o "não" de uma condição de campo e <code>$nor</code> para o "nenhuma dessas" de uma lista.</p>
+
+<p>Repare que nenhum dos dois <em>altera</em> nada. Eles só mudam a pergunta. O banco continua percorrendo as fichas uma a uma: para cada documento, ele testa a condição, olha o resultado (verdadeiro ou falso) e inverte no fim. O que muda é a quantidade de trabalho: uma negação quase nunca consegue usar um índice, então ela costuma ler mais documentos que a busca direta. Guarde essa ideia de custo — ela volta na seção 9.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No dia a dia da Ana</th><th>No MongoDB</th></tr>
+<tr><td>"Todos, menos os de São Paulo"</td><td><code>{ cidade: { $not: { $eq: "São Paulo" } } }</code></td></tr>
+<tr><td>"Nem de São Paulo, nem vip"</td><td><code>{ $nor: [ { cidade: "São Paulo" }, { vip: true } ] }</code></td></tr>
+<tr><td>"A ficha em que o campo nem foi preenchido"</td><td><code>{ vip: { $exists: false } }</code> (aula <a href="op-exists.html">$exists</a>)</td></tr>
+<tr><td>"A etiqueta que não está colada na ficha"</td><td><code>{ tags: { $ne: "dev" } }</code> (aula <a href="op-igual.html">$eq e $ne</a>)</td></tr>
+<tr><td>"A ficha que não tem nenhuma das duas etiquetas"</td><td><code>{ tags: { $nin: [ … ] } }</code> e <code>$nor</code> (aula <a href="op-in.html">$in e $nin</a>)</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Negar é a pergunta mais cara</strong>
+<p>Quando você pede "quem é de São Paulo", o banco pode ir direto ao índice e achar as duas fichas. Quando pede "quem <em>não</em> é", ele precisa olhar todas as fichas da gaveta para saber o que sobra. Em coleção de três documentos isso não se sente; em coleção de um milhão, é a diferença entre milissegundos e segundos.</p>
+</div>
+
+<hr>
+
+<h2>2. <code>$not</code>: o "não" de um campo só</h2>
+
+<p>O <code>$not</code> não é um filtro independente: ele é um <strong>envelope</strong> em volta da condição de um campo. Você escolhe o campo, abre um objeto de operadores e o primeiro operador é o <code>$not</code>. Dentro dele vai a condição que você quer inverter. A pergunta da Ana — "todos menos os de São Paulo" — fica assim:</p>
+
+<pre class="file" data-file="negando.js">db.usuarios.find({ cidade: { $not: { $eq: "São Paulo" } } })</pre>
+
+<dl class="anatomy">
+  <dt>db.usuarios</dt><dd>o banco <code>loja</code> e a coleção <code>usuarios</code>: a gaveta dos clientes. Sem isso, o <code>find()</code> não tem onde procurar.</dd>
+  <dt>.find</dt><dd>o método de busca (aula <a href="find.html">find()</a>). Ele devolve a lista de documentos que casam com o critério.</dd>
+  <dt>( &#123; )</dt><dd>os parênteses da chamada e as chaves do filtro. O filtro é sempre um objeto; o <code>$not</code> mora <em>dentro</em> dele, nunca no lugar dele.</dd>
+  <dt>cidade</dt><dd>o campo que está sendo testado. O <code>$not</code> pertence a um campo: é a condição <em>daquele</em> campo que será invertida.</dd>
+  <dt>$not</dt><dd>o envelope que inverte. Ele não compara nada: ele espera uma condição e devolve o contrário do resultado dela.</dd>
+  <dt>{ $eq: "São Paulo" }</dt><dd>a condição que será negada. <code>$eq</code> quer dizer "igual a" (aula <a href="op-igual.html">$eq e $ne</a>). Escrever o valor solto aqui <strong>não</strong> funciona — o <code>$not</code> exige um objeto com operador ou uma expressão regular.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find({ cidade: { $not: { $eq: "São Paulo" } } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]</pre>
+
+<p>Sobrou o Bruno. A Ana e a Carla, que são de São Paulo, foram testadas e reprovadas — o teste deu verdadeiro, o <code>$not</code> inverteu para falso e o documento ficou de fora. Note que o Bruno aparece <strong>inteiro</strong>: a negação decide quem entra na lista, não quais campos são mostrados. Todos os campos continuam ali.</p>
+
+<p>Uma armadilha de leitura: o <code>$not</code> está dentro do objeto do campo <code>cidade</code>, e não no nível de cima do filtro. Se você escrever <code>{ $not: { cidade: "São Paulo" } }</code>, o MongoDB recusa com uma mensagem específica (seção 7) — porque no nível de cima só cabem operadores lógicos de lista, como <code>$and</code>, <code>$or</code> e <code>$nor</code>. O <code>$not</code> não é um deles.</p>
+
+<div class="trymongosh" data-goal="cmd:\$not outre:^\s*\[\s*\{\s*_id: 2,">
+<p class="try-task"><strong>Missão:</strong> o código abaixo traz os clientes <strong>de</strong> São Paulo. Use o <code>$not</code> para trazer quem <strong>não</strong> é de São Paulo — deve sobrar só o Bruno — e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: { $not: { $eq: "São Paulo" } } })</pre>
+</div>
+
+<p>Se você resolveu com <code>{ cidade: { $ne: "São Paulo" } }</code>, também está certo: para uma igualdade, <code>$ne</code> é o caminho curto e faz o mesmo. A diferença aparece quando a condição de dentro é mais complicada que uma igualdade — é o assunto da próxima seção.</p>
+
+<hr>
+
+<h2>3. O que cabe dentro do <code>$not</code></h2>
+
+<p>Dentro do <code>$not</code> vai uma condição, e condição pode ser qualquer operador de comparação que você já conhece. É aí que o <code>$not</code> ganha o que o <code>$ne</code> não tem: negar "maior que 30" ou "tem duas etiquetas" não é uma igualdade, e não existe <code>$ngt</code> nem <code>$nsize</code> no MongoDB. Existe o <code>$not</code> em volta do operador.</p>
+
+<pre class="file" data-file="quatro-negacoes.js">db.usuarios.find({ idade: { $not: { $gt: 30 } } })
+db.usuarios.find({ idade: { $not: { $in: [25, 28] } } })
+db.usuarios.find({ tags: { $not: { $size: 2 } } })
+db.usuarios.find({ nome: { $not: /^A/ } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $not: { $gt: 30 } } }, { _id: 0, nome: 1, idade: 1 })
+[ { nome: 'Ana', idade: 28 }, { nome: 'Carla', idade: 25 } ]
+loja> db.usuarios.find({ idade: { $not: { $in: [25, 28] } } }, { _id: 0, nome: 1, idade: 1 })
+[ { nome: 'Bruno', idade: 34 } ]
+loja> db.usuarios.find({ tags: { $not: { $size: 2 } } }, { _id: 0, nome: 1, tags: 1 })
+[ { nome: 'Carla', tags: [ 'design' ] } ]
+loja> db.usuarios.find({ nome: { $not: /^A/ } }, { _id: 0, nome: 1 })
+[ { nome: 'Bruno' }, { nome: 'Carla' } ]</pre>
+
+<p>Quatro negações, quatro resultados diferentes. Vale ler cada linha com calma, porque cada uma ensina uma coisa:</p>
+
+<ul>
+  <li><code>$not: { $gt: 30 }</code> quer dizer "não é maior que 30", ou seja, idade menor ou igual a 30. A Ana (28) e a Carla (25) entram; o Bruno (34) fica fora. Veja que <code>$gte</code> não serve para isso: <code>$gte: 30</code> incluiria quem tem exatamente 30, e "não maior que 30" também inclui 30 — os dois coincidem aqui, mas por motivos diferentes.</li>
+  <li><code>$not: { $in: [25, 28] }</code> é o mesmo que <code>$nin: [25, 28]</code> (aula <a href="op-in.html">$in e $nin</a>). Aqui o resultado foi o Bruno, o único com idade fora da lista.</li>
+  <li><code>$not: { $size: 2 }</code> pede "as fichas cuja lista de etiquetas não tem exatamente 2 itens". A Carla tem 1 (<code>design</code>); a Ana e o Bruno têm 2 e ficaram de fora. <code>$size</code> tem aula própria em <a href="op-size-all.html">$size e $all</a>.</li>
+  <li><code>$not: /^A/</code> recebe uma <strong>expressão regular</strong> direto, sem objeto em volta. É o único caso em que o <code>$not</code> aceita algo que não é um objeto. Ele devolve quem <em>não</em> casa com o padrão "começa com A" — o Bruno e a Carla.</li>
+</ul>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Escreve</th><th>Quem sobra no banco padrão</th></tr>
+<tr><td>não é igual a 28</td><td><code>{ idade: { $ne: 28 } }</code></td><td>Bruno, Carla</td></tr>
+<tr><td>não é maior que 30</td><td><code>{ idade: { $not: { $gt: 30 } } }</code></td><td>Ana, Carla</td></tr>
+<tr><td>não é 25 nem 28</td><td><code>{ idade: { $nin: [25, 28] } }</code></td><td>Bruno</td></tr>
+<tr><td>não tem 2 etiquetas</td><td><code>{ tags: { $not: { $size: 2 } } }</code></td><td>Carla</td></tr>
+<tr><td>não começa com A</td><td><code>{ nome: { $not: /^A/ } }</code></td><td>Bruno, Carla</td></tr>
+</table>
+</div>
+
+<div class="warning">
+<strong><code>$not</code> não é <code>$ne</code> com outro nome</strong>
+<p>Os dois parecem iguais quando a condição é uma igualdade simples, mas só o <code>$not</code> consegue envolver operadores como <code>$gt</code>, <code>$in</code>, <code>$size</code>, <code>$elemMatch</code> e <code>$regex</code>. E existe uma diferença de comportamento na hora do índice: o <code>$ne</code> às vezes ainda aproveita o índice para descartar; o <code>$not</code> costuma varrer a coleção inteira. Se a negação for de igualdade, prefira <code>$ne</code>.</p>
+</div>
+
+<hr>
+
+<h2>4. O furo do campo ausente: quem não tem <code>vip</code></h2>
+
+<p>Agora o detalhe que faz a lista sair com gente a mais. A Ana quer saber quem <strong>não é vip</strong> para oferecer o cartão fidelidade. O campo <code>vip</code> só existe na ficha dela. O Bruno e a Carla foram cadastrados antes de o campo ser inventado, então a ficha deles não tem essa linha. O que o MongoDB responde?</p>
+
+<pre class="file" data-file="nao-vip.js">db.usuarios.find({ vip: { $not: { $eq: true } } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ vip: { $not: { $eq: true } } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>O Bruno e a Carla apareceram — e está certo. O raciocínio do banco é literal: a condição era "vip é igual a <code>true</code>". Para o Bruno, essa condição é falsa (ele não tem <code>true</code> ali), então negá-la dá verdadeiro, e ele entra na lista. A regra geral é essa e vale a pena decorar: <strong>campo ausente faz a condição de igualdade falhar, e o <code>$not</code> transforma essa falha em aprovação</strong>.</p>
+
+<p>Compare com a busca direta, sem negação:</p>
+
+<pre class="term">loja> db.usuarios.find({ vip: false }, { _id: 0, nome: 1 })
+(linha em branco — nenhum documento)
+loja> db.usuarios.find({ vip: { $ne: true } }, { _id: 0, nome: 1 })
+[ { nome: 'Bruno' }, { nome: 'Carla' } ]</pre>
+
+<p>Procurar <code>{ vip: false }</code> devolve <strong>lista vazia</strong>, e isso assusta quem começou ontem: "mas o Bruno e a Carla não são vip!". Não são, mas também não têm o campo com o valor <code>false</code>. O MongoDB compara valores, não intenções. Já o <code>$ne: true</code> devolve os dois, exatamente como o <code>$not</code> — porque os dois perguntam "não é true?", e a resposta para um campo ausente é "não é true".</p>
+
+<p>Se a Ana quer só quem <strong>tem</strong> o campo e ele é diferente de <code>true</code>, ou só quem <strong>não tem</strong> o campo de jeito nenhum, ela precisa de duas condições: a negação e o <code>$exists</code>. Por exemplo, <code>{ vip: { $not: { $eq: true } }, vip: { $exists: true } }</code> não funciona — a mesma chave aparece duas vezes no objeto e a segunda apaga a primeira. O jeito certo é com <code>$and</code> (aula <a href="op-and-or.html">$and e $or</a>). O importante agora é saber que a diferença existe e que o <code>$exists</code> é o operador que separa "campo vazio" de "campo que não existe" (aula <a href="op-exists.html">$exists</a>).</p>
+
+<div class="trymongosh" data-goal="outre:_id: 3 semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo procura quem tem <code>vip: false</code> e devolve uma lista vazia. Troque a condição para trazer <strong>quem não é vip</strong> — o Bruno (<code>_id: 3</code> é a Carla, e ela também precisa aparecer) — e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ vip: false })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ vip: { $ne: true } })</pre>
+</div>
+
+<hr>
+
+<h2>5. <code>$nor</code>: o "nenhuma dessas"</h2>
+
+<p>Quando as exclusões são várias, o <code>$not</code> não dá conta sozinho: ele pertence a um campo. Para dizer "não é de São Paulo <strong>e</strong> não é vip", a Ana precisa de um operador de nível de cima — um que receba uma <strong>lista de filtros</strong> e aprove o documento só quando <em>nenhum</em> deles casar. Esse é o <code>$nor</code> ("nor" = <em>not or</em>, "nem um, nem outro").</p>
+
+<pre class="file" data-file="nem-um-nem-outro.js">db.usuarios.find({ $nor: [ { cidade: "São Paulo" }, { vip: true } ] })</pre>
+
+<dl class="anatomy">
+  <dt>$nor</dt><dd>o operador de nível de cima. Ele fica na mesma altura de <code>cidade</code> e <code>vip</code> ficariam, e o nome começa com <code>$</code> justamente para o MongoDB saber que ali não é um campo da ficha.</dd>
+  <dt>[ … ]</dt><dd>os <strong>colchetes</strong> delimitam a lista de filtros. Cada item da lista é um filtro completo, do mesmo tipo que você passaria sozinho para o <code>find()</code>. Sem os colchetes, o MongoDB recusa (seção 7).</dd>
+  <dt>{ cidade: "São Paulo" }</dt><dd>a primeira condição a ser negada: "é de São Paulo".</dd>
+  <dt>,</dt><dd>a vírgula separa as condições dentro da lista. Ela não significa "e" nem "ou": dentro do <code>$nor</code>, todas são candidatas a exclusão.</dd>
+  <dt>{ vip: true }</dt><dd>a segunda condição: "é vip". O documento que casar com <em>qualquer uma</em> das duas fica de fora.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ $nor: [ { cidade: "São Paulo" }, { vip: true } ] })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]</pre>
+
+<p>Só o Bruno. A Ana casou com as duas condições (é de São Paulo e é vip); a Carla casou com a primeira (é de São Paulo). Cada um que casa com pelo menos uma é descartado. O Bruno não casou com nenhuma, então sobrou — e note que ele "não é vip" por <em>ausência</em> do campo, o que, como você viu na seção 4, conta como "não casar".</p>
+
+<p>Uma forma de ler o <code>$nor</code> em voz alta: "me traga as fichas em que <strong>todas</strong> estas perguntas deram <strong>não</strong>". É o mesmo que negar um <code>$or</code> inteiro. E é exatamente aí que ele difere do <code>$not</code>: o <code>$not</code> inverte a condição de <em>um</em> campo; o <code>$nor</code> inverte uma <em>lista</em> de filtros, cada um podendo falar de campos diferentes.</p>
+
+<hr>
+
+<h2>6. <code>$nor</code> com três condições e a regra de De Morgan</h2>
+
+<p>O <code>$nor</code> aceita quantas condições você quiser. Três, quatro, dez. A Ana, num dia de faxina na lista, quis excluir três grupos: os de São Paulo, os com 30 anos ou mais e os que têm a etiqueta <code>design</code>.</p>
+
+<pre class="file" data-file="tres-exclusoes.js">db.usuarios.find({ $nor: [
+  { cidade: "São Paulo" },
+  { idade: { $gte: 30 } },
+  { tags: "design" }
+] })</pre>
+
+<pre class="term">loja> db.usuarios.find({ $nor: [
+...   { cidade: "São Paulo" },
+...   { idade: { $gte: 30 } },
+...   { tags: "design" }
+... ] }, { _id: 0, nome: 1 })
+(linha em branco — nenhum documento)
+loja> db.usuarios.countDocuments({ $nor: [ { cidade: "São Paulo" }, { idade: { $gte: 30 } }, { tags: "design" } ] })
+0</pre>
+
+<p>Zero. Faz sentido: a Ana é de São Paulo, o Bruno tem 34 anos e a Carla tem a etiqueta <code>design</code>. Todos foram excluídos por pelo menos uma condição. O <code>countDocuments()</code> no fim é o jeito barato de confirmar: ele conta sem montar a lista de documentos na tela (aula <a href="count.html">countDocuments()</a>).</p>
+
+<p>Agora a parte que confunde. Negar um "ou" não é negar cada pedaço e continuar com "ou". É <strong>negar cada pedaço e trocar por "e"</strong>. Essa é a regra de De Morgan, e ela aparece em qualquer linguagem de consulta. Traduzindo para o MongoDB:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Em português</th><th>Com <code>$nor</code></th><th>Com <code>$and</code> e <code>$not</code> (dá o mesmo)</th></tr>
+<tr><td>nem de São Paulo, nem vip</td><td><code>$nor: [ { cidade: "São Paulo" }, { vip: true } ]</code></td><td><code>$and: [ { cidade: { $not: { $eq: "São Paulo" } } }, { vip: { $not: { $eq: true } } } ]</code></td></tr>
+<tr><td>nem com 25 anos, nem com 28</td><td><code>$nor: [ { idade: 25 }, { idade: 28 } ]</code></td><td><code>{ idade: { $nin: [25, 28] } }</code></td></tr>
+<tr><td>nem de SP, nem de SP de novo</td><td>duas condições iguais — funciona, mas é redundante</td><td>uma condição só</td></tr>
+</table>
+</div>
+
+<p>A segunda coluna é mais curta e mais legível. A terceira existe para você reconhecer o padrão quando abrir o código de outra pessoa: muita gente escreve <code>$and</code> com dois <code>$not</code> porque veio de outra linguagem; o <code>$nor</code> faz o mesmo com menos peças. E repare na terceira linha: repetir a mesma condição dentro do <code>$nor</code> não dá erro nem muda o resultado — é só trabalho a mais.</p>
+
+<div class="note">
+<strong><code>$nor</code> com uma condição só</strong>
+<p>Nada impede usar <code>$nor</code> com um item: <code>{ $nor: [ { cidade: "São Paulo" } ] }</code> devolve o Bruno, o mesmo que <code>{ cidade: { $not: { $eq: "São Paulo" } } }</code>. A diferença é de estilo: o <code>$nor</code> de um item só costuma ser sinal de que a lista cresceu e o autor esqueceu de simplificar. Nos dois casos o custo é o mesmo: varredura da coleção.</p>
+</div>
+
+<hr>
+
+<h2>7. Quando dá errado</h2>
+
+<p>As três mensagens abaixo foram copiadas do <code>mongosh</code> rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala. Cada uma nasce de um erro de <em>forma</em>: o operador está no lugar errado, ou o valor não tem o formato que ele exige.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$not</code> no nível de cima do filtro</strong>
+<p>É o erro mais comum, porque o instinto manda colocar o "não" na frente de tudo:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.find({ $not: { cidade: "São Paulo" } })</pre>
+<pre class="out">MongoServerError: unknown top level operator: $not. If you are trying to negate an entire expression, use $nor.</pre>
+<p>"Unknown top level operator" quer dizer: no primeiro nível do filtro, esse operador não existe. A própria mensagem entrega a solução — <em>"if you are trying to negate an entire expression, use $nor"</em>, "se você quer negar uma expressão inteira, use <code>$nor</code>". Duas correções possíveis:</p>
+<pre class="file" data-file="certo1.js">db.usuarios.find({ cidade: { $not: { $eq: "São Paulo" } } })
+db.usuarios.find({ $nor: [ { cidade: "São Paulo" } ] })</pre>
+<p>A primeira nega a condição de um campo; a segunda nega uma lista de filtros. As duas devolvem o Bruno.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>$nor</code> sem os colchetes</strong>
+<p>O <code>$nor</code> recebe uma <strong>lista</strong>. Se você entregar um objeto solto, ele recusa:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ $nor: { cidade: "São Paulo" } })</pre>
+<pre class="out">MongoServerError: $nor argument must be an array</pre>
+<p>"Argument must be an array" é "o argumento tem de ser uma lista". Um objeto <code>{ }</code> não é lista; uma lista é <code>[ ]</code>. O conserto é pôr o filtro dentro de colchetes:</p>
+<pre class="file" data-file="certo2.js">db.usuarios.find({ $nor: [ { cidade: "São Paulo" } ] })</pre>
+<p>Uma variante da mesma família: <code>$nor: []</code> dá <code>MongoServerError: $nor argument must be a non-empty array</code> — lista vazia não serve, porque "nenhuma destas zero condições" não é uma pergunta.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — valor solto dentro do <code>$not</code></strong>
+<p>O <code>$not</code> exige um objeto com operador (ou uma expressão regular). Escrever o valor direto parece natural, mas não é aceito:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ idade: { $not: 30 } })</pre>
+<pre class="out">MongoServerError: $not argument must be a regex or an object</pre>
+<p>"Must be a regex or an object" é "tem de ser uma expressão regular ou um objeto". <code>30</code> é um número, então falta o operador. O conserto é dizer qual comparação você quer negar:</p>
+<pre class="file" data-file="certo3.js">db.usuarios.find({ idade: { $not: { $eq: 30 } } })</pre>
+<p>A mesma mensagem aparece se você entregar uma lista: <code>{ $not: [ { $gt: 30 } ] }</code>. Colchetes ali são sempre erro — a lista é privilégio do <code>$nor</code>, do <code>$and</code> e do <code>$or</code>.</p>
+</div>
+
+<hr>
+
+<h2>8. Formas diferentes de negar a mesma coisa</h2>
+
+<p>Existe mais de um caminho para quase toda negação, e escolher o errado custa legibilidade (e às vezes velocidade). Compare as quatro formas de tirar a Ana e a Carla da lista:</p>
+
+<pre class="file" data-file="formas.js">// 1) $not em volta de uma igualdade
+db.usuarios.find({ cidade: { $not: { $eq: "São Paulo" } } })
+
+// 2) $ne: o caminho curto para "diferente de"
+db.usuarios.find({ cidade: { $ne: "São Paulo" } })
+
+// 3) $nin: quando as exclusões são vários valores do mesmo campo
+db.usuarios.find({ cidade: { $nin: ["São Paulo", "Campinas"] } })
+
+// 4) $nor: quando as exclusões falam de campos diferentes
+db.usuarios.find({ $nor: [ { cidade: "São Paulo" }, { vip: true } ] })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Quando usar</th><th>Custo</th></tr>
+<tr><td><code>$ne</code></td><td>negação de uma igualdade simples</td><td>pode aproveitar índice em alguns casos</td></tr>
+<tr><td><code>$nin</code></td><td>negação de uma lista de valores do <strong>mesmo</strong> campo</td><td>varredura, salvo casos especiais</td></tr>
+<tr><td><code>$not</code></td><td>negação de um operador que não é igualdade (<code>$gt</code>, <code>$size</code>, <code>$elemMatch</code>, regex)</td><td>varredura da coleção</td></tr>
+<tr><td><code>$nor</code></td><td>várias condições, de campos diferentes, todas precisam falhar</td><td>varredura; equivale a um <code>$or</code> negado</td></tr>
+</table>
+</div>
+
+<p>Se você ler essa tabela de baixo para cima, vira uma regra de bolso: comece pelo <code>$ne</code>. Se a exclusão for de vários valores do mesmo campo, suba para <code>$nin</code>. Se o que você quer negar envolve um operador, use <code>$not</code>. Se as condições falam de campos diferentes, use <code>$nor</code>. E se o filtro começar a ficar com três níveis de chaves, é sinal de que vale a pena reescrever a pergunta do outro lado: às vezes é mais legível buscar o que <em>entra</em> e mostrar na tela "o resto".</p>
+
+<hr>
+
+<h2>9. Referência rápida de <code>$not</code> e <code>$nor</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>Onde vai</th><th>Recebe</th><th>O que faz</th></tr>
+<tr><td><code>$not</code></td><td>dentro do objeto de um campo</td><td>um objeto de operador ou uma regex</td><td>inverte o resultado daquela condição</td></tr>
+<tr><td><code>$nor</code></td><td>no nível de cima do filtro</td><td>uma lista (não vazia) de filtros</td><td>aprova só quem falha em <strong>todas</strong> as condições</td></tr>
+<tr><td><code>$ne</code></td><td>dentro do objeto de um campo</td><td>um valor</td><td>aprova quem é diferente do valor (inclusive quem não tem o campo)</td></tr>
+<tr><td><code>$nin</code></td><td>dentro do objeto de um campo</td><td>uma lista de valores</td><td>aprova quem não é nenhum dos valores</td></tr>
+<tr><td><code>$exists</code></td><td>dentro do objeto de um campo</td><td><code>true</code> ou <code>false</code></td><td>aprova pela presença (ou ausência) do campo</td></tr>
+<tr><td><code>$and</code></td><td>no nível de cima do filtro</td><td>uma lista de filtros</td><td>aprova só quem passa em <strong>todas</strong> as condições</td></tr>
+<tr><td><code>$or</code></td><td>no nível de cima do filtro</td><td>uma lista de filtros</td><td>aprova quem passa em <strong>pelo menos uma</strong></td></tr>
+</table>
+</div>
+
+<p>Sobre o custo, três observações honestas. A primeira: <code>$ne</code>, <code>$nin</code>, <code>$not</code> e <code>$nor</code> raramente usam índice, porque índice serve para <em>achar</em> valores e esses operadores precisam <em>provar a ausência</em>. A segunda: em coleções pequenas — como a da Ana, com três fichas — nada disso aparece no cronômetro; a diferença só se sente a partir de dezenas de milhares de documentos. A terceira: quando a negação é frequente na sua aplicação, vale criar um campo booleano com o valor já invertido (por exemplo <code>nao_vip: true</code>) e indexar esse campo; você troca um pouco de espaço em disco por buscas rápidas.</p>
+
+<div class="trymongosh" data-goal="cmd:\$nor outre:^\s*\[\s*\]">
+<p class="try-task"><strong>Missão:</strong> use o <code>$nor</code> para provar que <strong>ninguém</strong> sobra quando se exclui, ao mesmo tempo, quem é de São Paulo e quem tem etiqueta <code>dev</code>. O resultado tem de ser a lista vazia <code>[]</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ $nor: [ { cidade: "São Paulo" } ] })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ $nor: [ { cidade: "São Paulo" }, { tags: "dev" } ] })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Onde o <code>$not</code> deve ficar dentro do filtro?</p><label><input type="radio" name="q1"> no nível de cima, antes de todos os campos</label><label><input type="radio" name="q1"> dentro do objeto do campo cuja condição será negada</label><label><input type="radio" name="q1"> depois do <code>find()</code>, como um método <code>.not()</code></label><label><input type="radio" name="q1"> dentro dos colchetes do <code>$nor</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. No banco padrão, quantos documentos <code>db.usuarios.find({ vip: { $not: { $eq: true } } })</code> devolve?</p><label><input type="radio" name="q2"> nenhum, porque ninguém tem <code>vip: false</code></label><label><input type="radio" name="q2"> um, só a Ana</label><label><input type="radio" name="q2"> dois: Bruno e Carla, que não têm o campo</label><label><input type="radio" name="q2"> três, porque o campo ausente é tratado como erro</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que <code>{ $nor: [ { cidade: "São Paulo" }, { idade: { $gte: 30 } } ] }</code> pede?</p><label><input type="radio" name="q3"> documentos que não são de São Paulo <strong>e</strong> têm menos de 30 anos</label><label><input type="radio" name="q3"> documentos que não são de São Paulo <strong>ou</strong> têm menos de 30 anos</label><label><input type="radio" name="q3"> documentos de São Paulo com 30 anos ou mais</label><label><input type="radio" name="q3"> documentos que são de São Paulo e têm menos de 30 anos</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.find({ <input data-answer="$nor">: [ { cidade: "São Paulo" }, { vip: true } ] })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$not</code> é um envelope <strong>dentro do objeto de um campo</strong> e recebe um operador (<code>$eq</code>, <code>$gt</code>, <code>$size</code>…) ou uma expressão regular.</li>
+  <li><code>$ne</code> resolve a negação de igualdade com menos peças; <code>$not</code> existe para negar o que o <code>$ne</code> não alcança.</li>
+  <li>Campo ausente faz a condição de igualdade falhar, e o <code>$not</code> transforma essa falha em aprovação: por isso "não é vip" traz quem não tem o campo.</li>
+  <li><code>$nor</code> fica no nível de cima do filtro, recebe uma <strong>lista</strong> de filtros e aprova só quem falha em todas.</li>
+  <li>Negar um "ou" é exigir o "e" dos contrários (De Morgan): <code>$nor</code> de duas condições equivale a <code>$and</code> de dois <code>$not</code>.</li>
+  <li>As mensagens reais de erro são <code>unknown top level operator: $not</code>, <code>$nor argument must be an array</code> e <code>$not argument must be a regex or an object</code>.</li>
+  <li>Negar custa mais caro: sem índice para provar ausência, o banco lê mais documentos. Em coleção pequena, não se sente.</li>
+  <li><code>countDocuments()</code> com o mesmo filtro confirma a contagem sem imprimir a lista inteira.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
