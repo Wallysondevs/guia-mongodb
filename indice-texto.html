@@ -73,7 +73,7 @@
   <dt>.createIndex</dt><dd>o método de sempre. Não existe <code>createTextIndex()</code>: o que muda é o valor dentro do objeto.</dd>
   <dt>{ titulo: "text",</dt><dd>o primeiro <strong>campo de texto</strong> indexado. O valor <code>"text"</code> é uma palavra-chave do MongoDB, e vai <strong>entre aspas</strong> (sem aspas, ele acharia que é uma variável).</dd>
   <dt>texto: "text" }</dt><dd>o segundo campo de texto. Pode haver vários: todo campo com <code>"text"</code> entra no <em>mesmo</em> índice, e a busca procura em todos de uma vez.</dd>
-  <dt>, { default_language: "portuguese" }</dt><dd>as <strong>opções</strong>. O idioma decide as palavras vazias e o corte de plural; os <code>weights</code> dizem qual campo vale mais na pontuação.</dd>
+  <dt>, { default_language }</dt><dd>as <strong>opções</strong>. Aqui, <code>default_language: "portuguese"</code>: o idioma decide as palavras vazias e o corte de plural. Os <code>weights</code> dizem qual campo vale mais na pontuação.</dd>
 </dl>
 
 <p>O nome que nasce segue a regra de sempre, com a palavra <code>text</code> no lugar do número: <code>titulo_text_texto_text</code>. E a lista de índices mostra detalhes diferentes dos índices comuns:</p>
