@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Índice Único — impedindo valores repetidos | Guia MongoDB</title>
+<meta name="description" content="Índice único no MongoDB: createIndex com unique: true, o erro E11000 explicado, o que conta como repetido, índice único composto e sparse para campos vazios.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Índice Único</span></h1>
+
+<p class="intro">A <strong>Ana</strong> descobriu esta semana que tem duas clientes chamadas Ana no cadastro — e que o relatório de compras somou as duas como se fossem uma. O problema não foi o <code>find()</code>: foi o cadastro ter aceitado a segunda. Ela precisa de uma regra que o <strong>banco</strong> cumpra sozinho, mesmo que a aplicação esqueça: "não pode existir dois usuários com o mesmo nome". É para isso que serve o <strong>índice único</strong> — um índice com a promessa extra de que cada valor aparece uma vez só. Nesta aula você cria o seu, entende o erro <code>E11000</code> que ele provoca e aprende as duas armadilhas que pegam todo mundo: o campo que falta e o campo composto.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que muda entre um índice comum e um índice <strong>único</strong>.</li>
+  <li>A anatomia de <code>createIndex({ nome: 1 }, { unique: true })</code>.</li>
+  <li>Como conferir na lista que a opção pegou (<code>unique: true</code>).</li>
+  <li>O erro <code>E11000 duplicate key error</code> explicado palavra por palavra.</li>
+  <li>Que a duplicata é <strong>comparada exatamente</strong>: maiúsculas, espaços e tipo contam.</li>
+  <li>Índice único composto: a combinação é única, não cada campo isolado.</li>
+  <li>A opção <code>sparse</code> para quando vários documentos não têm o campo.</li>
+  <li>Que o índice único também barra <code>updateOne</code>, não só <code>insertOne</code>.</li>
+  <li>O erro ao criar o índice numa coleção que <strong>já tem</strong> duplicatas, e por que ele não deixa o índice pela metade.</li>
+  <li>Como reconhecer o erro no código da aplicação pelo número <code>11000</code>.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (<code>ana@notebook</code>), no banco <code>loja</code>, com o <code>mongosh</code> 2.5.6. O exemplo final em Node foi rodado com o driver oficial <code>mongodb</code> 6.x na mesma máquina.</p>
+
+<hr>
+
+<h2>1. A ideia: a ficha única do cartório</h2>
+
+<p>Numa biblioteca, cada leitor tem uma ficha. Se dois leitores se chamam Ana, tudo bem: são duas pessoas, duas fichas, dois endereços. Mas se a biblioteca usa o <strong>nome</strong> como identificador — "a ficha da Ana" —, a segunda Ana vira um problema: qual das duas recebeu o livro? O atendente não sabe, o relatório soma errado, a multa vai para a pessoa errada.</p>
+
+<p>O índice único é a regra que impede esse cadastro desde o começo: "só uma ficha por nome". Não é uma regra da aplicação, que pode ter bug ou ser esquecida num script de importação; é uma regra do <strong>armário</strong>. Qualquer coisa que tente guardar uma segunda ficha com o mesmo nome é recusada na porta — inclusive uma inserção feita por engano, por outro programa ou por você mesmo no <code>mongosh</code>.</p>
+
+<p>Tecnicamente, o índice único é um índice comum com uma checagem a mais. Ele continua sendo uma lista ordenada de valores, que acelera buscas e ordenações. A diferença é que, ao inserir ou alterar, o servidor verifica se aquele valor já está na lista. Se estiver, a operação inteira é recusada e o documento <strong>não entra</strong>. Repare: não é "entra e depois é apagado"; é recusado antes de existir.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No cartório</th><th>No MongoDB</th></tr>
+<tr><td>"só uma ficha por nome"</td><td><code>{ unique: true }</code></td></tr>
+<tr><td>O nome da ficha</td><td>O campo indexado: <code>nome</code></td></tr>
+<tr><td>"já existe uma ficha com esse nome"</td><td><code>E11000 duplicate key error</code></td></tr>
+<tr><td>A segunda ficha não é arquivada</td><td>O documento não é inserido</td></tr>
+<tr><td>"pode não ter nome, mas se tiver, é um só"</td><td><code>{ unique: true, sparse: true }</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do índice único</h2>
+
+<p>A chamada é a mesma da aula anterior (aula <a href="createIndex.html">createIndex()</a>) com um segundo argumento: o objeto de opções, agora com <code>unique: true</code>.</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.createIndex({ nome: 1 }, { unique: true })</pre>
+
+<dl class="anatomy">
+  <dt>db.usuarios</dt><dd>a <strong>coleção</strong> que vai receber a regra. A regra vale para a coleção inteira, para sempre, até alguém apagar o índice.</dd>
+  <dt>.createIndex</dt><dd>o método que cria o índice. <strong>Não existe</strong> um <code>createUniqueIndex()</code>: a unicidade é uma opção do índice comum.</dd>
+  <dt>({ nome: 1 })</dt><dd>o <strong>padrão de chave</strong>: campo <code>nome</code>, ordem crescente. A ordem não afeta a unicidade — só a ordenação.</dd>
+  <dt>, { unique: true }</dt><dd>o <strong>segundo argumento</strong>, as opções. <code>unique: true</code> liga a checagem de repetição. Sem ele, o índice é comum e aceita valores repetidos.</dd>
+  <dt>true</dt><dd>um <strong>booleano</strong>, sem aspas. <code>"true"</code> entre aspas é texto, e o servidor recusa a opção (ou a ignora) — sempre use <code>true</code> puro.</dd>
+</dl>
+
+<p>Duas coisas que a opção <strong>não</strong> faz, e que muita gente espera: ela não verifica se o valor é um e-mail válido, não impede o valor vazio (<code>""</code>) e não obriga o campo a existir. Índice único é sobre <strong>repetição</strong>, não sobre formato. Validação de formato é assunto de JSON Schema (nível 2, grupo Modelagem) ou da aplicação.</p>
+
+<hr>
+
+<h2>3. O primeiro índice único</h2>
+
+<p>Comece com o banco padrão: três usuários, nomes diferentes. O pedido é <code>{ nome: 1 }</code> com <code>unique: true</code>. Depois, confira a lista:</p>
+
+<pre class="file" data-file="unico.js">db.usuarios.createIndex({ nome: 1 }, { unique: true })
+db.usuarios.getIndexes()</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.createIndex({ nome: 1 }, { unique: true })
+nome_1
+loja> db.usuarios.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { nome: 1 }, name: 'nome_1', unique: true }
+]</pre>
+
+<p>Olhe a última linha: <code>unique: true</code> aparece na descrição do índice. Essa é a sua prova de que a opção pegou. Se você tivesse escrito <code>unico: true</code> (em português) ou <code>unique: "true"</code>, o índice seria criado como comum e a linha não mostraria nada — sem erro nenhum. É o mesmo problema silencioso da aula anterior: <strong>sempre confira com <code>getIndexes()</code></strong>.</p>
+
+<p>Com o índice no lugar, inserir um usuário novo com nome inédito funciona normalmente:</p>
+
+<pre class="term">loja> db.usuarios.insertOne({ _id: 4, nome: "Davi", cidade: "Santos" })
+{ acknowledged: true, insertedId: 4 }</pre>
+
+<p><code>acknowledged: true</code> quer dizer que o servidor confirmou a gravação. O <code>_id</code> voltou igual ao que você mandou, porque você escolheu. Nada mudou na vida da Ana — até alguém tentar o segundo "Davi".</p>
+
+<hr>
+
+<h2>4. O erro <code>E11000</code>: a segunda Ana é recusada</h2>
+
+<p>Agora a parte que assusta quem está começando: tentar cadastrar duas vezes o mesmo nome. O erro é grande, em inglês, e começa com <code>E11000</code>. Não se assuste: é o índice único fazendo o trabalho dele.</p>
+
+<pre class="file" data-file="duplicada.js">db.usuarios.insertOne({ _id: 4, nome: "Ana", idade: 22, cidade: "Santos" })</pre>
+
+<pre class="term">loja> db.usuarios.insertOne({ _id: 4, nome: "Ana", idade: 22, cidade: "Santos" })
+Uncaught MongoServerError: E11000 duplicate key error collection: loja.usuarios index: nome_1 dup key: { nome: "Ana" }
+loja> db.usuarios.countDocuments()
+3</pre>
+
+<p>Linha por linha, porque cada pedaço importa:</p>
+
+<ul>
+  <li><code>Uncaught</code> — "não capturado". O erro chegou ao terminal sem ninguém tratá-lo. Em código de aplicação, é o <code>catch</code> que trata (seção 10).</li>
+  <li><code>MongoServerError</code> — o erro veio do <strong>servidor</strong>, não do <code>mongosh</code>. Foi o MongoDB que recusou, o que é bom sinal: a regra está no banco.</li>
+  <li><code>E11000</code> — o <strong>código do erro</strong>. Existem dezenas; este é o de chave duplicada, e você vai reconhecê-lo de longe depois de ver três vezes.</li>
+  <li><code>duplicate key error</code> — "erro de chave duplicada".</li>
+  <li><code>collection: loja.usuarios</code> — onde aconteceu. Útil quando a aplicação grava em várias coleções.</li>
+  <li><code>index: nome_1</code> — <strong>qual índice</strong> recusou. Se a coleção tem três índices únicos, esta é a linha que diz qual regra foi quebrada.</li>
+  <li><code>dup key: { nome: "Ana" }</code> — <strong>o valor repetido</strong>, com aspas duplas mesmo que você tenha digitado com aspas duplas e o <code>mongosh</code> mostre aspas simples em outros lugares. Aqui é a formatação do próprio servidor.</li>
+</ul>
+
+<p>E o mais importante: <code>countDocuments()</code> continua <strong>3</strong>. O documento recusado não entrou pela metade, não ficou "incompleto", não ganhou <code>_id</code> órfão. A operação é atômica: ou entra inteira, ou não entra. Isso é o que diferencia uma regra de banco de uma validação de formulário.</p>
+
+<div class="trymongosh" data-goal="cmd:unique\s*:\s*true erro:E11000 duplicate key">
+<p class="try-task"><strong>Missão:</strong> torne <code>nome</code> único e <strong>tente</strong> cadastrar uma segunda Ana. A meta é ver o erro <code>E11000</code> — a caixa mostra erro em vermelho, e isso aqui é o sucesso.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertOne({ _id: 4, nome: "Ana" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ nome: 1 }, { unique: true })
+db.usuarios.insertOne({ _id: 4, nome: "Ana" })</pre>
+</div>
+
+<hr>
+
+<h2>5. O que conta como valor repetido</h2>
+
+<p>A comparação do índice único é <strong>exata</strong>, no estilo do JavaScript: <code>"Ana"</code> e <code>"ana"</code> são valores diferentes; <code>"Ana"</code> e <code>"Ana "</code> (com um espaço no fim) também. Não há "arrumar antes de comparar". Veja:</p>
+
+<pre class="term">loja> db.usuarios.insertOne({ _id: 5, nome: "ana", idade: 22, cidade: "Santos" })
+{ acknowledged: true, insertedId: 5 }
+loja> db.usuarios.insertOne({ _id: 6, nome: "Ana ", idade: 22, cidade: "Santos" })
+{ acknowledged: true, insertedId: 6 }</pre>
+
+<p>As duas entraram, e o banco agora tem "Ana", "ana" e "Ana " como se fossem três pessoas diferentes. Do ponto de vista do índice, são. E é justamente por isso que um cadastro de gente de verdade precisa <strong>normalizar</strong> antes de gravar: passar para minúsculas, remover espaços das pontas, tirar acento. O índice único não faz isso por você — ele só compara o que recebeu.</p>
+
+<p>Uma ferramenta que ajuda nesse caso é a <em>collation</em>, que ensina o índice a comparar ignorando maiúsculas e acentos:</p>
+
+<pre class="file" data-file="collation.js">db.usuarios.createIndex(
+  { nome: 1 },
+  { unique: true, collation: { locale: "pt", strength: 1 } }
+)</pre>
+
+<p><code>strength: 1</code> significa "compare só as letras base": "Ana", "ana" e "ANA" viram o mesmo valor. Cuidado: as consultas também precisam declarar a mesma collation para que o índice seja usado. Para o começo, a regra prática é mais simples: <strong>grave o dado padronizado</strong> e deixe o índice único cuidar da repetição exata.</p>
+
+<hr>
+
+<h2>6. Índice único composto: a combinação é única</h2>
+
+<p>Volte ao problema da Ana. Ela queria impedir dois cadastros da <em>mesma pessoa</em> — mas duas pessoas podem se chamar Ana legitimamente. O que ela quer, na verdade, é que a combinação <strong>nome + cidade</strong> não se repita: uma Ana por cidade.</p>
+
+<p>Para isso, o índice único composto: dois campos no padrão de chave, uma opção só.</p>
+
+<pre class="file" data-file="composto-unico.js">db.usuarios.createIndex({ nome: 1, cidade: 1 }, { unique: true })
+db.usuarios.getIndexes()</pre>
+
+<pre class="term">loja> db.usuarios.createIndex({ nome: 1, cidade: 1 }, { unique: true })
+nome_1_cidade_1
+loja> db.usuarios.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { nome: 1, cidade: 1 },
+    name: 'nome_1_cidade_1',
+    unique: true
+  }
+]</pre>
+
+<p>Agora o teste que importa: a mesma Ana em cidades diferentes é permitida; a mesma Ana <em>na mesma cidade</em> é recusada.</p>
+
+<pre class="term">loja> db.usuarios.insertOne({ _id: 7, nome: "Ana", cidade: "Santos" })
+{ acknowledged: true, insertedId: 7 }
+loja> db.usuarios.insertOne({ _id: 8, nome: "Ana", cidade: "São Paulo" })
+Uncaught MongoServerError: E11000 duplicate key error collection: loja.usuarios index: nome_1_cidade_1 dup key: { nome: "Ana", cidade: "São Paulo" }
+</pre>
+
+<p>Repare que a mensagem mostra os <strong>dois valores</strong> da chave. É assim que você descobre qual combinação repetiu. A regra útil na prática: <strong>índice único composto = "não pode repetir o par"</strong>. Cada campo sozinho pode repetir à vontade.</p>
+
+<div class="trymongosh" data-goal="cmd:cidade\s*:\s*1 semerro out:insertedId: 4">
+<p class="try-task"><strong>Missão:</strong> o índice abaixo é único só em <code>nome</code>, então a segunda Ana é recusada. Faça a <strong>combinação</strong> <code>nome</code> + <code>cidade</code> ser única e cadastre a Ana de Santos.</p>
+<pre class="script" data-file="mongosh">db.usuarios.createIndex({ nome: 1 }, { unique: true })
+db.usuarios.insertOne({ _id: 4, nome: "Ana", cidade: "Santos" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ nome: 1, cidade: 1 }, { unique: true })
+db.usuarios.insertOne({ _id: 4, nome: "Ana", cidade: "Santos" })</pre>
+</div>
+
+<div class="note">
+<strong>Cuidado com a ordem dos campos</strong>
+<p>Assim como no índice comum, <code>{ nome: 1, cidade: 1 }</code> e <code>{ cidade: 1, nome: 1 }</code> são índices diferentes, com nomes diferentes. A unicidade vale para o par nos dois casos, mas a <em>busca</em> só aproveita o índice a partir do primeiro campo (aula <a href="indice-composto.html">Índice Composto</a>).</p>
+</div>
+
+<hr>
+
+<h2>7. A armadilha do campo que falta: <code>sparse</code></h2>
+
+<p>Esta é a pegadinha que mais aparece em projeto real. A Ana decide que o e-mail do cliente tem de ser único. Os três usuários do banco <strong>não têm</strong> e-mail (o campo nem existe). O que acontece ao criar o índice?</p>
+
+<pre class="term">loja> db.usuarios.createIndex({ email: 1 }, { unique: true })
+Uncaught MongoServerError[DuplicateKey]: Index build failed: 9fc683e0-e887-42f0-bc88-97c458c7328b: Collection loja.usuarios ( e32a62e2-6d12-425f-97b5-cae9f23c0856 ) :: caused by :: E11000 duplicate key error collection: loja.usuarios index: email_1 dup key: { email: null }</pre>
+
+<p>Erro, e num lugar onde ninguém esperava. A explicação: para o índice, <strong>campo ausente vale <code>null</code></strong>, e <code>null</code> é um valor como outro qualquer. Três documentos sem e-mail significam três valores <code>null</code> — e três <code>null</code> num índice único é repetição. O texto entre os dois-pontos duplos (<code>:: caused by ::</code>) é a causa raiz: <code>dup key: { email: null }</code>.</p>
+
+<p>A solução é dizer ao índice que ele ignore documentos sem o campo. A opção é <code>sparse: true</code> ("esparso"):</p>
+
+<pre class="term">loja> db.usuarios.createIndex({ email: 1 }, { unique: true, sparse: true })
+email_1
+loja> db.usuarios.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { email: 1 },
+    name: 'email_1',
+    unique: true,
+    sparse: true
+  }
+]</pre>
+
+<p>Agora documentos sem e-mail não entram no índice, então não há <code>null</code> repetido. Mas quando dois documentos <em>têm</em> o mesmo e-mail, a regra continua valendo:</p>
+
+<pre class="term">loja> db.usuarios.insertOne({ _id: 4, nome: "Davi" })
+{ acknowledged: true, insertedId: 4 }
+loja> db.usuarios.updateOne({ _id: 1 }, { $set: { email: "ana@notebook" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.insertOne({ _id: 5, nome: "Eva", email: "ana@notebook" })
+Uncaught MongoServerError: E11000 duplicate key error collection: loja.usuarios index: email_1 dup key: { email: "ana@notebook" }</pre>
+
+<p>Duas opções resolvem o mesmo problema por caminhos diferentes: <code>sparse</code> deixa de fora os documentos <strong>sem o campo</strong>; <code>partialFilterExpression</code> deixa de fora os documentos que não passam num filtro (por exemplo, <code>{ email: { $exists: true } }</code>). O parcial é mais moderno e mais explícito, e é o recomendado pela documentação atual. Para o caso simples "campo opcional", <code>sparse</code> resolve.</p>
+
+<div class="note">
+<strong>No simulador desta página</strong>
+<p>A caixa "Experimente" desta seção cobre a criação e o erro de duplicata. A opção <code>sparse</code> não está reproduzida no simulador — se você digitar esse comando lá, verá um erro diferente do real. Rode-o no seu <code>mongosh</code>.</p>
+</div>
+
+<hr>
+
+<h2>8. Coleção que já tem duplicatas</h2>
+
+<p>O índice único não "limpa" nada: ele verifica o que já existe. Se a coleção já tem valores repetidos, a criação falha — e falha <strong>inteira</strong>, sem deixar o índice pela metade. É o caso da Ana com <code>cidade</code>: há duas paulistas na coleção.</p>
+
+<div class="cenario">
+<strong>Erro 1 — duas cidades iguais na coleção</strong>
+<p>Tentar tornar único um campo que já tem repetição:</p>
+<pre class="file" data-file="errado.js">db.usuarios.createIndex({ cidade: 1 }, { unique: true })</pre>
+<pre class="out">MongoServerError[DuplicateKey]: Index build failed: 16d8061e-9fe4-4581-9555-0b560df553c7: Collection loja.usuarios ( e63be766-4a95-4d36-bfd2-24b88a5958de ) :: caused by :: E11000 duplicate key error collection: loja.usuarios index: cidade_1 dup key: { cidade: "São Paulo" }</pre>
+<p>"Index build failed" quer dizer <strong>a construção do índice falhou</strong>. Os dois códigos compridos em formato de UUID (<code>16d8061e-…</code>) são identificadores internos da operação; não são seus dados e não servem para nada além de rastrear no log. O que interessa vem depois de <code>caused by</code>: o índice <code>cidade_1</code> não pôde ser criado porque "São Paulo" aparece duas vezes.</p>
+<p>A saída seguinte prova que nada foi criado:</p>
+<pre class="file" data-file="certo.js">db.usuarios.getIndexes()</pre>
+<pre class="out">[ { v: 2, key: { _id: 1 }, name: '_id_' } ]</pre>
+<p>Este "falhou tudo ou não fez nada" é uma garantia boa: você nunca fica com um índice único pela metade, aplicado a metade dos documentos. O caminho é resolver as duplicatas (achar com agregação, decidir qual fica, remover as outras) e só então criar o índice.</p>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado: atualizar e o campo que falta</h2>
+
+<p>Os dois erros abaixo são os que mais aparecem depois que o índice único já existe. O primeiro mostra que a regra vale para <strong>toda</strong> escrita, não só para inserção. O segundo volta ao campo ausente, agora em forma de erro de construção.</p>
+
+<p>Muita gente acha que a regra vale só para inserção. Não vale: qualquer operação que faça um valor repetido aparecer é recusada — inclusive <code>updateOne</code> (aula <a href="updateOne.html">updateOne()</a>).</p>
+
+<div class="cenario">
+<strong>Erro 2 — renomear alguém para um nome que já existe</strong>
+<p>Com <code>nome_1</code> único, tentar transformar o Bruno em Ana:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.updateOne({ _id: 2 }, { $set: { nome: "Ana" } })</pre>
+<pre class="out">MongoServerError: E11000 duplicate key error collection: loja.usuarios index: nome_1 dup key: { nome: "Ana" }</pre>
+<p>A mensagem é a mesma da inserção, e isso não é coincidência: por baixo, atualizar um campo indexado é remover a entrada antiga do índice e inserir a nova; a inserção é que falha. E o documento <strong>fica como estava</strong>:</p>
+<pre class="file" data-file="certo2.js">db.usuarios.findOne({ _id: 2 }, { _id: 0, nome: 1 })</pre>
+<pre class="out">{ nome: 'Bruno' }</pre>
+<p>Nada de "atualizou pela metade": a atualização é atômica, como a inserção. Se você precisar mesmo trocar os nomes, faça em duas etapas com um valor temporário (por exemplo, renomeie o Bruno para "Bruno (antigo)", mude a Ana, depois volte o Bruno).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — contar com <code>null</code> sem <code>sparse</code></strong>
+<p>Documentos sem o campo contam como <code>null</code> na hora de criar o índice único — e o segundo documento sem o campo já é uma repetição:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.createIndex({ email: 1 }, { unique: true })</pre>
+<pre class="out">MongoServerError[DuplicateKey]: Index build failed: 9fc683e0-e887-42f0-bc88-97c458c7328b: Collection loja.usuarios ( e32a62e2-6d12-425f-97b5-cae9f23c0856 ) :: caused by :: E11000 duplicate key error collection: loja.usuarios index: email_1 dup key: { email: null }</pre>
+<p>"dup key: { email: null }" — os documentos <em>não têm</em> e-mail, mas o índice os vê como se tivessem o valor <code>null</code>. A correção é a opção da seção 7:</p>
+<pre class="file" data-file="certo3.js">db.usuarios.createIndex({ email: 1 }, { unique: true, sparse: true })</pre>
+<p>Com ela, quem não tem e-mail nem entra no índice — e não há mais repetição de <code>null</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. Como a aplicação reconhece o <code>11000</code></h2>
+
+<p>No <code>mongosh</code> você vê o erro na tela e segue a vida. Numa aplicação, o erro chega como <strong>exceção</strong>, e o código precisa saber que aquilo não é uma falha de conexão nem de sintaxe — é a regra de unicidade funcionando. O driver oficial do Node expõe o número no campo <code>code</code>:</p>
+
+<pre class="file" data-file="duplicado.js">const { MongoClient } = require("mongodb")
+
+async function main() {
+  const cli = await MongoClient.connect("mongodb://127.0.0.1:27017")
+  const usuarios = cli.db("loja").collection("usuarios")
+
+  try {
+    await usuarios.insertOne({ _id: 4, nome: "Ana", cidade: "Santos" })
+    console.log("inseriu")
+  } catch (e) {
+    console.log("code:", e.code)
+    console.log("erro:", e.message)
+  }
+
+  await cli.close()
+}
+
+main()</pre>
+
+<pre class="term">$ node duplicado.js
+code: 11000
+erro: E11000 duplicate key error collection: loja.usuarios index: nome_1 dup key: { nome: "Ana" }</pre>
+
+<p>Com o número em mãos, a aplicação decide o que fazer: mostrar "esse nome já existe" para o cliente, tentar outro valor, ou ignorar (no caso de um cadastro repetido por duplo clique). O padrão é <code>if (e.code === 11000)</code>. Note que o <code>message</code> é exatamente o texto do <code>mongosh</code> — a mesma informação, em outro lugar.</p>
+
+<div class="trymongosh" data-goal="cmd:dropIndex\('nome_1'\) semerro out:insertedId: 4">
+<p class="try-task"><strong>Missão:</strong> a regra só vale enquanto o índice existir. Crie o índice único em <code>nome</code>, <strong>apague</strong> esse índice e só então insira a segunda Ana.</p>
+<pre class="script" data-file="mongosh">db.usuarios.createIndex({ nome: 1 }, { unique: true })
+db.usuarios.insertOne({ _id: 4, nome: "Ana" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ nome: 1 }, { unique: true })
+db.usuarios.dropIndex('nome_1')
+db.usuarios.insertOne({ _id: 4, nome: "Ana" })</pre>
+</div>
+
+<div class="note">
+<strong>Um índice por regra, um erro por índice</strong>
+<p>Se a coleção tem <code>nome_1</code> e <code>email_1</code> únicos, um mesmo <code>insertOne</code> pode falhar por dois motivos diferentes. O campo <code>index:</code> da mensagem diz qual. Use nomes de índice que descrevam a regra (<code>email_unico</code>, <code>nome_cidade_unico</code>) e o diagnóstico fica óbvio.</p>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida do índice único</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que faz</th></tr>
+<tr><td><code>createIndex({ campo: 1 }, { unique: true })</code></td><td>cria o índice único; falha se já houver repetição</td></tr>
+<tr><td><code>createIndex({ a: 1, b: 1 }, { unique: true })</code></td><td>a <strong>combinação</strong> a+b não pode repetir</td></tr>
+<tr><td><code>{ unique: true, sparse: true }</code></td><td>ignora documentos sem o campo na checagem</td></tr>
+<tr><td><code>{ unique: true, partialFilterExpression: { … } }</code></td><td>checa unicidade só no subconjunto do filtro</td></tr>
+<tr><td><code>{ unique: true, collation: { locale: "pt", strength: 1 } }</code></td><td>compara ignorando maiúsculas e acentos</td></tr>
+<tr><td><code>getIndexes()</code></td><td>mostra <code>unique: true</code> — a prova de que pegou</td></tr>
+<tr><td><code>dropIndex("nome_1")</code></td><td>remove a regra; as duplicatas voltam a ser aceitas</td></tr>
+<tr><td><code>E11000</code></td><td>o erro de chave duplicada, no <code>mongosh</code> e no driver</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Índice comum</th><th>Índice único</th></tr>
+<tr><td>dois documentos com <code>nome: "Ana"</code></td><td>permitido</td><td>recusado (<code>E11000</code>)</td></tr>
+<tr><td>dois documentos sem o campo <code>email</code></td><td>permitido</td><td>recusado, a menos que <code>sparse</code></td></tr>
+<tr><td>mesmo par <code>nome</code>+<code>cidade</code>, em índice composto</td><td>permitido</td><td>recusado</td></tr>
+<tr><td>mesmo <code>nome</code>, cidades diferentes, índice composto</td><td>permitido</td><td>permitido</td></tr>
+<tr><td>acelera busca por igualdade</td><td>sim</td><td>sim, e um pouco mais (sabe que há um só)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual chamada cria um índice único no campo <code>nome</code>?</p><label><input type="radio" name="q1"> <code>db.usuarios.createUniqueIndex({ nome: 1 })</code></label><label><input type="radio" name="q1"> <code>db.usuarios.createIndex({ nome: 1 })</code></label><label><input type="radio" name="q1"> <code>db.usuarios.createIndex({ nome: 1 }, { unique: true })</code></label><label><input type="radio" name="q1"> <code>db.usuarios.createIndex({ nome: "unico" })</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que significa <code>E11000 duplicate key error</code>?</p><label><input type="radio" name="q2"> a conexão com o servidor caiu</label><label><input type="radio" name="q2"> o valor já existe num índice único e a operação foi recusada</label><label><input type="radio" name="q2"> o campo não existe no documento</label><label><input type="radio" name="q2"> a senha do banco está errada</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Os três usuários do banco não têm o campo <code>email</code>. O que acontece ao rodar <code>createIndex({ email: 1 }, { unique: true })</code>?</p><label><input type="radio" name="q3"> dá <code>E11000</code>, porque campo ausente conta como <code>null</code> e há três <code>null</code></label><label><input type="radio" name="q3"> funciona, porque o campo não existe</label><label><input type="radio" name="q3"> cria o índice e apaga os documentos sem e-mail</label><label><input type="radio" name="q3"> pede uma senha de administrador</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.createIndex({ nome: 1 }, { <input data-answer="unique">: true })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Índice único é um índice comum com a promessa extra de que cada valor aparece <strong>uma vez</strong>.</li>
+  <li>Cria-se com <code>createIndex({ campo: 1 }, { unique: true })</code>; a lista mostra <code>unique: true</code>.</li>
+  <li>Duplicata dá <code>E11000 duplicate key error</code>, com <code>collection</code>, <code>index</code> e <code>dup key</code> na mensagem.</li>
+  <li>A operação recusada não grava nada: inserção e atualização são atômicas.</li>
+  <li>A comparação é exata: <code>"Ana"</code>, <code>"ana"</code> e <code>"Ana "</code> são valores diferentes.</li>
+  <li>Índice único composto: a <strong>combinação</strong> não repete; cada campo isolado pode repetir.</li>
+  <li>Campo ausente vale <code>null</code>: três documentos sem e-mail são três <code>null</code> e quebram o índice — use <code>sparse</code> ou <code>partialFilterExpression</code>.</li>
+  <li>Criar o índice numa coleção com duplicatas falha inteiro e não deixa nada pela metade: <code>Index build failed</code>.</li>
+  <li>No driver Node, o erro chega como exceção com <code>e.code === 11000</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
