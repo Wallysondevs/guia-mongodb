@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O que deixa o MongoDB lento — desempenho na prática | Guia MongoDB</title>
+<meta name="description" content="Por que o MongoDB fica lento: varredura completa, ordenação sem índice, cache do WiredTiger, conexões demais e índice demais — com números reais do explain e do currentOp.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">desempenho</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abriu a lojinha de camisetas com três clientes na gaveta e um <code>find()</code> que respondia antes de ela soltar a tecla. Seis meses depois a gaveta tem <strong>2.000 pedidos</strong>, a tela de "pedidos do mês" demora oito segundos e o cliente desiste antes do botão terminar de girar. Ninguém trocou o computador, ninguém mexeu no código: o que mudou foi o <em>tamanho</em>. Nesta aula você aprende a descobrir <strong>onde</strong> o tempo vai, com números colhidos no MongoDB de verdade — e a diferença entre "está lento" e "eu sei exatamente qual linha está lenta".</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que "lento" não é uma opinião: <strong>latência</strong>, <strong>vazão</strong> e o número que importa.</li>
+  <li>As cinco peças que consomem tempo em qualquer banco: processador, memória, disco, rede e espera.</li>
+  <li>O sintoma número um: a consulta que abre a coleção inteira (<code>COLLSCAN</code>).</li>
+  <li>O sintoma número dois: a ordenação que o banco faz na memória, do zero, a cada consulta.</li>
+  <li>O que o <strong>cache do WiredTiger</strong> guarda e como ler os bytes que estão nele.</li>
+  <li>Conexões, filas e o número <code>available</code> do <code>serverStatus()</code>.</li>
+  <li>O preço escondido de cada índice na escrita — medido, não imaginado.</li>
+  <li>Como ver <em>agora</em> o que o servidor está executando, com <code>currentOp()</code>.</li>
+  <li>As três ferramentas de diagnóstico (e a hora certa de cada uma).</li>
+  <li>Os erros reais de quem tenta medir sem saber o que está pedindo.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, com o <code>mongosh</code> 2.5.6 na máquina fictícia da Ana (<code>ana@notebook</code>), no banco <code>loja</code>. Para ter números realistas, a coleção <code>pedidos</code> foi preenchida com <strong>2.000 documentos</strong> — o histórico de uma loja pequena, não de uma multinacional. Quando um trecho da saída é longo demais, ele é cortado com <code>…</code> e o texto avisa. Nada aqui foi inventado.</p>
+
+<hr>
+
+<h2>1. A ideia: a fila do caixa do mercado</h2>
+
+<p>Pense no caixa do supermercado. Ninguém diz que o caixa "é lento": dizem que a <em>fila</em> está grande, que a <em>moça do caixa</em> demora para passar o código de barras, que o <em>computador</em> travou no cartão. São coisas diferentes, e cada uma tem conserto diferente. Com banco de dados é igual: "o MongoDB está lento" não é um diagnóstico, é um resumo de três ou quatro problemas possíveis.</p>
+
+<p>A analogia ajuda porque o banco também tem um caixa: o servidor atende um pedido por vez em cada núcleo de processador. Se um pedido demora, os outros esperam na fila. Se chegam pedidos demais, a fila cresce mesmo que cada pedido seja rápido. Se o funcionário precisa ir ao estoque (<strong>o disco</strong>) porque a mercadoria não está no balcão (<strong>a memória</strong>), aquele atendimento demora dez vezes mais. E se o cliente pede "me mostra todos os produtos da loja" em vez de "me mostra o leite", o caixa vai andar a loja inteira.</p>
+
+<p>O trabalho de quem cuida de desempenho é o mesmo do gerente do mercado: olhar a fila, cronometrar alguns atendimentos e descobrir <em>qual</em> deles destoa. Não é adivinhação, e não é trocar o computador por um maior — quase nunca é.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No mercado</th><th>No MongoDB</th></tr>
+<tr><td>A fila de clientes esperando</td><td>As consultas aguardando um núcleo livre</td></tr>
+<tr><td>O tempo de um atendimento</td><td>A <strong>latência</strong> de uma consulta, em milissegundos</td></tr>
+<tr><td>Quantos clientes por hora o caixa atende</td><td>A <strong>vazão</strong> (throughput): operações por segundo</td></tr>
+<tr><td>Ir ao estoque buscar a mercadoria</td><td>Ler do disco porque o dado não estava no cache</td></tr>
+<tr><td>O cliente que pede "a loja inteira"</td><td>A consulta sem índice: <code>COLLSCAN</code></td></tr>
+<tr><td>O caixa que só tem uma gaveta aberta</td><td>Poucas conexões no pool da aplicação</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Antes de otimizar, meça</strong>
+<p>Trocar código por intuição é o jeito mais caro de deixar um sistema lento. A ordem certa é sempre: <strong>medir</strong> (quanto demora, quantos documentos foram lidos), <strong>achar o gargalo</strong> (uma consulta? a rede? o disco?), <strong>mudar uma coisa</strong>, <strong>medir de novo</strong>. Este guia inteiro segue essa ordem.</p>
+</div>
+
+<hr>
+
+<h2>2. "Lento" é um número: latência, vazão e o p95</h2>
+
+<p>Antes de caçar culpados, você precisa de uma régua. Duas medidas resolvem quase tudo:</p>
+
+<ul>
+  <li><strong>Latência</strong>: quanto tempo <em>uma</em> operação leva, do pedido à resposta. É o que o cliente sente ao clicar.</li>
+  <li><strong>Vazão</strong> (em inglês, <em>throughput</em>): quantas operações o servidor entrega por segundo. É o que o gráfico do painel mostra.</li>
+</ul>
+
+<p>As duas se atrapalham. Com <strong>uma</strong> consulta rodando, você mede a latência pura. Com <strong>duzentas</strong> ao mesmo tempo, a latência sobe — não porque o banco ficou pior, mas porque cada uma espera a vez. Por isso um número só ("demora 8 segundos") não diz nada: é preciso saber <em>com quantas consultas simultâneas</em> e <em>em que horário</em>.</p>
+
+<p>E existe o detalhe que separa o amador do profissional: a <strong>média mente</strong>. Se 99 pessoas esperam 10 ms e uma espera 8 segundos, a média fica em 90 ms e ninguém vê o problema. O número honesto é o <strong>p95</strong> (ou p99): "95% das consultas terminam em até X". Quando alguém diz "o p99 está em 2 s", está dizendo que uma em cada cem pessoas espera dois segundos — e é essa pessoa que fecha a aba.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Medida</th><th>O que responde</th><th>Onde ver</th></tr>
+<tr><td>Latência média</td><td>"no geral, como estamos?" — esconde os casos ruins</td><td>painel da aplicação</td></tr>
+<tr><td>Latência p95 / p99</td><td>"qual é a pior experiência que ainda é comum?"</td><td>painel, ou o profiler do banco</td></tr>
+<tr><td>Vazão (ops/s)</td><td>"o servidor dá conta do movimento?"</td><td><code>mongostat</code>, painel</td></tr>
+<tr><td>Documentos lidos</td><td>"estou lendo mais do que preciso?"</td><td><code>explain("executionStats")</code></td></tr>
+<tr><td>Tempo por operação</td><td>"qual consulta específica está demorando?"</td><td>profiler (<code>db.system.profile</code>)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>3. Onde o tempo vai: as cinco peças</h2>
+
+<p>Todo milissegundo gasto por um banco de dados sai de uma destas cinco caixas. Saber qual delas está cheia é metade do trabalho.</p>
+
+<p><strong>1. Processador (CPU).</strong> O servidor precisa comparar valores, ordenar, agrupar, calcular. Uma consulta que varre 2.000 documentos usa CPU em cada comparação. CPU em 100% com fila crescendo é sinal de "tem trabalho demais para esta máquina" — e o trabalho costuma ser leitura desnecessária.</p>
+
+<p><strong>2. Memória (RAM).</strong> O MongoDB guarda em memória os dados mais usados, numa área chamada <strong>cache do WiredTiger</strong> (WiredTiger é o motor de armazenamento; cache é a "mesa de trabalho"). Se o dado está ali, a leitura custa microssegundos. Se não está, vai ao disco — e aí a conta muda de ordem de grandeza.</p>
+
+<p><strong>3. Disco.</strong> Cada leitura que não estava na memória é uma ida ao disco. Um SSD entrega algo como 50 a 500 microssegundos por leitura; um disco mecânico, milissegundos. Multiplique por 2.000 documentos e você tem os oito segundos da Ana.</p>
+
+<p><strong>4. Rede.</strong> Cada documento devolvido atravessa a rede até a aplicação. Devolver 2.000 documentos de 2 KB são 4 MB de tráfego, e num celular em 3G isso é o gargalo inteiro. Filtrar e projetar no servidor é também uma decisão de rede.</p>
+
+<p><strong>5. Espera.</strong> A operação não está fazendo nada: espera um <em>lock</em> (outra operação está escrevendo no mesmo documento), espera uma conexão livre no pool, espera a eleição de um novo primário. Espera não aparece no seu código e aparece muito nos gráficos.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Peça</th><th>Sintoma típico</th><th>Primeiro lugar para olhar</th></tr>
+<tr><td>CPU</td><td>uso em 100%, fila crescendo, tudo lento</td><td><code>explain</code>: quantos documentos foram lidos</td></tr>
+<tr><td>RAM</td><td>as mesmas consultas às vezes rápidas, às vezes lentas</td><td><code>serverStatus().wiredTiger.cache</code></td></tr>
+<tr><td>Disco</td><td>gravações em disco altas, latência em picos</td><td><code>mongostat</code>, logs do servidor</td></tr>
+<tr><td>Rede</td><td>consulta rápida no shell, lenta na aplicação</td><td>tamanho da resposta, <code>limit()</code>, projeção</td></tr>
+<tr><td>Espera</td><td>operações paradas há segundos, sem CPU</td><td><code>currentOp()</code>, <code>serverStatus().connections</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. Sintoma 1: a consulta que abre a coleção inteira</h2>
+
+<p>Este é o campeão, com folga. A Ana quer os pedidos entregues. Ela escreve o filtro certo:</p>
+
+<pre class="file" data-file="pedidos-entregues.js">db.pedidos.find({ status: "entregue" })</pre>
+
+<p>O filtro está correto e traz exatamente o que ela pediu: 500 pedidos. O problema não está no resultado, está no <em>caminho</em>: sem um índice no campo <code>status</code>, o MongoDB não tem como saber onde estão os entregues. Ele abre o primeiro documento, compara com "entregue", guarda se casar, e vai para o segundo. Duas mil vezes. O nome técnico disso é <strong>varredura completa da coleção</strong>, em inglês <em>collection scan</em> — o <code>COLLSCAN</code> que aparece no raio X da consulta.</p>
+
+<pre class="file" data-file="medir.js">db.pedidos.find({ status: "entregue" }).explain("executionStats").executionStats</pre>
+
+<dl class="anatomy">
+  <dt>db.pedidos</dt><dd>a coleção que vai ser lida. O <code>explain()</code> explica <em>uma</em> consulta, nunca a coleção toda.</dd>
+  <dt>.find({ status: "entregue" })</dt><dd>a consulta de verdade, com o filtro. É esse pedido que o banco vai planejar.</dd>
+  <dt>.explain</dt><dd>o método que pede o <strong>plano</strong> em vez do resultado: por onde o banco começou e o que ele custou.</dd>
+  <dt>(&quot;executionStats&quot;)</dt><dd>o nível de detalhe: <em>estatísticas de execução</em>. Sem esse texto, você vê o plano mas não os números de leitura.</dd>
+  <dt>.executionStats</dt><dd>o pedaço da resposta que interessa aqui: quantos documentos foram abertos, quantos voltaram, quanto tempo levou.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.find({ status: "entregue" }).explain("executionStats").executionStats
+{
+  executionSuccess: true,
+  nReturned: 500,
+  executionTimeMillis: 0,
+  totalKeysExamined: 0,
+  totalDocsExamined: 2000,
+  executionStages: {
+    isCached: false,
+    stage: 'COLLSCAN',
+    filter: { status: { '$eq': 'entregue' } },
+    nReturned: 500,
+    executionTimeMillisEstimate: 0,
+    works: 2001,
+    advanced: 500,
+    needTime: 1500,
+    needYield: 0,
+    saveState: 0,
+    restoreState: 0,
+    isEOF: 1,
+    direction: 'forward',
+    docsExamined: 2000
+  }
+}</pre>
+
+<p>Leia com calma, porque essa saída é o coração da aula:</p>
+
+<ul>
+  <li><code>totalDocsExamined: 2000</code> — o banco abriu <strong>dois mil documentos</strong>. Esse é o custo.</li>
+  <li><code>nReturned: 500</code> — devolveu quinhentos. A conta "abri 2.000 para entregar 500" é o desperdício: <strong>quatro documentos lidos por documento útil</strong>.</li>
+  <li><code>totalKeysExamined: 0</code> — zero <em>chaves de índice</em> lidas. Zero é a assinatura de "não usei índice nenhum".</li>
+  <li><code>stage: 'COLLSCAN'</code> — o nome do plano: varredura da coleção, documento por documento.</li>
+  <li><code>works: 2001</code> — quantas "etapas de trabalho" o motor executou: 2.000 comparações mais o fim da lista.</li>
+  <li><code>needTime: 1500</code> — quantas etapas foram gastas em documentos que <strong>não</strong> casaram. Trabalho jogado fora, em número.</li>
+  <li><code>executionTimeMillis: 0</code> — zero milissegundos. Sim, e isso <strong>não</strong> quer dizer que está bom: com 2.000 documentos numa máquina parada, tudo cabe no cache e nada dói. Com dois milhões, o mesmo plano leva minutos.</li>
+</ul>
+
+<p>É por isso que a Ana não deve confiar no cronômetro do laboratório. <code>executionTimeMillis</code> muda a cada execução, depende do cache e do que mais está rodando. <code>totalDocsExamined</code> é estável: é quantas fichas o banco abriu. Se esse número é 2.000 e você devolveu 500, o conserto é conhecido — criar um índice no campo do filtro (aula <a href="indices.html">Índices</a>) e ver o mesmo número cair de 2.000 para 500, com <code>totalKeysExamined</code> subindo para 500. Você vai ler esse antes e depois inteiro na aula <a href="explain.html">explain()</a>.</p>
+
+<div class="trymongosh" data-goal="cmd:limit\(\s*1\s*\) semerro">
+<p class="try-task"><strong>Missão:</strong> a consulta abaixo devolve os três clientes. Faça o banco devolver <strong>um</strong> documento só, usando <code>limit()</code>, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}).limit(1)</pre>
+</div>
+
+<hr>
+
+<h2>5. Sintoma 2: a ordenação que o banco refaz do zero</h2>
+
+<p>A tela da Ana também ordena: "os pedidos entregues, do mais caro para o mais barato". Ordenar parece barato — é só comparar números, não é? Só que o banco não tem os documentos em ordem de preço. Para devolver a lista ordenada, ele faz o que você faria com 500 fichas na mesa: lê todas, empilha na ordem certa numa área de memória e só então entrega. Essa área tem um teto.</p>
+
+<pre class="file" data-file="ordenar.js">db.pedidos.find({ status: "entregue" }).sort({ total: -1 }).explain("executionStats").executionStats.executionStages</pre>
+
+<pre class="term">loja> db.pedidos.find({ status: "entregue" }).sort({ total: -1 }).explain("executionStats").executionStats.executionStages
+{
+  isCached: false,
+  stage: 'SORT',
+  nReturned: 500,
+  executionTimeMillisEstimate: 0,
+  works: 2502,
+  advanced: 500,
+  needTime: 2001,
+  needYield: 0,
+  saveState: 0,
+  restoreState: 0,
+  isEOF: 1,
+  sortPattern: { total: -1 },
+  memLimit: 104857600,
+  type: 'simple',
+  totalDataSizeSorted: 71506,
+  usedDisk: false,
+  spills: 0,
+  spilledDataStorageSize: 0,
+  inputStage: {
+    stage: 'COLLSCAN',
+    filter: { status: { '$eq': 'entregue' } },
+    nReturned: 500,
+    executionTimeMillisEstimate: 0,
+    works: 2001,
+    advanced: 500,
+    needTime: 1500,
+    needYield: 0,
+    saveState: 0,
+    restoreState: 0,
+    isEOF: 1,
+    direction: 'forward',
+    docsExamined: 2000
+  }
+}</pre>
+
+<p>O plano agora tem <strong>duas camadas</strong>: por dentro, o <code>COLLSCAN</code> de sempre (as 2.000 leituras continuam lá, veja <code>docsExamined: 2000</code> no <code>inputStage</code>); por fora, um estágio <code>SORT</code>. Ele acrescenta trabalho: <code>works</code> subiu de 2001 para 2502, e o bloco novo traz três números que você precisa conhecer:</p>
+
+<ul>
+  <li><code>memLimit: 104857600</code> — o teto da ordenação: 100 MB (104.857.600 bytes). É o mesmo para todo mundo, em qualquer servidor.</li>
+  <li><code>totalDataSizeSorted: 71506</code> — os dados a ordenar somaram 71 KB. Cabe folgado. Se passasse de 100 MB, o MongoDB 8.0 recorreria ao disco sozinho (a partir da versão 6.0 isso vem ligado por padrão) e a ordenação ficaria bem mais lenta — ou daria erro, se alguém tivesse desligado essa opção.</li>
+  <li><code>usedDisk: false</code> e <code>spills: 0</code> — não precisou do disco. Esses dois campos são o termômetro: no dia em que aparecer <code>usedDisk: true</code>, sua ordenação virou trabalho de disco.</li>
+</ul>
+
+<p>O conserto de verdade não é aumentar o limite de memória: é <strong>não ordenar na hora</strong>. Um índice no par <code>{ status: 1, total: -1 }</code> guarda os documentos já quase nessa ordem, e o banco percorre o índice em vez de montar a pilha. O estágio <code>SORT</code> desaparece do plano. Você vai ver essa troca, com os números, na aula <a href="indice-certo.html">Escolhendo o índice certo</a>.</p>
+
+<div class="note">
+<strong>Por que 100 MB e não 10 GB?</strong>
+<p>Porque a memória é compartilhada. Se cada ordenação pudesse pedir o que quisesse, dez consultas assim derrubariam o servidor inteiro. O teto é uma proteção: preferir ir ao disco devagar a ficar sem memória e cair. Quem precisa de mais espaço costuma precisar, na verdade, de um índice.</p>
+</div>
+
+<hr>
+
+<h2>6. Sintoma 3: o dado não está na memória</h2>
+
+<p>O MongoDB não lê o disco a cada consulta: ele mantém uma área de memória com os dados e índices mais usados. Essa área é o <strong>cache do WiredTiger</strong>. Quando o dado está lá, a leitura custa quase nada; quando não está, o servidor vai ao disco e <em>traz a página inteira</em> — não só o documento que você pediu.</p>
+
+<p>Ver o estado do cache é uma linha. O objeto é enorme, então filtre o que interessa:</p>
+
+<pre class="file" data-file="cache.js">const c = db.serverStatus().wiredTiger.cache;
+printjson({
+  emCache: c["bytes currently in the cache"],
+  maximo: c["maximum bytes configured"],
+  paginasLidas: c["pages read into cache"],
+  paginasPedidas: c["pages requested from the cache"],
+  paginasSujas: c["tracked dirty bytes in the cache"]
+})</pre>
+
+<pre class="term">loja> const c = db.serverStatus().wiredTiger.cache;
+loja> printjson({
+...   emCache: c["bytes currently in the cache"],
+...   maximo: c["maximum bytes configured"],
+...   paginasLidas: c["pages read into cache"],
+...   paginasPedidas: c["pages requested from the cache"],
+...   paginasSujas: c["tracked dirty bytes in the cache"]
+... })
+{
+  emCache: 748255,
+  maximo: Long('3625975808'),
+  paginasLidas: 0,
+  paginasPedidas: 4803,
+  paginasSujas: 0
+}</pre>
+
+<p>Traduzindo: o <strong>máximo</strong> é 3.625.975.808 bytes (3,4 GB) e o banco está usando 748.255 bytes (0,7 MB) dele. Quase tudo vazio — porque o banco é pequeno. E <code>paginasLidas: 0</code>, o número mais bonito da saída: <strong>nenhuma página precisou ser lida do disco</strong> desde que o servidor subiu. As 4.803 "páginas pedidas" foram todas atendidas pela memória.</p>
+
+<p>De onde vem o teto de 3,4 GB? O WiredTiger pede, por padrão, <strong>metade da memória da máquina menos 1 GB</strong> (com mínimo de 256 MB). Numa máquina de 8 GB: (8 − 1) ÷ 2 = 3,5 GB. É o número que apareceu. Isso significa que, num servidor desse tamanho, o cache útil é de 3,4 GB — e uma coleção de 50 GB nunca vai caber inteira. O que sobra para o sistema operacional também é cache (o <em>page cache</em>), e é por isso que "ter RAM suficiente" costuma ser mais barato do que qualquer otimização de código.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo</th><th>O que significa</th><th>Sinal de alerta</th></tr>
+<tr><td><code>bytes currently in the cache</code></td><td>quanto dado está na memória agora</td><td>colado no máximo o tempo todo</td></tr>
+<tr><td><code>maximum bytes configured</code></td><td>o teto do cache nesta máquina</td><td>muito pequeno para a coleção</td></tr>
+<tr><td><code>pages read into cache</code></td><td>páginas que vieram do disco</td><td>crescendo sem parar</td></tr>
+<tr><td><code>pages requested from the cache</code></td><td>páginas pedidas pelo motor</td><td>muito maior que as lidas = cache funcionando</td></tr>
+<tr><td><code>tracked dirty bytes</code></td><td>dado alterado que ainda não foi gravado</td><td>quase todo o cache sujo = gravação atrasada</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. Sintoma 4: conexões, filas e o número <code>available</code></h2>
+
+<p>Cada cliente conectado ao MongoDB ocupa uma <strong>conexão</strong> — uma linha telefônica aberta entre a aplicação e o servidor. O banco tem um limite e mostra quanto resta:</p>
+
+<pre class="file" data-file="conexoes.js">db.serverStatus().connections</pre>
+
+<pre class="term">loja> db.serverStatus().connections
+{
+  current: 5,
+  available: 814,
+  totalCreated: 58,
+  rejected: 0,
+  active: 1,
+  threaded: 5,
+  exhaustIsMaster: Long('0'),
+  exhaustHello: Long('0'),
+  awaitingTopologyChanges: Long('0'),
+  loadBalanced: Long('0')
+}</pre>
+
+<p>Cinco conexões abertas, 814 ainda disponíveis, uma delas trabalhando (<code>active: 1</code>). <code>totalCreated: 58</code> conta quantas conexões <em>já foram criadas</em> desde que o servidor subiu — se esse número cresce sem parar num sistema estável, alguém está abrindo e fechando conexão a cada requisição, o famoso <em>connection churn</em>, e o custo de abrir conexão aparece no meio do seu tempo de resposta.</p>
+
+<p>Quando <code>available</code> chega perto de zero, o servidor recusa conexões novas e a aplicação vê erro de rede — não erro de consulta. O sintoma é confuso ("deu timeout no driver") e a causa é simples: conexões demais abertas. As receitas são <strong>uma</strong> instância do cliente por processo (nunca uma por requisição), um <strong>pool</strong> de tamanho explícito e um teto no servidor. O assunto inteiro está na aula <a href="cache-conexoes.html">Cache e conexões</a>.</p>
+
+<hr>
+
+<h2>8. Sintoma 5: escrever demais e indexar demais</h2>
+
+<p>Índice não é de graça. Cada índice é uma estrutura paralela que precisa ser atualizada a cada inserção, atualização e remoção. Um documento inserido com quatro índices custa cinco gravações (o documento e as quatro entradas). Isso se chama <strong>amplificação de escrita</strong>, e é o preço que a Ana paga por consultas rápidas.</p>
+
+<p>Para não ficar na teoria, o mesmo experimento foi feito duas vezes no laboratório: 3.000 inserções sem índice extra e 3.000 com quatro índices, uma de cada vez, medindo o relógio:</p>
+
+<pre class="file" data-file="escrita.js">db.teste.drop();
+let t = Date.now();
+for (let i = 1; i &lt;= 3000; i++) db.teste.insertOne({ a: i, b: i % 10, c: "camiseta" });
+print("sem índice extra: " + (Date.now() - t) + " ms");
+
+db.teste.createIndex({ a: 1 });
+db.teste.createIndex({ b: 1 });
+db.teste.createIndex({ c: 1 });
+db.teste.createIndex({ a: 1, b: 1 });
+
+t = Date.now();
+for (let i = 3001; i &lt;= 6000; i++) db.teste.insertOne({ a: i, b: i % 10, c: "camiseta" });
+print("com 4 índices:    " + (Date.now() - t) + " ms");
+printjson(db.teste.stats().indexSizes);</pre>
+
+<pre class="term">loja> // o laço acima, resumido
+sem índice extra: 6572 ms
+com 4 índices:    7500 ms
+{
+  _id_: 4096,
+  a_1: 40960,
+  b_1: 28672,
+  c_1: 32768,
+  a_1_b_1: 49152
+}</pre>
+
+<p>Duas lições em dois números. Primeira: com quatro índices, as mesmas 3.000 inserções levaram <strong>14% mais tempo</strong> (7.500 ms contra 6.572 ms). Não é o fim do mundo — e note que a maior parte do tempo é a ida e volta de cada <code>insertOne</code>, não a gravação em si. Em lote (<code>insertMany</code>), a diferença de índice pesa mais, porque a ida e volta desaparece da conta.</p>
+
+<p>Segunda: os índices ocuparam espaço de verdade. Para 6.000 documentos pequenos, o índice <code>a_1</code> ficou com 40 KB e o composto <code>a_1_b_1</code> com 48 KB. Multiplique por um milhão de documentos e por dez índices: é comum um índice ocupar tanto quanto os dados que ele aponta. "Vou criar um índice para cada campo, por garantia" é a receita de uma escrita lenta e de um disco cheio.</p>
+
+<div class="trymongosh" data-goal="outre:^\s*\[\s*\{\s*nome: 'Ana'\s*\}">
+<p class="try-task"><strong>Missão:</strong> a consulta abaixo devolve <em>tudo</em> de cada cliente, inclusive as tags. Faça-a devolver <strong>só o campo</strong> <code>nome</code> (sem o <code>_id</code>), usando projeção, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}, { nome: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>9. Ver o que está rodando agora: <code>currentOp()</code></h2>
+
+<p>Números acumulados contam a história do dia; para saber o que <em>está</em> acontecendo neste segundo, existe o <code>currentOp()</code> — a lista de operações em andamento. Ele é a sala de controle do servidor. A saída completa é grande (traz o cliente, o <em>id</em> da sessão, os locks), então o costume é filtrar:</p>
+
+<pre class="file" data-file="agora.js">db.currentOp({ active: true, secs_running: { $gte: 1 } }).inprog
+  .map(o =&gt; ({ opid: o.opid, op: o.op, ns: o.ns, secs_running: o.secs_running, planSummary: o.planSummary }))</pre>
+
+<dl class="anatomy">
+  <dt>db.currentOp</dt><dd>o comando que lista as operações vivas no servidor. Não é uma coleção: é um comando administrativo.</dd>
+  <dt>({ … })</dt><dd>o <strong>filtro</strong> das operações que você quer ver. <code>active: true</code> esconde as ociosas; <code>secs_running: {{ $gte: 1 }}</code> mostra só as que passaram de um segundo.</dd>
+  <dt>.inprog</dt><dd>o campo da resposta que tem a lista. Sem ele você recebe um objeto com <code>inprog</code> e <code>ok</code>.</dd>
+  <dt>.map(…)</dt><dd>um resumo: para cada operação, monte um objeto pequeno com os cinco campos que interessam, em vez de imprimir trinta linhas por operação.</dd>
+  <dt>.opid</dt><dd>o número de identificação da operação — é o que se usa para matá-la com <code>killOp()</code>.</dd>
+  <dt>.planSummary</dt><dd>o plano em uma palavra: <code>COLLSCAN</code>, <code>IXSCAN</code>, <code>SORT</code>. É o atalho para saber se a operação é cara.</dd>
+</dl>
+
+<p>Para ter algo para ver, foi disparada uma consulta artificialmente lenta (um <code>$where</code> que dorme 300 ms por documento, limitado a 20 documentos) e, dois segundos depois, o <code>currentOp()</code>:</p>
+
+<pre class="term">loja> db.currentOp({ active: true, secs_running: { $gte: 1 } }).inprog
+...   .map(o =&gt; ({ opid: o.opid, op: o.op, ns: o.ns, secs_running: o.secs_running, planSummary: o.planSummary }))
+[
+  {
+    opid: 6968321,
+    op: 'command',
+    ns: 'admin.$cmd',
+    secs_running: Long('2'),
+    planSummary: undefined
+  },
+  {
+    opid: 6973441,
+    op: 'query',
+    ns: 'loja.pedidos',
+    secs_running: Long('2'),
+    planSummary: 'COLLSCAN'
+  }
+]</pre>
+
+<p>Duas linhas, e a segunda é a culpada: <code>op: 'query'</code> (uma leitura), <code>ns: 'loja.pedidos'</code> (a coleção), dois segundos rodando, plano <code>COLLSCAN</code>. A primeira linha é a própria consulta do <code>currentOp()</code>, que aparece na lista porque está rodando — detalhe que confunde muita gente na primeira vez. <code>planSummary: undefined</code> quer dizer "essa operação não tem plano de consulta", e não "deu erro".</p>
+
+<p>Com o <code>opid</code> na mão, dá para encerrar a operação: <code>db.killOp(6973441)</code>. Use com respeito — matar a operação de outra pessoa é o equivalente a desligar o computador dela no meio de uma planilha. E note que matar não conserta nada: a consulta volta na próxima requisição, igualmente lenta. O <code>killOp</code> serve para <em>destravar</em>; o conserto é o índice.</p>
+
+<hr>
+
+<h2>10. As ferramentas de diagnóstico (e a hora de cada uma)</h2>
+
+<p>Existem cinco ferramentas e cada uma responde a uma pergunta diferente. Escolher a errada faz você perder a tarde.</p>
+
+<p>O <strong><code>explain()</code></strong> responde "por que <em>esta</em> consulta está cara?". É a única que mostra o plano e a contagem de documentos lidos, e a única que você pode rodar sem medo em produção (ela não devolve os documentos). É a primeira a abrir.</p>
+
+<p>O <strong>profiler</strong> responde "quais consultas passaram do limite nos últimos minutos?". Ele <em>grava</em> as operações lentas numa coleção (<code>system.profile</code>) e é o único jeito de descobrir a consulta culpada que você não sabia que existia — aquela que a biblioteca da aplicação dispara sozinha. O custo é gravar; a aula é <a href="profiler.html">O Profiler</a>.</p>
+
+<p>O <strong><code>currentOp()</code></strong> responde "o que está travado <em>agora</em>?". Serve para o incidente ao vivo, não para o histórico.</p>
+
+<p>O <strong><code>mongostat</code></strong> responde "o servidor como um todo está dando conta?". Ele imprime uma linha por segundo com inserções, consultas, uso e filas. É o painel do carro, não o raio X do motor.</p>
+
+<p>Os <strong>logs</strong> respondem "o que aconteceu naquele minuto de ontem?". São a caixa-preta: eleição, conexão recusada, aviso de cache. Úteis quando o problema já passou (ou quando o servidor reiniciou sem avisar).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Ferramenta</th><th>Custo</th><th>Quando usar</th></tr>
+<tr><td>"esta consulta está cara?"</td><td><code>explain("executionStats")</code></td><td>nenhum (só planeja)</td><td>sempre, antes de mexer</td></tr>
+<tr><td>"qual consulta está lenta?"</td><td>profiler</td><td>gravação em disco</td><td>investigação com tempo</td></tr>
+<tr><td>"o que está travado agora?"</td><td><code>currentOp()</code></td><td>nenhum</td><td>incidente ao vivo</td></tr>
+<tr><td>"o servidor está sobrecarregado?"</td><td><code>mongostat</code> / <code>mongotop</code></td><td>nenhum</td><td>visão geral, plantão</td></tr>
+<tr><td>"o que aconteceu às 3h da manhã?"</td><td>logs do <code>mongod</code></td><td>disco</td><td>depois do susto</td></tr>
+<tr><td>"quantas conexões restam?"</td><td><code>serverStatus().connections</code></td><td>nenhum</td><td>timeout e recusa</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. O que <em>não</em> deixa o MongoDB lento</h2>
+
+<p>Alguns mitos custam caro porque levam a mudanças erradas. Vale derrubar os quatro mais comuns.</p>
+
+<p><strong>"MongoDB é lento com muitas coleções."</strong> Não é a quantidade de coleções que pesa, é a quantidade de documentos lidos por consulta. Uma coleção com dez índices ruins é mais lenta que vinte coleções com um índice bom cada.</p>
+
+<p><strong>"O problema é o JavaScript do shell."</strong> O <code>mongosh</code> roda na sua máquina; o tempo de digitar e imprimir não é o tempo do servidor. Um <code>find()</code> que "demora" no terminal pode estar demorando para <em>imprimir</em> 2.000 documentos. Meça com <code>explain()</code>, não com o relógio do olho.</p>
+
+<p><strong>"Preciso de um servidor maior."</strong> Servidor maior resolve falta de memória e de CPU — mas não resolve uma consulta que lê 2.000 documentos para devolver 1. Com índice, a mesma consulta lê 1. Sem índice, ela lê 2.000 em qualquer máquina, e um servidor duas vezes maior só faz isso em metade do tempo. O problema continua lá, esperando o próximo milhão de documentos.</p>
+
+<p><strong>"Índice em tudo, por garantia."</strong> Já medimos: cada índice cobra na escrita e no disco. Além disso, com índices demais o planejador gasta mais tempo escolhendo qual usar. Índice é remédio com dose: o suficiente para as consultas que existem, nenhum "por via das dúvidas".</p>
+
+<div class="trymongosh" data-goal="outre:^\s*\[\s*\{\s*_id: 3,\s*nome: 'Adesivo'">
+<p class="try-task"><strong>Missão final:</strong> a consulta abaixo traz os dois produtos de casa. Traga <strong>só o mais barato</strong> — filtre a categoria, ordene pelo preço e limite a um documento.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ categoria: "casa" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({ categoria: "casa" }).sort({ preco: 1 }).limit(1)</pre>
+</div>
+
+<hr>
+
+<h2>12. Quando dá errado</h2>
+
+<p>Medir também dá erro — e os três abaixo são os mais comuns. As mensagens foram copiadas do <code>mongosh</code> rodando contra o MongoDB 8.0, em inglês, como o MongoDB fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — inventar um nível de detalhe para o <code>explain()</code></strong>
+<p>O <code>explain()</code> aceita três textos: <code>"queryPlanner"</code> (o padrão), <code>"executionStats"</code> e <code>"allPlansExecution"</code>. Escrever "tudo", em português, parece razoável — e não é:</p>
+<pre class="file" data-file="errado.js">db.pedidos.find({ status: "entregue" }).explain("tudo")</pre>
+<pre class="out">MongoServerError: Enumeration value 'tudo' for field 'explain.verbosity' is not a valid value.</pre>
+<p>"Enumeration value" quer dizer "valor de uma lista fechada": o campo <code>verbosity</code> (verbosidade, o nível de detalhe) só aceita os três nomes em inglês. O erro é do servidor, não do shell — repare que ele chega como <code>MongoServerError</code>, e não como <code>SyntaxError</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — pedir o plano depois de já ter os documentos</strong>
+<p>É natural querer "explicar" o resultado que está na tela. Mas <code>toArray()</code> devolve uma lista comum do JavaScript, e lista não tem <code>explain()</code>:</p>
+<pre class="file" data-file="errado2.js">db.pedidos.find({}).toArray().explain()</pre>
+<pre class="out">TypeError: db.pedidos.fin ... rray().explain is not a function</pre>
+<p>"is not a function" quer dizer que <code>.explain</code> não existe naquele objeto — e o <code>...</code> no meio é o próprio <code>mongosh</code> encurtando a linha para caber. O <code>explain()</code> tem de vir <strong>antes</strong> de materializar o resultado, colado no cursor.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o nome do método com uma letra a menos</strong>
+<p><code>stats()</code> devolve as estatísticas da coleção. Sem o "s", o shell procura um método que não existe:</p>
+<pre class="file" data-file="errado3.js">db.pedidos.stat()</pre>
+<pre class="out">TypeError: db.pedidos.stat is not a function</pre>
+<p>A mensagem é curta e clara: <code>stat</code> não é uma função da coleção. Note que ela <em>não</em> sugere o nome certo. Quando um método "não existir", vale testar no shell com <code>db.pedidos.</code> e a tecla <kbd>Tab</kbd> duas vezes: o <code>mongosh</code> completa os nomes e mostra o que existe de verdade.</p>
+</div>
+
+<hr>
+
+<h2>13. Referência rápida do diagnóstico</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que devolve</th><th>Número que importa</th></tr>
+<tr><td><code>db.col.find(f).explain("executionStats")</code></td><td>o plano e as estatísticas da consulta</td><td><code>totalDocsExamined</code></td></tr>
+<tr><td><code>db.col.stats()</code></td><td>tamanho da coleção e dos índices</td><td><code>size</code>, <code>indexSizes</code></td></tr>
+<tr><td><code>db.stats()</code></td><td>o mesmo, para o banco inteiro</td><td><code>dataSize</code>, <code>indexSize</code></td></tr>
+<tr><td><code>db.serverStatus().connections</code></td><td>conexões abertas e livres</td><td><code>available</code>, <code>rejected</code></td></tr>
+<tr><td><code>db.serverStatus().wiredTiger.cache</code></td><td>o estado do cache</td><td><code>pages read into cache</code></td></tr>
+<tr><td><code>db.serverStatus().mem</code></td><td>memória usada pelo processo</td><td><code>resident</code></td></tr>
+<tr><td><code>db.serverStatus().opcounters</code></td><td>quantas operações de cada tipo</td><td><code>query</code>, <code>insert</code></td></tr>
+<tr><td><code>db.currentOp({ active: true })</code></td><td>as operações em andamento</td><td><code>secs_running</code></td></tr>
+<tr><td><code>db.killOp(opid)</code></td><td>encerra uma operação pelo número</td><td>—</td></tr>
+<tr><td><code>db.setProfilingLevel(1, { slowms: 100 })</code></td><td>liga a gravação das lentas</td><td><code>slowms</code></td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>O número que você leva para casa</strong>
+<p>Em 90% dos casos de "MongoDB lento", o <code>explain</code> mostra <code>totalDocsExamined</code> muito maior que <code>nReturned</code>. A razão entre os dois é o seu desperdício: 1:1 é perfeito, 4:1 é o caso da Ana, 100:1 é hora de parar tudo e criar índice.</p>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. A consulta devolveu 500 documentos e o <code>explain</code> mostra <code>totalDocsExamined: 2000</code>. O que isso quer dizer?</p><label><input type="radio" name="q1"> a coleção tem 2.000 índices</label><label><input type="radio" name="q1"> o banco abriu 2.000 documentos para devolver 500 — não usou índice</label><label><input type="radio" name="q1"> a consulta demorou 2.000 milissegundos</label><label><input type="radio" name="q1"> o banco devolveu 2.000 documentos e o shell cortou a lista</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que <code>memLimit: 104857600</code> significa no estágio <code>SORT</code>?</p><label><input type="radio" name="q2"> que a ordenação pode usar no máximo 100 MB de memória</label><label><input type="radio" name="q2"> que o servidor tem 100 MB de RAM no total</label><label><input type="radio" name="q2"> que o resultado pesa 100 MB</label><label><input type="radio" name="q2"> que a consulta pode demorar 100 segundos</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual destas ferramentas mostra <em>agora</em> a operação que está travada?</p><label><input type="radio" name="q3"> <code>db.currentOp({ active: true })</code></label><label><input type="radio" name="q3"> <code>db.col.stats()</code></label><label><input type="radio" name="q3"> <code>show collections</code></label><label><input type="radio" name="q3"> <code>db.col.find().pretty()</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos.find({ status: "entregue" }).<input data-answer="explain">("executionStats")</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>"Lento" é um número: <strong>latência</strong> (uma operação) e <strong>vazão</strong> (operações por segundo), olhando o <strong>p95</strong>, não a média.</li>
+  <li>O tempo sai de cinco lugares: CPU, RAM, disco, rede e espera. Cada um tem sintoma e conserto diferentes.</li>
+  <li>O sintoma número um é o <code>COLLSCAN</code>: <code>totalDocsExamined</code> muito maior que <code>nReturned</code>.</li>
+  <li>O estágio <code>SORT</code> ordena do zero a cada consulta, com teto de 100 MB; o índice <code>{ status: 1, total: -1 }</code> faz o <code>SORT</code> desaparecer.</li>
+  <li>O cache do WiredTiger é metade da RAM menos 1 GB; <code>pages read into cache</code> crescente é sinal de que o dado não cabe na memória.</li>
+  <li><code>serverStatus().connections</code> mostra o que resta; <code>available</code> perto de zero é recusa de conexão, não consulta lenta.</li>
+  <li>Cada índice cobra na escrita (medimos 14% mais tempo com quatro índices) e no disco (<code>indexSizes</code>).</li>
+  <li><code>currentOp()</code> mostra o que roda agora; o próprio comando aparece na lista, com <code>planSummary: undefined</code>.</li>
+  <li>O <code>explain()</code> aceita só <code>"queryPlanner"</code>, <code>"executionStats"</code> e <code>"allPlansExecution"</code> — e tem de vir antes do <code>toArray()</code>.</li>
+  <li>Medir antes de mexer: um índice certo vale mais que um servidor maior.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

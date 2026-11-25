@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O profiler do MongoDB — descobrindo a consulta culpada | Guia MongoDB</title>
+<meta name="description" content="O database profiler do MongoDB: os níveis 0, 1 e 2, o slowms, os campos do documento de system.profile e as consultas prontas para achar a operação lenta — com saídas reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">profiler</span></h1>
+
+<p class="intro">A <strong>Ana</strong> sabe que "alguma coisa" está lenta na lojinha, mas o quê? O painel do site mostra a média bonita, o <code>explain()</code> só examina a consulta que você já desconfia, e a aplicação dispara consultas que ninguém escreveu à mão. Falta um <strong>gravador</strong>: alguém que anote, com hora e número, cada operação que passar de um limite. No MongoDB esse gravador se chama <strong>profiler</strong> e o caderno dele é a coleção <code>system.profile</code>. Nesta aula você liga, lê, resume e desliga — com as saídas reais de um servidor MongoDB 8.0.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o profiler faz e por que ele é diferente do <code>explain()</code>.</li>
+  <li>Os três níveis (<code>0</code>, <code>1</code>, <code>2</code>) e o que cada um grava.</li>
+  <li>Como ligar com <code>setProfilingLevel(1, {{ slowms: … }})</code> e ler o "estado anterior" na resposta.</li>
+  <li>A anatomia de um documento de perfil, campo por campo.</li>
+  <li>Onde ficam os números que importam: <code>millis</code>, <code>docsExamined</code>, <code>keysExamined</code>, <code>planSummary</code>.</li>
+  <li>Quatro consultas prontas para achar a operação culpada.</li>
+  <li>Por que <code>system.profile</code> é uma <strong>coleção capped</strong> de 1 MB e o que acontece quando enche.</li>
+  <li>O perigo do nível 2 e o custo de deixar o gravador ligado.</li>
+  <li>Desligar, limpar e não deixar rastro.</li>
+  <li>Os erros reais de quem liga o profiler do jeito errado.</li>
+</ul>
+</div>
+
+<p>Todas as saídas foram colhidas no <strong>MongoDB 8.0.4</strong> com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (<code>ana@notebook</code>), banco <code>loja</code>, coleção <code>pedidos</code> com 2.000 documentos e índices em <code>status</code>, <code>cidade</code> e <code>data</code>. Onde a saída é longa, o corte aparece como <code>…</code>.</p>
+
+<hr>
+
+<h2>1. A ideia: a câmera de segurança do banco</h2>
+
+<p>Toda loja tem câmera. Ninguém fica olhando o monitor o dia inteiro: a câmera serve para <em>depois</em>, quando falta uma camiseta ou quando um cliente reclama. Ela grava tudo, num disco que se apaga sozinho depois de alguns dias, e você só vai lá quando precisa saber o que aconteceu às 15h42.</p>
+
+<p>O profiler é essa câmera. Ele fica olhando as operações que o servidor executa e grava as que passam de um limite de tempo (ou <em>todas</em>, se você pedir). As gravações vão para uma coleção especial de cada banco, chamada <code>system.profile</code>, que se comporta como um disco circular: quando enche, as gravações mais antigas são descartadas para dar lugar às novas.</p>
+
+<p>A diferença para o <code>explain()</code> é a mesma entre a câmera e o raio X. O raio X (<code>explain()</code>) examina <em>uma</em> consulta que você escolheu, na hora que você escolheu. A câmera (profiler) mostra o que <strong>realmente</strong> aconteceu, inclusive o que você não sabia que estava acontecendo — a consulta que a biblioteca dispara sozinha, a que o colega subiu na sexta, a que só é lenta quando o relatório roda.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No MongoDB</th></tr>
+<tr><td>A câmera ligada 24 horas</td><td><code>db.setProfilingLevel(1, {{ slowms: 100 }})</code></td></tr>
+<tr><td>O limite do que merece gravação</td><td><code>slowms</code>: o tempo mínimo, em milissegundos</td></tr>
+<tr><td>O disco que se apaga sozinho</td><td>Coleção <strong>capped</strong> de 1 MB</td></tr>
+<tr><td>As fitas gravadas</td><td>Os documentos de <code>system.profile</code></td></tr>
+<tr><td>O botão de desligar</td><td><code>db.setProfilingLevel(0)</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Antes de ligar: o estado atual</h2>
+
+<p>Todo banco do MongoDB nasce com o profiler <strong>desligado</strong>. Conferir é uma linha:</p>
+
+<pre class="file" data-file="status.js">db.getProfilingStatus()</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual. O profiler é <strong>por banco</strong>: ligar em <code>loja</code> não liga em <code>admin</code> nem em <code>test</code>.</dd>
+  <dt>.getProfilingStatus</dt><dd>o método que devolve a configuração vigente do profiler (em inglês, "obter o estado do profiling").</dd>
+  <dt>( )</dt><dd>sem argumentos: só pergunta, não muda nada.</dd>
+</dl>
+
+<pre class="term">loja> db.getProfilingStatus()
+{ was: 0, slowms: 0, sampleRate: 1, ok: 1 }</pre>
+
+<p>Três informações na resposta:</p>
+
+<ul>
+  <li><code>was: 0</code> — o nível em que o profiler estava <em>antes</em> desta chamada. Aqui, zero: desligado.</li>
+  <li><code>slowms: 0</code> — o limite atual, em milissegundos. Zero significa "grave qualquer coisa acima de zero" — neste laboratório o valor ficou de um teste anterior. Num banco novo, o padrão é <strong>100</strong>.</li>
+  <li><code>sampleRate: 1</code> — a fração das operações lentas que é gravada. <code>1</code> quer dizer 100%: nenhuma amostragem. Valores menores (por exemplo <code>0.1</code>) gravam uma em cada dez, para reduzir o custo em servidores muito movimentados.</li>
+</ul>
+
+<div class="note">
+<strong>O campo <code>was</code> é o "antes"</strong>
+<p>Toda resposta do <code>setProfilingLevel()</code> traz o estado <em>anterior</em> no campo <code>was</code>. Isso é de propósito: em produção, saber como estava é a diferença entre "eu liguei" e "eu não sei quem ligou". Anote o <code>was</code> antes de mudar.</p>
+</div>
+
+<hr>
+
+<h2>3. Os três níveis do profiler</h2>
+
+<p>O primeiro argumento do <code>setProfilingLevel()</code> é o nível. São três, e a diferença entre eles é o volume do que se grava:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Nível</th><th>O que grava</th><th>Custo</th><th>Quando usar</th></tr>
+<tr><td><code>0</code></td><td>nada — desligado</td><td>nenhum</td><td>o padrão; sempre volte para cá</td></tr>
+<tr><td><code>1</code></td><td>só o que passar de <code>slowms</code></td><td>baixo, proporcional ao volume de lentas</td><td>investigação em produção, por horas</td></tr>
+<tr><td><code>2</code></td><td><strong>todas</strong> as operações</td><td>alto: enche a coleção rápido e escreve muito</td><td>laboratório, ou minutos em produção</td></tr>
+</table>
+</div>
+
+<p>Repare que o nível 1 não é "gravar as lentas que eu escolher": é gravar as que passarem do limite <code>slowms</code>. O limite é a régua, e ajustá-lo é o pulo do gato. Com <code>slowms: 100</code> você vê o que passa de um décimo de segundo. Com <code>slowms: 0</code>, vê tudo — útil no laboratório, caro em produção.</p>
+
+<p>O nível 2 existe por um motivo bem específico: descobrir <em>o que</em> a aplicação manda, sem filtro nenhum. Numa sessão de depuração com o banco parado, é ótimo. Num servidor com mil consultas por segundo, é uma máquina de escrever dentro do banco.</p>
+
+<hr>
+
+<h2>4. Ligar: <code>setProfilingLevel(1, { slowms: 0 })</code></h2>
+
+<p>Para a aula, o limite vai a zero de propósito: assim aparecem <em>todas</em> as operações do laboratório e você vê o formato completo do documento. Num servidor de verdade, o número seria <code>100</code> ou mais.</p>
+
+<pre class="file" data-file="ligar.js">db.setProfilingLevel(1, { slowms: 0 })</pre>
+
+<dl class="anatomy">
+  <dt>db.setProfilingLevel</dt><dd>o método que muda o nível do profiler neste banco. É uma escrita de configuração: fica valendo até o servidor reiniciar <em>ou</em> alguém mudar de novo.</dd>
+  <dt>(1</dt><dd>o nível: <code>1</code> = gravar as operações acima do limite. O parêntese abre a lista de argumentos.</dd>
+  <dt>,</dt><dd>a vírgula separa o nível das opções. Esquecer a vírgula é erro de sintaxe, não de banco.</dd>
+  <dt>{{ slowms: 0 }}</dt><dd>o segundo argumento: um objeto de opções. <code>slowms</code> é o limite em milissegundos; <code>0</code> grava tudo. Poderia ser <code>{{ slowms: 100, sampleRate: 0.5 }}</code> para gravar metade das lentas.</dd>
+  <dt>)</dt><dd>fecha a chamada.</dd>
+</dl>
+
+<pre class="term">loja> db.setProfilingLevel(1, { slowms: 0 })
+{ was: 0, slowms: 0, sampleRate: 1, ok: 1 }</pre>
+
+<p>O <code>was: 0</code> confirma: estava desligado, agora está no nível 1. A partir deste instante, cada operação acima do limite vira um documento em <code>loja.system.profile</code>.</p>
+
+<p>Agora três operações comuns, para ter o que ler:</p>
+
+<pre class="file" data-file="trabalho.js">db.pedidos.find({ status: "entregue" }).limit(3).toArray()
+db.pedidos.countDocuments({ cidade: "Recife" })
+db.pedidos.aggregate([ { $group: { _id: "$status", n: { $sum: 1 } } } ]).toArray()</pre>
+
+<hr>
+
+<h2>5. A anatomia de um documento de perfil</h2>
+
+<p>Este é o registro que o profiler gravou para o <code>find()</code> com <code>limit(3)</code>. Reproduzido como saiu:</p>
+
+<pre class="term">loja> db.system.profile.find({ ns: "loja.pedidos", op: "query" }).sort({ ts: -1 }).limit(1).toArray()
+[
+  {
+    op: 'query',
+    ns: 'loja.pedidos',
+    command: {
+      find: 'pedidos',
+      filter: { status: 'entregue' },
+      limit: 3,
+      lsid: { id: UUID('4cdf3b4b-c9b8-4c6f-8b4f-338e2fe10466') },
+      '$db': 'loja'
+    },
+    keysExamined: 3,
+    docsExamined: 3,
+    nBatches: 1,
+    cursorExhausted: true,
+    numYield: 0,
+    nreturned: 3,
+    planCacheShapeHash: '5D6543D9',
+    planCacheKey: 'BA4EE208',
+    queryShapeHash: '35D08EB154CD402988866BD8B95F910381E29F1303A999DFECE5ACC59A3CA328',
+    queryFramework: 'classic',
+    locks: { Global: { acquireCount: { r: Long('2') } } },
+    flowControl: {},
+    storage: {},
+    responseLength: 436,
+    protocol: 'op_msg',
+    cpuNanos: 355201,
+    millis: 0,
+    planSummary: 'IXSCAN { status: 1 }',
+    planningTimeMicros: 220,
+    execStats: {
+      isCached: false,
+      stage: 'LIMIT',
+      nReturned: 3,
+      works: 4,
+      advanced: 3,
+      needTime: 0,
+      isEOF: 1,
+      limitAmount: 3,
+      inputStage: {
+        stage: 'FETCH',
+        ...
+      }
+    }
+  }
+]</pre>
+
+<p>É muita informação, e é toda útil. Os campos que você vai olhar primeiro:</p>
+
+<ul>
+  <li><code>op: 'query'</code> — o tipo da operação. Leitura é <code>query</code>; comandos (como <code>countDocuments</code>) aparecem como <code>command</code>; escritas aparecem como <code>insert</code>, <code>update</code>, <code>remove</code>.</li>
+  <li><code>ns: 'loja.pedidos'</code> — o <em>namespace</em>: banco e coleção, separados por ponto.</li>
+  <li><code>command</code> — o comando inteiro, como a aplicação mandou. Aqui aparece o <code>filter</code>, o <code>limit</code> e até o <code>lsid</code> (o identificador da sessão).</li>
+  <li><code>millis: 0</code> — o tempo total, em milissegundos. É o número que a câmera existe para medir.</li>
+  <li><code>docsExamined: 3</code> e <code>keysExamined: 3</code> — os mesmos números do <code>explain()</code>, agora de graça, sem você ter pedido.</li>
+  <li><code>nreturned: 3</code> — quantos documentos voltaram. Note o "n" minúsculo, diferente do <code>nReturned</code> do <code>explain()</code>.</li>
+  <li><code>planSummary: 'IXSCAN {{ status: 1 }}'</code> — o plano em uma linha. Aqui você vê, no meio de mil registros, quem foi <code>COLLSCAN</code>.</li>
+  <li><code>ts</code> — o horário da operação (aparece no documento; foi cortado aqui por causa do tamanho).</li>
+  <li><code>appName</code> — o nome que o cliente declarou ("mongosh 2.5.6", "Node.js", "app-loja"). Serve para separar o que é da sua aplicação e o que é do seu colega.</li>
+  <li><code>execStats</code> — a árvore do plano inteira, igual à do <code>explain("executionStats")</code>.</li>
+</ul>
+
+<div class="note">
+<strong>Duas grafias que confundem</strong>
+<p>No documento do profiler o campo é <code>nreturned</code> (tudo minúsculo). No <code>explain()</code> é <code>nReturned</code>. E o que o <code>explain()</code> chama de <code>stage</code>, o profiler guarda em <code>execStats.stage</code>. Não é capricho: são dois formatos diferentes, com a mesma informação.</p>
+</div>
+
+<hr>
+
+<h2>6. O que o perfil guarda de diferente: <code>countDocuments</code></h2>
+
+<p>Há uma surpresa proveitosa no perfil da Ana. A chamada <code>countDocuments()</code> não aparece como uma consulta simples: ela é reescrita pelo servidor como um <strong>pipeline de agregação</strong>. O registro prova:</p>
+
+<pre class="term">loja> db.system.profile.find({ op: "command", "command.count": { $exists: true } }).toArray()
+[
+  {
+    op: 'command',
+    ns: 'loja.pedidos',
+    command: {
+      aggregate: 'pedidos',
+      pipeline: [
+        { '$match': { cidade: 'Recife' } },
+        { '$group': { _id: 1, n: { '$sum': 1 } } }
+      ],
+      cursor: {},
+      '$db': 'loja'
+    },
+    keysExamined: 400,
+    docsExamined: 0,
+    nreturned: 1,
+    millis: 0,
+    planSummary: 'COUNT_SCAN { cidade: 1 }',
+    ...
+  }
+]</pre>
+
+<p>Duas lições em um registro. A primeira: o <code>countDocuments()</code> do seu código virou <code>{{ $match }} + {{ $group }}</code> no servidor — é por isso que ele aceita filtros e calcula de forma confiável. A segunda, e mais importante: <code>docsExamined: 0</code>. O plano <code>COUNT_SCAN</code> contou as 400 entradas do índice <code>cidade_1</code> <strong>sem abrir um único documento</strong>. Contar é uma das poucas operações que um índice resolve sozinho.</p>
+
+<p>Sem o índice, a mesma contagem viraria um <code>COLLSCAN</code> de 2.000 documentos. É a diferença entre ler 400 chaves pequenas e 2.000 documentos inteiros.</p>
+
+<hr>
+
+<h2>7. Quatro consultas prontas para achar a culpada</h2>
+
+<p>O profiler grava; falta perguntar. Estas quatro consultas resolvem quase toda investigação, e todas rodam contra <code>system.profile</code> como se fosse uma coleção comum.</p>
+
+<p><strong>1. O que aconteceu nos últimos minutos?</strong> Ordene pelo horário e limite:</p>
+
+<pre class="file" data-file="ultimas.js">db.system.profile.find({ ns: "loja.pedidos" }, { op: 1, millis: 1, docsExamined: 1, keysExamined: 1, planSummary: 1, nreturned: 1 })
+  .sort({ ts: -1 }).limit(4).toArray()</pre>
+
+<pre class="term">loja> db.system.profile.find({ ns: "loja.pedidos" }, { op: 1, millis: 1, docsExamined: 1, keysExamined: 1, planSummary: 1, nreturned: 1 })
+...   .sort({ ts: -1 }).limit(4).toArray()
+[
+  {
+    op: 'command',
+    keysExamined: 0,
+    docsExamined: 2000,
+    nreturned: 4,
+    millis: 7,
+    planSummary: 'COLLSCAN'
+  },
+  {
+    op: 'command',
+    keysExamined: 400,
+    docsExamined: 0,
+    nreturned: 1,
+    millis: 0,
+    planSummary: 'COUNT_SCAN { cidade: 1 }'
+  },
+  {
+    op: 'query',
+    keysExamined: 3,
+    docsExamined: 3,
+    nreturned: 3,
+    millis: 0,
+    planSummary: 'IXSCAN { status: 1 }'
+  }
+]</pre>
+
+<p>A projeção (o segundo objeto) é essencial: sem ela, cada registro vem com o <code>command</code> inteiro, o <code>execStats</code> inteiro e mais trinta campos. Com ela, você lê dez registros numa tela e acha o <code>COLLSCAN</code> de 2.000 documentos em dois segundos.</p>
+
+<p><strong>2. O que passou de X milissegundos?</strong> Troque <code>100</code> pelo seu limite:</p>
+
+<pre class="file" data-file="lentas.js">db.system.profile.find({ millis: { $gt: 100 } }).sort({ millis: -1 }).toArray()</pre>
+
+<p><strong>3. O que leu mais documentos sem precisar?</strong> O desperdício é <code>docsExamined</code> muito maior que <code>nreturned</code>:</p>
+
+<pre class="term">loja> db.system.profile.find({ docsExamined: { $gt: 100 } }).count()
+1</pre>
+
+<p><strong>4. O resumo por plano.</strong> Esta é a consulta que vale ouro: agrupa os registros por <code>planSummary</code> e soma o trabalho de cada tipo de plano.</p>
+
+<pre class="file" data-file="resumo.js">db.system.profile.aggregate([
+  { $group: { _id: "$planSummary", consultas: { $sum: 1 }, docs: { $sum: "$docsExamined" }, ms: { $sum: "$millis" } } },
+  { $sort: { docs: -1 } }
+]).toArray()</pre>
+
+<pre class="term">loja> db.system.profile.aggregate([
+...   { $group: { _id: "$planSummary", consultas: { $sum: 1 }, docs: { $sum: "$docsExamined" }, ms: { $sum: "$millis" } } },
+...   { $sort: { docs: -1 } }
+... ]).toArray()
+[
+  { _id: 'COLLSCAN', consultas: 4, docs: 2022, ms: 7 },
+  { _id: 'IXSCAN { status: 1 }', consultas: 2, docs: 6, ms: 0 },
+  { _id: 'COUNT_SCAN { cidade: 1 }', consultas: 1, docs: 0, ms: 0 },
+  { _id: null, consultas: 3, docs: 0, ms: 4 }
+]</pre>
+
+<p>A leitura é imediata: quatro operações com <code>COLLSCAN</code> abriram 2.022 documentos e gastaram 7 ms; as duas com <code>IXSCAN</code> abriram 6 documentos e não gastaram nem 1 ms. O <code>_id: null</code> são os comandos que não têm plano de consulta (mudar o nível do profiler, por exemplo) — não são consultas e podem ser ignorados.</p>
+
+<div class="trymongosh" data-goal="outre:\[\s*\{\s*_id: 'op2',\s*op: 'query',\s*ns: 'loja\.pedidos',\s*millis: 180\s*\}\s*\]">
+<p class="try-task"><strong>Missão:</strong> abaixo está um pedaço de log com três operações. Deixe só a que passou de <strong>100 ms</strong>, usando <code>$gt</code>, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.log.insertMany([
+  { _id: "op1", op: "query",   ns: "loja.pedidos", millis: 0   },
+  { _id: "op2", op: "query",   ns: "loja.pedidos", millis: 180 },
+  { _id: "op3", op: "command", ns: "loja.pedidos", millis: 2   }
+])
+db.log.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.log.insertMany([
+  { _id: "op1", op: "query",   ns: "loja.pedidos", millis: 0   },
+  { _id: "op2", op: "query",   ns: "loja.pedidos", millis: 180 },
+  { _id: "op3", op: "command", ns: "loja.pedidos", millis: 2   }
+])
+db.log.find({ millis: { $gt: 100 } })</pre>
+</div>
+
+<hr>
+
+<h2>8. A coleção <code>system.profile</code>: pequena e circular</h2>
+
+<p>O caderno do profiler não é infinito, e isso é uma proteção. Ele é uma <strong>capped collection</strong> (coleção fechada): um espaço fixo de 1 MB por banco, que escreve sempre no fim e sobrescreve o começo quando enche. Você vai estudar esse tipo de coleção em <a href="capped-collection.html">Capped collections</a>; aqui basta saber o efeito prático: <strong>as gravações mais antigas somem</strong> sem aviso.</p>
+
+<pre class="term">loja> db.system.profile.stats().capped
+true
+loja> db.system.profile.stats().maxSize
+1048576
+loja> db.system.profile.stats().max
+0</pre>
+
+<p><code>capped: true</code> confirma o tipo; <code>maxSize: 1048576</code> é o teto em bytes (1 MiB); <code>max: 0</code> quer dizer "sem limite de quantidade, só de tamanho". Com 1 MB, cabem algumas centenas de registros detalhados — o suficiente para os últimos minutos de um incidente, longe de ser um histórico. Quem precisa de histórico usa os <strong>logs do servidor</strong> (arquivo em disco, que não se apaga sozinho) ou um sistema de monitoramento.</p>
+
+<p>Como o tamanho é fixo, o profiler nunca "estoura o disco". É esse o motivo de ele ser uma coleção capped em vez de uma coleção comum: um registro de diagnóstico não pode ser a causa do incidente.</p>
+
+<div class="tip">
+<strong>Mudar o tamanho do caderno</strong>
+<p>Se 1 MB não bastar, o caminho é desligar, apagar a coleção e criá-la de novo com o tamanho desejado — o servidor a recria como capped ao religar o profiler:</p>
+<pre class="file" data-file="aumentar.js">db.setProfilingLevel(0)
+db.system.profile.drop()
+db.createCollection("system.profile", { capped: true, size: 5242880 })
+db.setProfilingLevel(1, { slowms: 100 })</pre>
+<p>Ela precisa ser <strong>capped</strong>: um <code>createCollection</code> sem <code>{{ capped: true }}</code> deixa o servidor recusar a ligação (seção 12).</p>
+</div>
+
+<hr>
+
+<h2>9. O resumo por tipo de operação</h2>
+
+<p>A consulta 4 agrupa por plano. Outra pergunta comum é por <em>tipo</em> de operação: "quem escreve mais, quem lê mais?". Trocar o campo do <code>$group</code> resolve:</p>
+
+<pre class="file" data-file="por-tipo.js">db.system.profile.aggregate([
+  { $group: { _id: "$op", n: { $sum: 1 }, docs: { $sum: "$docsExamined" }, ms: { $sum: "$millis" } } },
+  { $sort: { ms: -1 } }
+]).toArray()</pre>
+
+<pre class="term">loja> db.system.profile.aggregate([
+...   { $group: { _id: "$op", n: { $sum: 1 }, docs: { $sum: "$docsExamined" }, ms: { $sum: "$millis" } } },
+...   { $sort: { ms: -1 } }
+... ]).toArray()
+[
+  { _id: 'command', n: 6, docs: 2000, ms: 11 },
+  { _id: 'query', n: 2, docs: 6, ms: 0 }
+]</pre>
+
+<p>O <code>op: 'command'</code> junta tudo o que não é o comando <code>find</code> cru: agregações, contagens, comandos administrativos. O total de 2.000 documentos vem da agregação com <code>COLLSCAN</code>, e o 11 ms do mesmo lugar. É esse tipo de leitura que diz onde colocar o esforço.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'query',\s*n: 2">
+<p class="try-task"><strong>Missão:</strong> conte quantas operações de cada tipo existem no log abaixo, usando <code>aggregate()</code> com <code>$group</code> por <code>op</code>. A saída deve mostrar <code>_id: 'query'</code> com <code>n: 2</code>.</p>
+<pre class="script" data-file="mongosh">db.log.insertMany([
+  { _id: "op1", op: "query",   millis: 0   },
+  { _id: "op2", op: "query",   millis: 180 },
+  { _id: "op3", op: "command", millis: 2   }
+])
+db.log.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.log.insertMany([
+  { _id: "op1", op: "query",   millis: 0   },
+  { _id: "op2", op: "query",   millis: 180 },
+  { _id: "op3", op: "command", millis: 2   }
+])
+db.log.aggregate([ { $group: { _id: "$op", n: { $sum: 1 } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>10. Nível 2: gravar tudo (e por que isso assusta)</h2>
+
+<p>Subir para o nível 2 grava cada operação, sem filtro de tempo. É a única forma de ver <em>tudo</em> o que a aplicação pede — e a mais perigosa.</p>
+
+<pre class="term">loja> db.setProfilingLevel(2)
+{ was: 1, slowms: 0, sampleRate: 1, ok: 1 }
+loja> db.pedidos.find({ cidade: "Recife" }).limit(1).toArray()
+[ { _id: 4, cliente: 'cliente4', cidade: 'Recife', status: 'cancelado', total: 4.9, data: ISODate('2025-01-05T00:00:00.000Z') } ]
+loja> db.pedidos.findOne({ _id: 3 })
+{
+  _id: 3,
+  cliente: 'cliente3',
+  cidade: 'Belo Horizonte',
+  status: 'enviado',
+  total: 3.9,
+  data: ISODate('2025-01-04T00:00:00.000Z')
+}
+loja> db.system.profile.countDocuments()
+14</pre>
+
+<p>Duas consultas e o contador saltou de 9 para 14. As cinco gravações extras são as operações internas do shell (a troca de mensagens, o <code>hello</code>, o próprio <code>countDocuments</code>). Com o nível 2, tudo entra — inclusive o que não interessa. Num servidor movimentado, isso significa escrever um documento de diagnóstico para cada consulta, e a coleção de 1 MB passa a guardar <strong>segundos</strong> de história em vez de minutos.</p>
+
+<p>Use o nível 2 assim: ligue, rode o caso que você quer reproduzir, desligue. Nunca "deixa ligado para ver o que aparece".</p>
+
+<hr>
+
+<h2>11. Desligar e limpar</h2>
+
+<p>Investigação terminada, gravador desligado:</p>
+
+<pre class="term">loja> db.setProfilingLevel(0)
+{ was: 2, slowms: 0, sampleRate: 1, ok: 1 }
+loja> db.getProfilingStatus()
+{ was: 0, slowms: 0, sampleRate: 1, ok: 1 }
+loja> db.system.profile.drop()
+true</pre>
+
+<p>O <code>was: 2</code> na primeira resposta diz de onde você veio. Depois de desligar, o <code>getProfilingStatus()</code> volta a mostrar nível zero. Apagar a coleção é opcional (ela some sozinha na rotação), mas é boa prática: os registros têm nomes de coleção, filtros e identificadores de sessão — informação de quem usa o sistema.</p>
+
+<div class="warning">
+<strong>Cuidado com o que você compartilha</strong>
+<p>Um documento de perfil pode conter dados pessoais dentro do <code>command</code> (um filtro com CPF, e-mail ou telefone). Antes de colar um trecho em chamado ou em conversa, apague esses campos — ou projete só os números.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:\[\s*\{\s*op: 'query',\s*ns: 'loja\.pedidos',\s*millis: 180\s*\}\s*\]">
+<p class="try-task"><strong>Missão final:</strong> mostre <strong>só a operação mais lenta</strong> do log, e só com os campos <code>op</code>, <code>ns</code> e <code>millis</code> (sem o <code>_id</code>). A saída deve ser um único documento.</p>
+<pre class="script" data-file="mongosh">db.log.insertMany([
+  { _id: "op1", op: "query",   ns: "loja.pedidos", millis: 0   },
+  { _id: "op2", op: "query",   ns: "loja.pedidos", millis: 180 },
+  { _id: "op3", op: "command", ns: "loja.pedidos", millis: 2   }
+])
+db.log.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.log.insertMany([
+  { _id: "op1", op: "query",   ns: "loja.pedidos", millis: 0   },
+  { _id: "op2", op: "query",   ns: "loja.pedidos", millis: 180 },
+  { _id: "op3", op: "command", ns: "loja.pedidos", millis: 2   }
+])
+db.log.find({}, { _id: 0, op: 1, ns: 1, millis: 1 }).sort({ millis: -1 }).limit(1)</pre>
+</div>
+
+<hr>
+
+<h2>12. Quanto custa deixar o profiler ligado</h2>
+
+<p>Três custos, em ordem de importância:</p>
+
+<p><strong>1. Escrita extra.</strong> Cada operação gravada é um documento a mais para escrever. Com <code>slowms</code> alto, são poucos documentos e o custo é desprezível. Com nível 2, é uma escrita por consulta — o dobro de trabalho para o disco.</p>
+
+<p><strong>2. Memória de cache.</strong> A coleção <code>system.profile</code> ocupa parte do cache do WiredTiger, competindo com os dados de verdade. 1 MB é pouco; num servidor com <code>slowms: 0</code> e muito movimento, a rotação constante gera trabalho de escrita contínuo.</p>
+
+<p><strong>3. O risco de esquecer.</strong> O pior custo é humano: alguém liga para investigar na sexta, esquece, e na segunda o banco está escrevendo diagnóstico sem parar. Por isso a primeira e a última linha de qualquer investigação são iguais: <code>db.getProfilingStatus()</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Alternativa</th><th>O que mostra</th><th>Custo</th></tr>
+<tr><td><code>explain("executionStats")</code></td><td>uma consulta, na hora, com plano completo</td><td>nenhum (só planeja)</td></tr>
+<tr><td>profiler nível 1</td><td>as operações acima do limite, com plano</td><td>baixo</td></tr>
+<tr><td>profiler nível 2</td><td>todas as operações</td><td>alto</td></tr>
+<tr><td><code>slowms</code> nos logs</td><td>as lentas no arquivo de log do servidor, sem coleção</td><td>baixo, histórico em disco</td></tr>
+<tr><td><code>currentOp()</code></td><td>o que está rodando agora</td><td>nenhum</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>13. Quando dá errado</h2>
+
+<p>As três mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4, em inglês, como o MongoDB fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — inventar um nível</strong>
+<p>O nível é um número de 0 a 2. Quem tenta "3" achando que é mais detalhe recebe:</p>
+<pre class="file" data-file="errado.js">db.setProfilingLevel(5)</pre>
+<pre class="out">MongoshInvalidInputError: [COMMON-10001] Input level 5 is out of range [0..2]</pre>
+<p>"Input level 5 is out of range [0..2]" quer dizer: o nível 5 está fora da faixa de 0 a 2. O erro é do <code>mongosh</code> (o código <code>COMMON-10001</code> é do shell), porque ele valida antes de enviar ao servidor. Não existe nível 3: mais detalhe que o 2 seria gravar o quê?</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — mandar o <code>slowms</code> como texto</strong>
+<p>Número entre aspas é texto. O servidor recusa o tipo antes de gravar a configuração:</p>
+<pre class="file" data-file="errado2.js">db.setProfilingLevel(1, { slowms: "50" })</pre>
+<pre class="out">MongoServerError: BSON field 'profile.slowms' is the wrong type 'string', expected types '[double, decimal, long, int']</pre>
+<p>A mensagem é explícita: o campo <code>profile.slowms</code> está com o tipo errado (<code>'string'</code>) e o servidor espera um número (<code>double</code>, <code>decimal</code>, <code>long</code> ou <code>int</code>). Tire as aspas: <code>{{ slowms: 50 }}</code>. Repare no <code>ok</code> ausente: com erro, a configuração não é aplicada.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a coleção <code>system.profile</code> que não é capped</strong>
+<p>Quem apaga <code>system.profile</code> e a recria "na mão" com <code>createCollection("system.profile")</code> — sem <code>capped</code> — descobre o problema só na hora de ligar o profiler:</p>
+<pre class="file" data-file="errado3.js">db.createCollection("system.profile")
+db.setProfilingLevel(1, { slowms: 0 })</pre>
+<pre class="out">{ ok: 1 }
+MongoServerError: loja.system.profile exists but isn't capped</pre>
+<p>"exists but isn't capped" quer dizer: a coleção existe, mas não é capped. O profiler só escreve numa coleção circular, porque precisa descartar o passado. O conserto é apagar e deixar o servidor criar:</p>
+<pre class="file" data-file="certo.js">db.system.profile.drop()
+db.setProfilingLevel(1, { slowms: 0 })</pre>
+<p>Depois disso, <code>db.system.profile.stats().capped</code> devolve <code>true</code> — o servidor criou a coleção do jeito certo, com 1 MB.</p>
+</div>
+
+<hr>
+
+<h2>14. Referência rápida do profiler</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando / campo</th><th>O que faz / significa</th></tr>
+<tr><td><code>db.getProfilingStatus()</code></td><td>mostra nível, <code>slowms</code> e <code>sampleRate</code></td></tr>
+<tr><td><code>db.setProfilingLevel(0)</code></td><td>desliga o profiler</td></tr>
+<tr><td><code>db.setProfilingLevel(1, {{ slowms: 100 }})</code></td><td>grava só o que passar de 100 ms</td></tr>
+<tr><td><code>db.setProfilingLevel(2)</code></td><td>grava todas as operações</td></tr>
+<tr><td><code>was</code></td><td>na resposta, o estado anterior à mudança</td></tr>
+<tr><td><code>sampleRate</code></td><td>fração das lentas que é gravada (1 = todas)</td></tr>
+<tr><td><code>db.system.profile.find()</code></td><td>lê as gravações do banco atual</td></tr>
+<tr><td><code>db.system.profile.drop()</code></td><td>apaga as gravações</td></tr>
+<tr><td><code>op</code></td><td><code>query</code>, <code>command</code>, <code>insert</code>, <code>update</code>, <code>remove</code></td></tr>
+<tr><td><code>ns</code></td><td>banco.coleção da operação</td></tr>
+<tr><td><code>millis</code></td><td>tempo total da operação, em milissegundos</td></tr>
+<tr><td><code>docsExamined</code> / <code>keysExamined</code></td><td>documentos e chaves de índice lidos</td></tr>
+<tr><td><code>nreturned</code></td><td>documentos devolvidos (minúsculo, diferente do <code>explain</code>)</td></tr>
+<tr><td><code>planSummary</code></td><td><code>COLLSCAN</code>, <code>IXSCAN {{ … }}</code>, <code>COUNT_SCAN {{ … }}</code></td></tr>
+<tr><td><code>execStats</code></td><td>a árvore do plano, como no <code>explain("executionStats")</code></td></tr>
+<tr><td><code>appName</code></td><td>quem mandou a operação, segundo o cliente</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o nível <code>1</code> do profiler grava?</p><label><input type="radio" name="q1"> todas as operações, sem filtro</label><label><input type="radio" name="q1"> só as operações que passarem de <code>slowms</code></label><label><input type="radio" name="q1"> só as operações de escrita</label><label><input type="radio" name="q1"> nada — o nível 1 é o desligado</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O registro mostra <code>planSummary: 'COLLSCAN'</code> e <code>docsExamined: 2000</code>. O que fazer?</p><label><input type="radio" name="q2"> aumentar o <code>slowms</code> para esconder a operação</label><label><input type="radio" name="q2"> subir o profiler para o nível 2</label><label><input type="radio" name="q2"> apagar <code>system.profile</code></label><label><input type="radio" name="q2"> criar o índice que o filtro dessa operação precisa</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Por que <code>system.profile</code> é uma coleção capped?</p><label><input type="radio" name="q3"> para ter tamanho fixo e descartar as gravações antigas sozinha</label><label><input type="radio" name="q3"> porque coleções capped são mais rápidas de ler</label><label><input type="radio" name="q3"> porque só coleções capped aceitam índices</label><label><input type="radio" name="q3"> porque o profiler precisa de um índice <code>_id</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.<input data-answer="setProfilingLevel">(1, { slowms: 100 })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O profiler é a <strong>câmera</strong>: grava o que aconteceu de verdade, inclusive consultas que você não escreveu.</li>
+  <li><code>db.getProfilingStatus()</code> mostra o estado; a resposta do <code>setProfilingLevel()</code> traz o <strong>estado anterior</strong> em <code>was</code>.</li>
+  <li>Três níveis: <code>0</code> desligado, <code>1</code> só acima de <code>slowms</code>, <code>2</code> tudo.</li>
+  <li>As gravações ficam em <code>system.profile</code>, uma coleção <strong>capped de 1 MB</strong> por banco, que se sobrescreve.</li>
+  <li>Os campos que importam: <code>millis</code>, <code>docsExamined</code>, <code>keysExamined</code>, <code>nreturned</code>, <code>planSummary</code>, <code>ns</code>, <code>op</code>.</li>
+  <li><code>countDocuments()</code> aparece como <code>command</code> com um pipeline de agregação — e pode responder com <code>COUNT_SCAN</code>, sem abrir documento.</li>
+  <li>Agrupar o perfil por <code>planSummary</code> mostra, num relance, quem está lendo demais.</li>
+  <li>Nível 2 grava tudo e enche a coleção em segundos: ligue, reproduza, desligue.</li>
+  <li>Investigação termina com <code>setProfilingLevel(0)</code> e, de preferência, <code>drop()</code> na coleção.</li>
+  <li>Os erros reais: nível fora de <code>[0..2]</code>, <code>slowms</code> como texto e <code>system.profile</code> não capped.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB explain() — lendo o plano da consulta | Guia MongoDB</title>
+<meta name="description" content="O explain() do MongoDB explicado devagar: as três verbosidades, o plano em árvore (IXSCAN, FETCH, SUBPLAN), indexBounds, allPlansExecution e a consulta coberta, com saídas reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">explain()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já sabe que o <code>find()</code> dela demora, mas não sabe <em>por quê</em> — e trocar o código no escuro é apostar. O <code>explain()</code> (em inglês, "explicar") é o exame de raio X do MongoDB: você entrega a consulta e ele devolve o <strong>plano</strong> — por onde o banco começou, quais índices considerou, quantos documentos abriu e quanto tempo gastou em cada etapa. Nesta aula você aprende a ler esse plano linha por linha, com as saídas reais de um MongoDB 8.0 com 2.000 pedidos.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>explain()</code> devolve e por que ele <strong>não</strong> devolve os documentos.</li>
+  <li>As três verbosidades — <code>queryPlanner</code>, <code>executionStats</code> e <code>allPlansExecution</code> — e quando cada uma serve.</li>
+  <li>A ler o plano em árvore: <code>FETCH</code> por fora, <code>IXSCAN</code> por dentro.</li>
+  <li>Os quatro números que decidem se a consulta está boa: <code>nReturned</code>, <code>totalKeysExamined</code>, <code>totalDocsExamined</code> e o tempo.</li>
+  <li>O que são <code>works</code>, <code>advanced</code>, <code>needTime</code> e <code>needYield</code>.</li>
+  <li>Como ler <code>indexBounds</code> — a parte do índice que a consulta visitou.</li>
+  <li>O que fazer com os planos que perderam (<code>rejectedPlans</code>).</li>
+  <li>A <strong>consulta coberta</strong>: quando o banco responde sem abrir um único documento.</li>
+  <li>O <code>explain()</code> de um <code>aggregate()</code>, com o plano em dois formatos.</li>
+  <li>O que o <code>explain()</code> <em>não</em> conta — e os erros de quem pede o exame errado.</li>
+</ul>
+</div>
+
+<p>Todas as saídas foram colhidas no <strong>MongoDB 8.0.4</strong> com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (<code>ana@notebook</code>), no banco <code>loja</code>, coleção <code>pedidos</code> com 2.000 documentos e três índices: <code>_id_</code>, <code>status_1</code> e <code>cidade_1</code>. Quando o plano é grande, o trecho aparece cortado com <code>…</code> e o texto avisa o que ficou de fora.</p>
+
+<hr>
+
+<h2>1. A ideia: a receita do bolo, não o bolo</h2>
+
+<p>Imagine que você pediu um bolo e ele chegou queimado. Reclamar com o confeiteiro "ficou ruim" não resolve nada. O que resolve é pedir a <strong>receita</strong>: em que ordem ele misturou, quanto tempo deixou no forno, se usou a farinha certa. Com a receita na mão, você acha o passo errado em dois minutos.</p>
+
+<p>O <code>explain()</code> é a receita da consulta. Você escreve <code>db.pedidos.find({ status: "entregue" })</code>, mas o MongoDB não executa isso como uma linha só: ele <strong>planeja</strong> antes. Escolhe um índice (ou nenhum), decide se precisa buscar o documento inteiro, e encadeia etapas. O <code>explain()</code> devolve exatamente essa sequência de etapas — e as estatísticas de cada uma.</p>
+
+<p>A consequência prática mais importante: <code>explain()</code> <strong>não devolve os documentos</strong>. Ele devolve a receita. Se você precisar do bolo, use <code>find()</code> sem <code>explain()</code>. E, como ele não devolve documentos, você pode rodar <code>explain()</code> numa consulta gigante sem medo de travar o terminal: o custo é planejar (e, no modo <code>executionStats</code>, executar uma vez para medir).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na cozinha</th><th>No MongoDB</th></tr>
+<tr><td>O bolo pronto</td><td>Os documentos que o <code>find()</code> devolve</td></tr>
+<tr><td>A receita, passo a passo</td><td>O <code>winningPlan</code>: a árvore de etapas</td></tr>
+<tr><td>"usei a farinha integral"</td><td><code>indexName: 'status_1'</code></td></tr>
+<tr><td>Quantas vezes abri a geladeira</td><td><code>totalDocsExamined</code></td></tr>
+<tr><td>A receita que foi descartada</td><td><code>rejectedPlans</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. As três verbosidades: quanto detalhe você pede</h2>
+
+<p>O primeiro argumento do <code>explain()</code> é a <strong>verbosidade</strong> — o quanto de detalhe você quer. São três valores, e só três:</p>
+
+<pre class="file" data-file="verbosidades.js">db.pedidos.find({ status: "entregue" }).explain()                       // "queryPlanner" (o padrão)
+db.pedidos.find({ status: "entregue" }).explain("executionStats")       // plano + números de execução
+db.pedidos.find({ status: "entregue" }).explain("allPlansExecution")    // + os planos que perderam</pre>
+
+<dl class="anatomy">
+  <dt>.find({ status: "entregue" })</dt><dd>a consulta examinada. Tudo o que você encaixar antes do <code>.explain()</code> — <code>sort()</code>, <code>limit()</code>, projeção — entra no plano.</dd>
+  <dt>.explain</dt><dd>o método que troca "execute e me dê os documentos" por "descreva como você executaria".</dd>
+  <dt>( )</dt><dd>vazio equivale a <code>"queryPlanner"</code>: só o plano, sem executar.</dd>
+  <dt>("executionStats")</dt><dd>o nível do meio: executa a consulta <strong>uma vez</strong> e devolve as contagens de leitura junto com o plano.</dd>
+  <dt>("allPlansExecution")</dt><dd>o nível mais fundo: além do vencedor, mostra o desempenho de cada plano que o MongoDB testou antes de escolher.</dd>
+</dl>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Verbosidade</th><th>Executa a consulta?</th><th>Devolve números?</th><th>Use quando</th></tr>
+<tr><td><code>"queryPlanner"</code> (padrão)</td><td>não</td><td>não</td><td>quer ver qual índice foi escolhido, rápido</td></tr>
+<tr><td><code>"executionStats"</code></td><td>sim, uma vez</td><td>sim</td><td>vai otimizar a consulta — é o modo do dia a dia</td></tr>
+<tr><td><code>"allPlansExecution"</code></td><td>sim, testando cada plano</td><td>sim, por plano</td><td>o planejador escolheu um índice estranho e você quer ver os candidatos</td></tr>
+</table>
+</div>
+
+<p>Note que <code>explain(true)</code> também funciona (o <code>true</code> é herança do shell antigo e equivale ao modo detalhado), mas o guia usa sempre o texto: quem lê seu código entende na hora.</p>
+
+<hr>
+
+<h2>3. O plano em árvore: <code>FETCH</code> por fora, <code>IXSCAN</code> por dentro</h2>
+
+<p>Vamos ler um plano de verdade. Esta é a consulta da Ana, com um índice em <code>status</code> já criado:</p>
+
+<pre class="file" data-file="plano.js">db.pedidos.find({ status: "entregue" }).explain().queryPlanner.winningPlan</pre>
+
+<pre class="term">loja> db.pedidos.find({ status: "entregue" }).explain().queryPlanner.winningPlan
+{
+  isCached: false,
+  stage: 'FETCH',
+  inputStage: {
+    stage: 'IXSCAN',
+    keyPattern: { status: 1 },
+    indexName: 'status_1',
+    isMultiKey: false,
+    multiKeyPaths: { status: [] },
+    isUnique: false,
+    isSparse: false,
+    isPartial: false,
+    indexVersion: 2,
+    direction: 'forward',
+    indexBounds: { status: [ '["entregue", "entregue"]' ] }
+  }
+}</pre>
+
+<p>Leia de fora para dentro, como uma cebola. O estágio de <strong>fora</strong> é o último a rodar; o de dentro é o primeiro. Aqui: primeiro o <code>IXSCAN</code> percorre o índice <code>status_1</code> pegando as entradas com valor "entregue"; depois o <code>FETCH</code> usa o endereço de cada entrada para ir buscar o documento inteiro. É assim que um índice funciona: ele guarda a <em>chave</em> e o <em>endereço</em>, não o documento.</p>
+
+<ul>
+  <li><code>stage: 'FETCH'</code> — "buscar": pegar o documento completo. O <code>inputStage</code> diz de onde vêm os endereços.</li>
+  <li><code>stage: 'IXSCAN'</code> — "index scan": percorrer o índice. É o estágio que você <em>quer</em> ver.</li>
+  <li><code>keyPattern: {{ status: 1 }}</code> — o formato do índice usado. <code>1</code> é ordem crescente, <code>-1</code> seria decrescente.</li>
+  <li><code>indexName: 'status_1'</code> — o nome do índice. O MongoDB gera o nome juntando campo e direção.</li>
+  <li><code>isMultiKey: false</code> — o índice não aponta para arrays. Se fosse um índice em <code>tags</code>, seria <code>true</code>.</li>
+  <li><code>isSparse</code>, <code>isPartial</code>, <code>isUnique</code> — qualidades do índice: esparso, parcial, único. Todas <code>false</code> é o índice comum.</li>
+  <li><code>direction: 'forward'</code> — a ordem de leitura do índice. <code>'backward'</code> aparece quando o banco percorre de trás para frente.</li>
+  <li><code>indexBounds</code> — o pedaço do índice visitado. É a estrela da seção 6.</li>
+</ul>
+
+<p>Quando o plano é um <code>COLLSCAN</code>, não existe <code>inputStage</code>: a varredura já é o começo e o fim. Por isso o plano de uma consulta sem índice é uma linha só, com <code>filter</code> — o filtro aplicado documento por documento. Essa diferença de formato (com ou sem <code>inputStage</code>) é a primeira coisa a olhar.</p>
+
+<hr>
+
+<h2>4. Os números da execução: os quatro que importam</h2>
+
+<p>Com <code>"executionStats"</code>, o plano vem acompanhado das contagens reais. Esta é uma consulta com <strong>dois</strong> campos no filtro e dois índices simples disponíveis:</p>
+
+<pre class="file" data-file="dois-campos.js">db.pedidos.find({ status: "entregue", cidade: "Recife" }).explain("executionStats").executionStats</pre>
+
+<pre class="term">loja> db.pedidos.find({ status: "entregue", cidade: "Recife" }).explain("executionStats").executionStats
+{
+  executionSuccess: true,
+  nReturned: 100,
+  executionTimeMillis: 1,
+  totalKeysExamined: 400,
+  totalDocsExamined: 400,
+  executionStages: {
+    isCached: false,
+    stage: 'FETCH',
+    filter: { status: { '$eq': 'entregue' } },
+    nReturned: 100,
+    executionTimeMillisEstimate: 0,
+    works: 402,
+    advanced: 100,
+    needTime: 300,
+    needYield: 0,
+    saveState: 0,
+    restoreState: 0,
+    isEOF: 1,
+    docsExamined: 400,
+    alreadyHasObj: 0,
+    inputStage: {
+      stage: 'IXSCAN',
+      nReturned: 400,
+      executionTimeMillisEstimate: 0,
+      works: 401,
+      advanced: 400,
+      needTime: 0,
+      needYield: 0,
+      saveState: 0,
+      restoreState: 0,
+      isEOF: 1,
+      keyPattern: { cidade: 1 },
+      indexName: 'cidade_1',
+      isMultiKey: false,</pre>
+
+<p>O MongoDB escolheu o índice <code>cidade_1</code> e usou o <code>status</code> só como <code>filter</code> no <code>FETCH</code> — repare que o <code>filter</code> saiu do <code>COLLSCAN</code> e foi para dentro do <code>FETCH</code>. Resultado: 400 documentos abertos para devolver 100.</p>
+
+<ul>
+  <li><code>nReturned: 100</code> — quantos documentos voltaram para a Ana. É o único número que a aplicação vê.</li>
+  <li><code>totalKeysExamined: 400</code> — quantas <strong>chaves de índice</strong> foram lidas. Todas as 400 entradas de "Recife".</li>
+  <li><code>totalDocsExamined: 400</code> — quantos <strong>documentos</strong> foram abertos no disco/memória. Aqui, um por chave: 400.</li>
+  <li><code>executionTimeMillis: 1</code> — o tempo total, em milissegundos, desta execução.</li>
+</ul>
+
+<p>A razão entre os números conta a história. <code>400 : 100</code> quer dizer "abri quatro documentos para cada um que usei". O índice ajudou (sem ele seriam 2.000), mas o filtro de <code>status</code> foi aplicado <em>depois</em> — três de cada quatro documentos lidos foram jogados fora. A solução é um índice composto <code>{{ cidade: 1, status: 1 }}</code>, que resolve as duas condições dentro do índice e reduz <code>totalDocsExamined</code> a 100. A escolha do índice composto é a aula <a href="indice-certo.html">Escolhendo o índice certo</a>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo</th><th>Significa</th><th>Bom sinal</th></tr>
+<tr><td><code>nReturned</code></td><td>documentos devolvidos</td><td>— (é a resposta)</td></tr>
+<tr><td><code>totalKeysExamined</code></td><td>chaves de índice lidas</td><td>próximo de <code>nReturned</code></td></tr>
+<tr><td><code>totalDocsExamined</code></td><td>documentos abertos</td><td>igual a <code>nReturned</code>, ou zero</td></tr>
+<tr><td><code>executionTimeMillis</code></td><td>tempo total da execução</td><td>varia; não use como prova</td></tr>
+<tr><td><code>executionSuccess</code></td><td>a execução terminou bem</td><td><code>true</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. Dentro do estágio: <code>works</code>, <code>advanced</code> e <code>needTime</code></h2>
+
+<p>Cada estágio traz um bloco de contadores que parece grego na primeira vez. São o "odômetro" da etapa:</p>
+
+<ul>
+  <li><code>works</code> — quantas unidades de trabalho o estágio executou. Cada documento examinado, cada avanço, cada parada conta.</li>
+  <li><code>advanced</code> — quantas vezes o estágio entregou um documento para o estágio de cima. No <code>FETCH</code> acima: 100.</li>
+  <li><code>needTime</code> — a diferença: as vezes em que ele trabalhou e <strong>não</strong> entregou nada. No <code>FETCH</code>: 300 (os documentos que não casaram com o filtro de status). É trabalho jogado fora, medido.</li>
+  <li><code>needYield</code>, <code>saveState</code>, <code>restoreState</code> — quantas vezes o estágio precisou <strong>dar passagem</strong> para outra operação e retomar depois. Zero é bom; números altos indicam disputa por locks.</li>
+  <li><code>isEOF</code> — chegou ao fim da coleção. <code>1</code> é o normal; <code>0</code> com <code>limit()</code> significa que ele parou antes, e isso é ótimo.</li>
+  <li><code>alreadyHasObj</code> — quantos documentos o <code>FETCH</code> já tinha na mão, vindos de um estágio anterior. Economia de leitura.</li>
+</ul>
+
+<p>Esses contadores existem porque o MongoDB mede tudo. Você não precisa decorá-los: precisa saber que <code>needTime</code> alto em relação a <code>advanced</code> é sinônimo de "estou lendo o que não serve".</p>
+
+<pre class="file" data-file="needtime.js">const s = db.pedidos.find({ status: "entregue" }).explain("executionStats").executionStats;
+printjson({ lidos: s.totalDocsExamined, devolvidos: s.nReturned, jogadosFora: s.executionStages.needTime })</pre>
+
+<pre class="term">loja> const s = db.pedidos.find({ status: "entregue" }).explain("executionStats").executionStats;
+loja> printjson({ lidos: s.totalDocsExamined, devolvidos: s.nReturned, jogadosFora: s.executionStages.needTime })
+{ lidos: 500, devolvidos: 500, jogadosFora: 0 }</pre>
+
+<p>Aqui, com índice em <code>status</code>, não sobrou nada para jogar fora: o índice já entregou só os entregues, e <code>needTime</code> zerou. Compare com o <code>COLLSCAN</code> da aula anterior: <code>needTime: 1500</code> — 1.500 documentos abertos e descartados.</p>
+
+<hr>
+
+<h2>6. <code>indexBounds</code>: o pedaço do índice que a consulta visitou</h2>
+
+<p>O <code>indexBounds</code> (limites do índice) é o campo mais subestimado do plano. Ele mostra <strong>qual fatia</strong> do índice o banco percorreu. Três exemplos reais dizem tudo:</p>
+
+<p><strong>Igualdade.</strong> A consulta pede <code>status: "entregue"</code>. O banco vai direto à entrada com esse valor:</p>
+
+<pre class="term">    indexBounds: { status: [ '["entregue", "entregue"]' ] }</pre>
+
+<p>O primeiro item é o começo e o segundo é o fim da faixa — aqui iguais, porque igualdade é uma faixa de um ponto só. Aspas dentro de aspas: o formato é <code>"[valor, valor]"</code>.</p>
+
+<p><strong>Índice inteiro.</strong> Quando o banco percorre tudo (por exemplo, porque alguém forçou um índice que não ajuda), os limites viram o mínimo e o máximo possíveis:</p>
+
+<pre class="term">    indexBounds: { cidade: [ '[MinKey, MaxKey]' ] }</pre>
+
+<p><code>MinKey</code> é "menor que qualquer coisa" e <code>MaxKey</code> é "maior que qualquer coisa". Ou seja: do primeiro ao último registro. Um <code>IXSCAN</code> com <code>[MinKey, MaxKey]</code> custa quase o mesmo que um <code>COLLSCAN</code> — a diferença é que ele lê o índice em vez da coleção.</p>
+
+<p><strong>Ordem invertida.</strong> Quando a consulta ordena ao contrário do índice, o banco percorre o índice de trás para frente:</p>
+
+<pre class="term">    direction: 'backward',
+    indexBounds: { data: [ '[MaxKey, MinKey]' ] }</pre>
+
+<p>Isso veio de <code>db.pedidos.find().sort({{ data: -1 }})</code> com um índice <code>{{ data: 1 }}</code>. Repare: o par de limites está invertido e <code>direction</code> virou <code>'backward'</code>. Nenhum <code>SORT</code> apareceu no plano — o índice <em>já estava</em> na ordem certa, só precisou ser lido ao contrário. É a economia mais barata que existe em ordenação.</p>
+
+<div class="trymongosh" data-goal="outre:key: \{ cidade: 1 \}">
+<p class="try-task"><strong>Missão:</strong> o comando abaixo lista os índices, e só existe o <code>_id_</code>. Crie um índice no campo <code>cidade</code> e liste de novo, para ver o <code>cidade_1</code> aparecer.</p>
+<pre class="script" data-file="mongosh">db.usuarios.getIndexes()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })
+db.usuarios.getIndexes()</pre>
+</div>
+
+<hr>
+
+<h2>7. <code>allPlansExecution</code>: os planos que perderam a eleição</h2>
+
+<p>Antes de executar, o MongoDB monta uma lista de planos possíveis — um por índice útil, mais variações com interseção de índices — e faz uma <strong>disputa</strong>: executa cada candidato por um número limitado de etapas e fica com o que promete menos trabalho. Com <code>"allPlansExecution"</code>, você vê o resultado da disputa.</p>
+
+<pre class="file" data-file="disputa.js">db.pedidos.find({ status: "entregue", cidade: "Recife" })
+  .explain("allPlansExecution").executionStats.allPlansExecution
+  .map(p =&gt; ({ stage: p.executionStages.stage, docs: p.totalDocsExamined, keys: p.totalKeysExamined, n: p.nReturned }))</pre>
+
+<pre class="term">loja> db.pedidos.find({ status: "entregue", cidade: "Recife" })
+...   .explain("allPlansExecution").executionStats.allPlansExecution
+...   .map(p =&gt; ({ stage: p.executionStages.stage, docs: p.totalDocsExamined, keys: p.totalKeysExamined, n: p.nReturned }))
+[
+  { stage: 'FETCH', docs: 400, keys: 400, n: 100 },
+  { stage: 'FETCH', docs: 401, keys: 401, n: 81 },
+  { stage: 'FETCH', docs: 45, keys: 401, n: 45 }
+]</pre>
+
+<p>Três candidatos, três números diferentes. O primeiro percorreu <code>cidade_1</code> (400 chaves); o segundo percorreu <code>status_1</code> (401 chaves — o "1" a mais é o fim da faixa); o terceiro <strong>combinou os dois índices</strong> e abriu só 45 documentos.</p>
+
+<p>Se um deles abriu 45 e outro abriu 400, por que o plano final abriu 400? Porque a disputa é uma <strong>amostra</strong>: cada candidato roda por um número limitado de etapas, e o vencedor é decidido pela estimativa de custo, não pelo resultado final. Estimativa é estimativa. É por isso que existe o <code>rejectedPlans</code> — a lista dos planos que o MongoDB descartou:</p>
+
+<pre class="term">loja> db.pedidos.find({ status: "entregue", cidade: "Recife" }).explain("allPlansExecution").queryPlanner.rejectedPlans
+[
+  {
+    isCached: false,
+    stage: 'FETCH',
+    filter: { cidade: { '$eq': 'Recife' } },
+    inputStage: {
+      stage: 'IXSCAN',
+      keyPattern: { status: 1 },
+      indexName: 'status_1',
+      ...
+    }
+  },
+  {
+    isCached: false,
+    stage: 'FETCH',
+    filter: {
+      '$and': [
+        { status: { '$eq': 'entregue' } },
+        { cidade: { '$eq': 'Recife' } }
+      ]
+    },
+    inputStage: {
+      stage: 'AND_SORTED',
+      inputStages: [
+        { stage: 'IXSCAN', keyPattern: { status: 1 }, ... },
+        { stage: 'IXSCAN', keyPattern: { cidade: 1 }, ... }
+      ]
+    }
+  }
+]</pre>
+
+<p>Apareceu um estágio novo: <code>AND_SORTED</code>, a <strong>interseção de índices</strong> — o banco lê dois índices e cruza os resultados. Funciona, mas custa duas leituras de índice para economizar leitura de documento, e por isso costuma perder para um índice composto bem feito. A lição de <code>allPlansExecution</code> é essa: quando o plano escolhido parece absurdo, veja os candidatos. Quase sempre falta o índice que resolveria tudo de uma vez.</p>
+
+<hr>
+
+<h2>8. Planos com <code>$or</code>: <code>SUBPLAN</code>, <code>OR</code> e <code>AND_SORTED</code></h2>
+
+<p>Um filtro com <code>$or</code> não vira um <code>IXSCAN</code> só: vira uma árvore. Cada ramo do "ou" é resolvido separadamente e os resultados são unidos:</p>
+
+<pre class="file" data-file="ou.js">db.pedidos.find({ $or: [ { status: "entregue" }, { cidade: "Recife" } ] }).explain().queryPlanner.winningPlan</pre>
+
+<pre class="term">loja> db.pedidos.find({ $or: [ { status: "entregue" }, { cidade: "Recife" } ] }).explain().queryPlanner.winningPlan
+{
+  isCached: false,
+  stage: 'SUBPLAN',
+  inputStage: {
+    stage: 'FETCH',
+    inputStage: {
+      stage: 'OR',
+      inputStages: [
+        {
+          stage: 'IXSCAN',
+          keyPattern: { status: 1 },
+          indexName: 'status_1',
+          direction: 'forward',
+          indexBounds: { status: [ '["entregue", "entregue"]' ] }
+        },
+        {
+          stage: 'IXSCAN',
+          keyPattern: { cidade: 1 },
+          indexName: 'cidade_1',
+          direction: 'forward',
+          indexBounds: { cidade: [ '["Recife", "Recife"]' ] }
+        }
+      ]
+    }
+  }
+}</pre>
+
+<p>De dentro para fora: dois <code>IXSCAN</code> (um por ramo), um <code>OR</code> que une os endereços, um <code>FETCH</code> que busca os documentos e um <code>SUBPLAN</code> por fora, que existe só para organizar a árvore. <code>SUBPLAN</code> não faz trabalho: é um invólucro.</p>
+
+<p>Detalhe importante: se <strong>um</strong> dos ramos do <code>$or</code> não tiver índice, o plano inteiro pode virar <code>COLLSCAN</code>. O "ou" é tão forte quanto seu elo mais fraco. Se você vir <code>COLLSCAN</code> numa consulta com <code>$or</code>, procure qual campo do "ou" está sem índice.</p>
+
+<hr>
+
+<h2>9. A consulta coberta: quando o documento nem é aberto</h2>
+
+<p>Se o índice já tem <em>tudo</em> o que a consulta precisa — o campo do filtro e os campos devolvidos —, o MongoDB não precisa ir ao documento. Ele responde só com o índice. Isso se chama <strong>consulta coberta</strong> (<em>covered query</em>), e o plano mostra <code>PROJECTION_COVERED</code>:</p>
+
+<pre class="file" data-file="coberta.js">db.pedidos.find({ status: "entregue" }, { _id: 0, status: 1 }).explain("executionStats").executionStats</pre>
+
+<pre class="term">loja> db.pedidos.find({ status: "entregue" }, { _id: 0, status: 1 }).explain("executionStats").executionStats
+{
+  executionSuccess: true,
+  nReturned: 500,
+  executionTimeMillis: 0,
+  totalKeysExamined: 500,
+  totalDocsExamined: 0,
+  executionStages: {
+    isCached: false,
+    stage: 'PROJECTION_COVERED',
+    nReturned: 500,
+    executionTimeMillisEstimate: 0,
+    works: 501,
+    advanced: 500,
+    needTime: 0,
+    needYield: 0,
+    saveState: 0,
+    restoreState: 0,
+    isEOF: 1,
+    transformBy: { _id: 0, status: 1 },
+    inputStage: {
+      stage: 'IXSCAN',
+      nReturned: 500,
+      keyPattern: { status: 1 },
+      indexName: 'status_1',
+      ...
+      keysExamined: 500,
+      seeks: 1
+    }
+  }
+}</pre>
+
+<p><strong><code>totalDocsExamined: 0</code></strong>. Zero. O plano não tem <code>FETCH</code>: o <code>PROJECTION_COVERED</code> monta a resposta direto das chaves do índice. É o plano mais rápido que existe num MongoDB, e o único jeito de chegar nele é projetar <em>só</em> campos que estão no índice — incluindo não trazer o <code>_id</code>, que não faz parte do <code>status_1</code> (por isso o <code>_id: 0</code> na projeção; sem ele, o banco precisa do documento para pegar o <code>_id</code>).</p>
+
+<p>O custo dessa escolha: o índice cresce, porque agora guarda os campos que você projeta. Cobertura é uma troca, não um presente.</p>
+
+<hr>
+
+<h2>10. <code>explain()</code> de um <code>aggregate()</code>: dois formatos na mesma resposta</h2>
+
+<p>Para pipelines existe o mesmo exame, com uma diferença de sintaxe: o <code>explain()</code> vem <strong>antes</strong> do <code>aggregate()</code>, e não depois.</p>
+
+<pre class="file" data-file="agregado.js">db.pedidos.explain().aggregate([ { $group: { _id: "$status", n: { $sum: 1 } } } ]).queryPlanner.winningPlan</pre>
+
+<pre class="term">loja> db.pedidos.explain().aggregate([ { $group: { _id: "$status", n: { $sum: 1 } } } ]).queryPlanner.winningPlan
+{
+  isCached: false,
+  queryPlan: {
+    stage: 'GROUP',
+    planNodeId: 3,
+    inputStage: {
+      stage: 'COLLSCAN',
+      planNodeId: 1,
+      filter: {},
+      direction: 'forward'
+    }
+  },
+  slotBasedPlan: {
+    slots: '$$RESULT=s8 env: {  }',
+    stages: '[3] project [s8 = newBsonObj("_id", s5, "n", s7)] \n' +
+      '[3] project [s7 = (convert ( s6, int32) ?: s6)] \n' +
+      '[3] group [s5] [s6 = count()] spillSlots[s4] mergingExprs[sum(s4)] \n' +
+      '[3] project [s5 = (s1 ?: null)] \n' +
+      '[1] scan s2 s3 none none none none none none lowPriority [s1 = status] @"5c0f1206-d120-42a5-86ff-77e311c7087c" true false '
+  }
+}</pre>
+
+<p>Duas leituras do mesmo plano. <code>queryPlan</code> é o formato em árvore, com nomes que você já conhece: <code>GROUP</code> (o agrupamento) por fora, <code>COLLSCAN</code> por dentro. <code>slotBasedPlan</code> é o plano compilado que o motor novo (o <em>Slot-Based Execution Engine</em>, SBE) realmente executa: uma lista de instruções com registradores (<code>s1</code>, <code>s5</code>) — parece assembly e é, na prática.</p>
+
+<p>Para o dia a dia, leia o <code>queryPlan</code>. O <code>slotBasedPlan</code> serve para confirmar que o motor novo está no comando e para matar a curiosidade. Repare em <code>planNodeId</code>: cada nó tem um número, e o <code>[3]</code> no começo de cada linha do bytecode é a referência a ele. E repare em <code>spillSlots[s4]</code>: o <code>$group</code> já nasce preparado para transbordar para o disco.</p>
+
+<div class="trymongosh" data-goal="outre:^\s*\[\s*\{\s*_id: 3,">
+<p class="try-task"><strong>Missão:</strong> a consulta abaixo devolve os três usuários na ordem em que estão guardados. Faça-a devolver <strong>em ordem de idade</strong> (do mais novo para o mais velho), usando <code>sort()</code> — o banco pode usar a ordem para não montar a lista na memória.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}).sort({ idade: 1 })</pre>
+</div>
+
+<div class="trymongosh" data-goal="outre:^\s*2\s*$">
+<p class="try-task"><strong>Missão:</strong> a consulta abaixo traz os dois documentos de São Paulo, com todos os campos. Faça o banco responder <strong>só o número</strong>, sem devolver documento nenhum, usando <code>countDocuments()</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<h2>11. O que o <code>explain()</code> não conta</h2>
+
+<p>O exame tem limites, e conhecê-los evita conclusões erradas.</p>
+
+<p><strong>O tempo é uma amostra.</strong> <code>executionTimeMillis</code> mede <em>uma</em> execução. Se o dado estava no cache, sai rápido; se o disco estava ocupado, sai devagar. Já <code>executionTimeMillisEstimate</code>, dentro de cada estágio, é arredondado para baixo e costuma sair <code>0</code>. Conte documentos, não milissegundos.</p>
+
+<p><strong>O <code>explain()</code> não mexe no cache de planos.</strong> Todas as saídas desta aula mostram <code>isCached: false</code> — porque o <code>explain()</code> planeja do zero e não guarda nada. Para ver o cache de planos é outro comando, <code>$planCacheStats</code>:</p>
+
+<pre class="term">loja> db.pedidos.aggregate([ { $planCacheStats: {} } ]).toArray()
+[]</pre>
+
+<p>Lista vazia. Não é erro: numa coleção de 2.000 documentos, as consultas terminam antes de o MongoDB achar que vale a pena guardar o plano. O cache de planos aparece em coleções grandes e com consultas repetidas — e o campo <code>planCacheKey</code>, que aparece no plano, é a chave que ele usaria.</p>
+
+<p><strong>O <code>explain()</code> não sabe da sua aplicação.</strong> Ele mede o banco. Se a lentidão está no driver abrindo conexão a cada requisição, na serialização do JSON ou na rede até o celular do cliente, o plano vai parecer perfeito — e a tela vai continuar lenta. Nesse caso, o assunto é <a href="cache-conexoes.html">Cache e conexões</a>.</p>
+
+<p><strong>O plano vencedor pode mudar com os dados.</strong> O planejador decide com estatísticas; quando a coleção muda muito, o plano muda. Uma consulta rápida hoje com <code>COLLSCAN</code> (porque 90% dos documentos casavam) pode virar lenta amanhã, quando só 1% casar. Reavalie os planos das consultas importantes de tempos em tempos — o profiler é a ferramenta para descobrir quais (<a href="profiler.html">O Profiler</a>).</p>
+
+<hr>
+
+<h2>12. Quando dá errado</h2>
+
+<p>As três mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4 — em inglês, como o MongoDB fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — passar um objeto no lugar da verbosidade</strong>
+<p>Quem vem de outras linguagens tenta "configurar" o exame com um objeto. O <code>mongosh</code> recusa antes de enviar:</p>
+<pre class="file" data-file="errado.js">db.pedidos.find().explain({ mode: "executionStats" })</pre>
+<pre class="out">MongoshInvalidInputError: [COMMON-10001] verbosity must be a string</pre>
+<p>"verbosity must be a string" quer dizer: a verbosidade tem de ser um texto. O código <code>COMMON-10001</code> é do próprio shell (por isso o erro é <code>MongoshInvalidInputError</code>, e não <code>MongoServerError</code>). Troque o objeto por <code>"executionStats"</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — procurar <code>inputStage</code> onde não existe</strong>
+<p>Nem todo plano tem uma camada de dentro. O <code>COLLSCAN</code> é único, e quem tenta ler o <code>inputStage</code> de uma varredura recebe <code>undefined</code> — e depois um erro ao pedir o campo desse <code>undefined</code>:</p>
+<pre class="file" data-file="errado2.js">db.pedidos.find({}).explain("executionStats").executionStats.executionStages.inputStage.stage</pre>
+<pre class="out">TypeError: Cannot read properties of undefined (reading 'stage')</pre>
+<p>A tradução é literal: "não é possível ler propriedades de indefinido (lendo 'stage')". O <code>inputStage</code> não existe porque o plano é um <code>COLLSCAN</code> puro. Antes de descer na árvore, imprima o plano e veja a forma dele.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — pedir as estatísticas de um <code>aggregate()</code> que não as tem</strong>
+<p>O <code>explain()</code> de um <code>aggregate()</code> aceita a verbosidade igual ao do <code>find()</code>. Sem ela, a resposta tem <code>queryPlanner</code> mas <strong>não</strong> tem <code>executionStats</code>:</p>
+<pre class="file" data-file="errado3.js">db.pedidos.explain().aggregate([ { $match: { status: "entregue" } } ]).executionStats.totalDocsExamined</pre>
+<pre class="out">TypeError: Cannot read properties of undefined (reading 'totalDocsExamined')</pre>
+<p>O conserto é pedir o nível certo: <code>db.pedidos.explain("executionStats").aggregate([ … ]).executionStats.totalDocsExamined</code>. A regra vale para toda a família: sem a verbosidade, você recebe o plano; com ela, os números.</p>
+</div>
+
+<hr>
+
+<h2>13. Formas diferentes de pedir o mesmo exame</h2>
+
+<p>Existem dois jeitos de encaixar o <code>explain()</code>, e os dois aparecem em código de terceiros. O resultado é o mesmo.</p>
+
+<pre class="file" data-file="formas.js">// 1) depois da consulta — o mais comum
+db.pedidos.find({ status: "entregue" }).explain("executionStats")
+
+// 2) antes da consulta, pelo objeto "explicável"
+db.pedidos.explain("executionStats").find({ status: "entregue" })
+
+// 3) para pipelines, sempre antes do aggregate
+db.pedidos.explain("executionStats").aggregate([ { $match: { status: "entregue" } } ])</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Funciona com</th><th>Quando usar</th></tr>
+<tr><td><code>cursor.explain(v)</code></td><td><code>find()</code></td><td>é o jeito que se lê melhor</td></tr>
+<tr><td><code>db.col.explain(v).find(f)</code></td><td><code>find()</code></td><td>quando a consulta está numa variável</td></tr>
+<tr><td><code>db.col.explain(v).aggregate(p)</code></td><td><code>aggregate()</code></td><td>único jeito para pipelines</td></tr>
+<tr><td><code>explain()</code> sem argumento</td><td>os dois</td><td>só o plano, sem executar</td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>Um detalhe que confunde</strong>
+<p><code>db.pedidos.explain().find().count()</code> devolve <code>2000</code> — o número de verdade. O objeto "explicável" só afeta o <code>find()</code>; o <code>count()</code> roda normal. Não tire conclusões de um plano montado assim: meça o que você vai executar.</p>
+</div>
+
+<hr>
+
+<h2>14. Referência rápida dos campos do plano</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo</th><th>Onde aparece</th><th>O que significa</th></tr>
+<tr><td><code>explainVersion</code></td><td>raiz</td><td>versão do formato do plano (<code>'1'</code>)</td></tr>
+<tr><td><code>queryPlanner.winningPlan</code></td><td>raiz</td><td>a árvore de estágios escolhida</td></tr>
+<tr><td><code>queryPlanner.rejectedPlans</code></td><td>raiz</td><td>os planos descartados na disputa</td></tr>
+<tr><td><code>parsedQuery</code></td><td><code>queryPlanner</code></td><td>o filtro depois de interpretado (<code>$eq</code> explícito)</td></tr>
+<tr><td><code>indexFilterSet</code></td><td><code>queryPlanner</code></td><td>alguém forçou um índice com <code>hint()</code></td></tr>
+<tr><td><code>planCacheKey</code></td><td><code>queryPlanner</code></td><td>a chave do plano no cache</td></tr>
+<tr><td><code>stage</code></td><td>cada nó</td><td><code>COLLSCAN</code>, <code>IXSCAN</code>, <code>FETCH</code>, <code>SORT</code>, <code>GROUP</code>, <code>OR</code>, <code>SUBPLAN</code>, <code>PROJECTION_COVERED</code></td></tr>
+<tr><td><code>inputStage</code></td><td>cada nó</td><td>o estágio de dentro (não existe em <code>COLLSCAN</code>)</td></tr>
+<tr><td><code>indexName</code></td><td><code>IXSCAN</code></td><td>qual índice foi percorrido</td></tr>
+<tr><td><code>indexBounds</code></td><td><code>IXSCAN</code></td><td>a faixa percorrida; <code>[MinKey, MaxKey]</code> é o índice inteiro</td></tr>
+<tr><td><code>direction</code></td><td><code>IXSCAN</code></td><td><code>'forward'</code> ou <code>'backward'</code></td></tr>
+<tr><td><code>keysExamined</code></td><td>estágio</td><td>chaves de índice lidas naquele estágio</td></tr>
+<tr><td><code>docsExamined</code></td><td>estágio</td><td>documentos abertos naquele estágio</td></tr>
+<tr><td><code>works</code> / <code>advanced</code> / <code>needTime</code></td><td>estágio</td><td>trabalho feito, documentos entregues, trabalho descartado</td></tr>
+<tr><td><code>usedDisk</code> / <code>spills</code></td><td><code>SORT</code></td><td>a ordenação transbordou para o disco</td></tr>
+<tr><td><code>slotBasedPlan</code></td><td>aggregate</td><td>o plano compilado do motor SBE</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que a verbosidade <code>"queryPlanner"</code> devolve?</p><label><input type="radio" name="q1"> o plano e os números de leitura</label><label><input type="radio" name="q1"> os documentos, como o <code>find()</code></label><label><input type="radio" name="q1"> só o plano, sem executar a consulta</label><label><input type="radio" name="q1"> uma lista de índices da coleção</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. Um plano mostra <code>totalDocsExamined: 0</code> e <code>stage: 'PROJECTION_COVERED'</code>. O que aconteceu?</p><label><input type="radio" name="q2"> a consulta foi respondida só com o índice (consulta coberta)</label><label><input type="radio" name="q2"> a coleção está vazia</label><label><input type="radio" name="q2"> o banco leu o disco mas não contou</label><label><input type="radio" name="q2"> o índice está corrompido</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. No plano, <code>indexBounds: { data: [ '[MaxKey, MinKey]' ] }</code> com <code>direction: 'backward'</code> significa…</p><label><input type="radio" name="q3"> o índice está vazio</label><label><input type="radio" name="q3"> o índice foi percorrido de trás para frente, na ordem inversa</label><label><input type="radio" name="q3"> a consulta pediu dois campos ao mesmo tempo</label><label><input type="radio" name="q3"> o filtro não casou com nenhum documento</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos.find({ status: "entregue" }).<input data-answer="explain">("executionStats").executionStats.totalDocsExamined</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O <code>explain()</code> devolve o <strong>plano</strong>, não os documentos: é a receita, não o bolo.</li>
+  <li>Três verbosidades: <code>"queryPlanner"</code> (só o plano), <code>"executionStats"</code> (plano + números) e <code>"allPlansExecution"</code> (inclui os candidatos).</li>
+  <li>O plano é uma árvore: leia de dentro para fora — <code>IXSCAN</code> primeiro, <code>FETCH</code> depois.</li>
+  <li><code>COLLSCAN</code> não tem <code>inputStage</code>; ler <code>.inputStage</code> nele dá <code>TypeError</code>.</li>
+  <li>Os números que importam: <code>nReturned</code>, <code>totalKeysExamined</code>, <code>totalDocsExamined</code> — e a razão entre eles.</li>
+  <li><code>needTime</code> é o trabalho descartado dentro de um estágio; <code>needYield</code> é espera por lock.</li>
+  <li><code>indexBounds</code> mostra a fatia do índice: <code>["x","x"]</code> é igualdade, <code>[MinKey, MaxKey]</code> é o índice todo.</li>
+  <li>A consulta coberta (<code>PROJECTION_COVERED</code>) chega a <code>totalDocsExamined: 0</code>; exige projetar só campos do índice, sem <code>_id</code>.</li>
+  <li>No <code>aggregate()</code>, o <code>explain()</code> vem antes e a resposta traz <code>queryPlan</code> e <code>slotBasedPlan</code>.</li>
+  <li>O <code>explain()</code> não mexe no cache de planos e não vê a sua aplicação: meça o banco e o resto separadamente.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
