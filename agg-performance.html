@@ -131,8 +131,8 @@ limit antes do sort  : 3 ms, 10 documento(s)</pre>
 <p><strong>55 ms contra 3 ms.</strong> Mas os dois pipelines não respondem à mesma pergunta:</p>
 
 <ul>
-  <li><code>{{ $sort }}, {{ $limit: 10 }}</code> — ordena <em>tudo</em> e devolve os dez menores de verdade. É "os dez mais baratos da loja".</li>
-  <li><code>{{ $limit: 10 }}, {{ $sort }}</code> — pega dez documentos <em>quaisquer</em> (os primeiros da coleção) e ordena esses dez. É "os dez mais baratos <em>entre os dez primeiros que eu achei</em>".</li>
+  <li><code>{ $sort }, { $limit: 10 }</code> — ordena <em>tudo</em> e devolve os dez menores de verdade. É "os dez mais baratos da loja".</li>
+  <li><code>{ $limit: 10 }, { $sort }</code> — pega dez documentos <em>quaisquer</em> (os primeiros da coleção) e ordena esses dez. É "os dez mais baratos <em>entre os dez primeiros que eu achei</em>".</li>
 </ul>
 
 <p>Na prática, o segundo pipeline só é correto quando você não liga para <em>quais</em> documentos entram — por exemplo, uma amostra para conferir o formato dos dados. Para "os dez melhores", o <code>$sort</code> tem de vir antes. E existe o jeito certo de fazer "os dez melhores" rápido: <code>$sort</code> seguido de <code>$limit</code> <strong>com um índice que já esteja naquela ordem</strong> (regra 4, mais adiante).</p>
@@ -166,7 +166,7 @@ group sem project     : 36 ms, 1000 documento(s)</pre>
   { $sort: { n: -1 } }
 ]).toArray()</pre>
 
-<p>Diga o que você quer <strong>manter</strong> (<code>{{ n: 1 }}</code>) e o resto desaparece — inclusive o <code>_id</code> fica, a menos que você escreva <code>{{ _id: 0 }}</code>. É a mesma projeção do <code>find()</code>, com a mesma armadilha: misturar "manter" com "tirar" no mesmo objeto é erro de sintaxe (o MongoDB só aceita um dos dois estilos).</p>
+<p>Diga o que você quer <strong>manter</strong> (<code>{ n: 1 }</code>) e o resto desaparece — inclusive o <code>_id</code> fica, a menos que você escreva <code>{ _id: 0 }</code>. É a mesma projeção do <code>find()</code>, com a mesma armadilha: misturar "manter" com "tirar" no mesmo objeto é erro de sintaxe (o MongoDB só aceita um dos dois estilos).</p>
 
 <hr>
 
@@ -292,7 +292,7 @@ MongoServerError: Executor error during find command: loja.grandes :: caused by 
 loja> db.grandes.find().sort({ n: 1 }).allowDiskUse().toArray().length
 30000</pre>
 
-<p>Duas observações que valem mais que o comando. Primeira: <code>allowDiskUse</code> é <strong>remédio, não cura</strong> — ordenar 120 MB no disco é lento por definição. Se uma agregação estoura sempre, o caminho é outro: filtrar antes (regra 1), projetar antes (regra 3) ou ter o índice (regra 4). Segunda: <code>allowDiskUse</code> no <code>aggregate</code> é o <strong>segundo argumento</strong>, não um estágio dentro do pipeline. Colocar <code>{{ $allowDiskUse: true }}</code> dentro da lista dá erro de estágio desconhecido.</p>
+<p>Duas observações que valem mais que o comando. Primeira: <code>allowDiskUse</code> é <strong>remédio, não cura</strong> — ordenar 120 MB no disco é lento por definição. Se uma agregação estoura sempre, o caminho é outro: filtrar antes (regra 1), projetar antes (regra 3) ou ter o índice (regra 4). Segunda: <code>allowDiskUse</code> no <code>aggregate</code> é o <strong>segundo argumento</strong>, não um estágio dentro do pipeline. Colocar <code>{ $allowDiskUse: true }</code> dentro da lista dá erro de estágio desconhecido.</p>
 
 <pre class="term">loja> db.grandes.aggregate([ { $allowDiskUse: true } ]).toArray()
 MongoServerError: Unrecognized pipeline stage name: '$allowDiskUse'</pre>
@@ -371,16 +371,18 @@ codigo_1</pre>
 
 <p>O <code>$group</code> mantém um registro por grupo enquanto trabalha. O que pesa não é o número de documentos de entrada, e sim o número de <strong>grupos distintos</strong> e o tamanho do que você guarda em cada um.</p>
 
+<div class="table-wrap">
 <table class="ref">
 <thead><tr><th>Padrão</th><th>Custo</th><th>Alternativa</th></tr></thead>
 <tbody>
-<tr><td><code>{{ _id: null, n: {{ $sum: 1 }} }}</code></td><td>um grupo, memória mínima</td><td>—</td></tr>
-<tr><td><code>{{ _id: "$cidade" }}</code></td><td>um grupo por cidade</td><td>filtrar antes, se possível</td></tr>
-<tr><td><code>{{ _id: "$cliente" }}</code></td><td>300 grupos nesta coleção</td><td>ok</td></tr>
+<tr><td><code>{ _id: null, n: { $sum: 1 } }</code></td><td>um grupo, memória mínima</td><td>—</td></tr>
+<tr><td><code>{ _id: "$cidade" }</code></td><td>um grupo por cidade</td><td>filtrar antes, se possível</td></tr>
+<tr><td><code>{ _id: "$cliente" }</code></td><td>300 grupos nesta coleção</td><td>ok</td></tr>
 <tr><td><code>$push: "$$ROOT"</code></td><td>guarda o documento inteiro em cada grupo</td><td><code>$push</code> só dos campos usados</td></tr>
 <tr><td><code>$addToSet</code> de objeto grande</td><td>deduplica com comparação custosa</td><td>agrupar por chave já única</td></tr>
 </tbody>
 </table>
+</div>
 
 <p>A tentação de guardar tudo com <code>$push: "$$ROOT"</code> é grande e cara: cada grupo passa a segurar documentos inteiros, e a memória estoura muito antes. Guarde só o necessário — <code>$push: "$_id"</code>, ou dois campos. Se você precisa do documento inteiro depois, o problema provavelmente é de modelagem, não de pipeline (aula <a href="modelagem.html">Modelagem</a>).</p>
 
@@ -401,8 +403,8 @@ codigo_1</pre>
 <div class="table-wrap">
 <table class="ref">
 <tr><th>Saída</th><th>O que faz</th><th>Quando usar</th></tr>
-<tr><td><code>{{ $out: "resumo" }}</code></td><td>substitui a coleção inteira</td><td>relatório cujo destino é descartável</td></tr>
-<tr><td><code>{{ $merge: {{ into: "resumo", on: "_id" }} }}</code></td><td>atualiza/insere por chave</td><td>resumo incremental</td></tr>
+<tr><td><code>{ $out: "resumo" }</code></td><td>substitui a coleção inteira</td><td>relatório cujo destino é descartável</td></tr>
+<tr><td><code>{ $merge: { into: "resumo", on: "_id" } }</code></td><td>atualiza/insere por chave</td><td>resumo incremental</td></tr>
 <tr><td><code>.toArray()</code></td><td>devolve para a aplicação</td><td>tela que mostra na hora</td></tr>
 </table>
 </div>
@@ -451,7 +453,7 @@ codigo_1</pre>
 <p>Sem autorização para usar o disco, uma ordenação grande falha no meio da execução:</p>
 <pre class="file" data-file="errado3.js">db.grandes.aggregate([ { $sort: { n: 1 } } ]).toArray()</pre>
 <pre class="out">MongoServerError: PlanExecutor error during aggregation :: caused by :: Sort exceeded memory limit of 104857600 bytes, but did not opt in to external sorting.</pre>
-<p>O conserto é o segundo argumento: <code>aggregate([ … ], {{ allowDiskUse: true }})</code>. Mas lembre: no MongoDB 8.0 o padrão <em>já permite</em> o disco. Esta mensagem só apareceu porque o parâmetro <code>allowDiskUseByDefault</code> foi desligado de propósito para a demonstração. Se você a vir no seu servidor, alguém desligou esse parâmetro — ou está numa versão antiga (antes da 6.0), onde o padrão era não permitir.</p>
+<p>O conserto é o segundo argumento: <code>aggregate([ … ], { allowDiskUse: true })</code>. Mas lembre: no MongoDB 8.0 o padrão <em>já permite</em> o disco. Esta mensagem só apareceu porque o parâmetro <code>allowDiskUseByDefault</code> foi desligado de propósito para a demonstração. Se você a vir no seu servidor, alguém desligou esse parâmetro — ou está numa versão antiga (antes da 6.0), onde o padrão era não permitir.</p>
 </div>
 
 <div class="cenario">
@@ -503,7 +505,7 @@ db.pedidos.aggregate([
 <tr><td><code>$group</code></td><td>agrupa e acumula</td><td>menos grupos e menos campos por grupo</td></tr>
 <tr><td><code>$lookup</code></td><td>junta com outra coleção</td><td><code>foreignField</code> precisa de índice</td></tr>
 <tr><td><code>$unwind</code></td><td>abre arrays em documentos</td><td>filtrar antes, para multiplicar menos</td></tr>
-<tr><td><code>{{ allowDiskUse: true }}</code></td><td>permite usar disco</td><td>segundo argumento do <code>aggregate()</code></td></tr>
+<tr><td><code>{ allowDiskUse: true }</code></td><td>permite usar disco</td><td>segundo argumento do <code>aggregate()</code></td></tr>
 <tr><td><code>explain("executionStats")</code></td><td>plano + números do pipeline</td><td>antes e depois de mexer</td></tr>
 <tr><td><code>memLimit</code></td><td>teto de memória do estágio</td><td>100 MB (104.857.600 bytes)</td></tr>
 <tr><td><code>usedDisk</code> / <code>spills</code></td><td>transbordou para o disco</td><td>sinal de pipeline mal ordenado</td></tr>

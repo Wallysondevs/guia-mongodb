@@ -61,7 +61,7 @@
 <tr><td>Os cadernos que copiam</td><td>Os <strong>secundários</strong> (<code>SECONDARY</code>)</td></tr>
 <tr><td>A página nova copiada de hora em hora</td><td>O <strong>oplog</strong></td></tr>
 <tr><td>O caderno que virou oficial</td><td>A <strong>eleição</strong> (aula <a href="eleicao.html">Eleição e failover</a>)</td></tr>
-<tr><td>Escrever nos três antes de dizer "pronto"</td><td><code>writeConcern: {{ w: "majority" }}</code></td></tr>
+<tr><td>Escrever nos três antes de dizer "pronto"</td><td><code>writeConcern: { w: "majority" }</code></td></tr>
 </table>
 </div>
 
@@ -244,7 +244,7 @@ loja> printjson({
   <li><code>heartbeatTimeoutSecs: 10</code> — quantos segundos de silêncio até considerar o outro morto.</li>
   <li><code>electionTimeoutMillis: 10000</code> — o tempo máximo que um secundário espera antes de se declarar candidato quando o primário desaparece. É o número que dá o "uns dez segundos" de indisponibilidade no failover.</li>
   <li><code>catchUpTimeoutMillis: -1</code> — o membro que assume pode tentar alcançar o atraso antes de virar primário; <code>-1</code> desliga essa espera.</li>
-  <li><code>getLastErrorDefaults: {{ w: 1 }}</code> — o write concern padrão do conjunto. É o motivo pelo qual, sem pedir nada, uma escrita confirma assim que o primário grava.</li>
+  <li><code>getLastErrorDefaults: { w: 1 }</code> — o write concern padrão do conjunto. É o motivo pelo qual, sem pedir nada, uma escrita confirma assim que o primário grava.</li>
 </ul>
 
 <div class="tip">
@@ -300,9 +300,9 @@ loja> db.usuarios.insertOne({ _id: 32, nome: "Lia" }, { writeConcern: { w: 0 } }
 { acknowledged: false, insertedId: 32 }</pre>
 
 <ul>
-  <li><code>{{ w: 3 }}</code> — espere 3 membros com os dados gravados. Respondeu <code>acknowledged: true</code>: os três estão em dia. É a escrita mais "segura" das três primeiras.</li>
-  <li><code>{{ w: 5 }}</code> — pedir 5 confirmações num conjunto de 3 dá erro: <code>Not enough data-bearing nodes</code> ("nós com dados insuficientes"). Repare que o erro é de <strong>write concern</strong> (<code>MongoWriteConcernError</code>), não de escrita: o documento provavelmente foi gravado, mas a confirmação pedida é impossível.</li>
-  <li><code>{{ w: 0 }}</code> — não espere confirmação nenhuma. Respondeu <code>acknowledged: false</code>: o driver já devolveu o controle sem saber se o servidor gravou. Rapidíssimo e perigoso.</li>
+  <li><code>{ w: 3 }</code> — espere 3 membros com os dados gravados. Respondeu <code>acknowledged: true</code>: os três estão em dia. É a escrita mais "segura" das três primeiras.</li>
+  <li><code>{ w: 5 }</code> — pedir 5 confirmações num conjunto de 3 dá erro: <code>Not enough data-bearing nodes</code> ("nós com dados insuficientes"). Repare que o erro é de <strong>write concern</strong> (<code>MongoWriteConcernError</code>), não de escrita: o documento provavelmente foi gravado, mas a confirmação pedida é impossível.</li>
+  <li><code>{ w: 0 }</code> — não espere confirmação nenhuma. Respondeu <code>acknowledged: false</code>: o driver já devolveu o controle sem saber se o servidor gravou. Rapidíssimo e perigoso.</li>
 </ul>
 
 <p>O valor mais usado em produção não é um número, é a palavra <code>"majority"</code>: "a maioria dos membros que votam". Num conjunto de três, é 2 — e continua sendo 2 se você adicionar um quarto membro sem voto. A vantagem: a regra se adapta ao tamanho do conjunto, enquanto o número fixo quebra quando o conjunto muda.</p>
@@ -310,17 +310,17 @@ loja> db.usuarios.insertOne({ _id: 32, nome: "Lia" }, { writeConcern: { w: 0 } }
 <div class="table-wrap">
 <table class="ref">
 <tr><th>writeConcern</th><th>Espera por</th><th>Risco</th><th>Quando usar</th></tr>
-<tr><td><code>{{ w: 1 }}</code></td><td>o primário gravar</td><td>se o primário cair antes de replicar, a escrita se perde</td><td>dado descartável (log, métrica)</td></tr>
-<tr><td><code>{{ w: "majority" }}</code></td><td>a maioria dos votantes</td><td>um pouco mais lento</td><td>o padrão recomendado</td></tr>
-<tr><td><code>{{ w: 3 }}</code></td><td>três membros</td><td>quebra se o conjunto mudar de tamanho</td><td>conjunto fixo de três</td></tr>
-<tr><td><code>{{ w: 0 }}</code></td><td>ninguém</td><td>perda silenciosa, sem erro</td><td>quase nunca</td></tr>
+<tr><td><code>{ w: 1 }</code></td><td>o primário gravar</td><td>se o primário cair antes de replicar, a escrita se perde</td><td>dado descartável (log, métrica)</td></tr>
+<tr><td><code>{ w: "majority" }</code></td><td>a maioria dos votantes</td><td>um pouco mais lento</td><td>o padrão recomendado</td></tr>
+<tr><td><code>{ w: 3 }</code></td><td>três membros</td><td>quebra se o conjunto mudar de tamanho</td><td>conjunto fixo de três</td></tr>
+<tr><td><code>{ w: 0 }</code></td><td>ninguém</td><td>perda silenciosa, sem erro</td><td>quase nunca</td></tr>
 <tr><td><code>j: true</code></td><td>gravação no diário do disco</td><td>mais lento ainda</td><td>dado financeiro</td></tr>
 <tr><td><code>wtimeout</code></td><td>limite de espera</td><td>erro em vez de espera infinita</td><td>sempre em produção</td></tr>
 </table>
 </div>
 
 <div class="trymongosh" data-goal="cmd:writeConcern semerro">
-<p class="try-task"><strong>Missão:</strong> insira o usuário <code>_id: 5</code>, <code>nome: "Nina"</code> exigindo confirmação da <strong>maioria</strong> dos membros: passe o segundo argumento <code>{{ writeConcern: {{ w: "majority" }} }}</code>.</p>
+<p class="try-task"><strong>Missão:</strong> insira o usuário <code>_id: 5</code>, <code>nome: "Nina"</code> exigindo confirmação da <strong>maioria</strong> dos membros: passe o segundo argumento <code>{ writeConcern: { w: "majority" } }</code>.</p>
 <pre class="script" data-file="mongosh">db.usuarios.insertOne({ _id: 5, nome: "Nina" })</pre>
 <pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ _id: 5, nome: "Nina" }, { writeConcern: { w: "majority" } })</pre>
 </div>
@@ -489,7 +489,7 @@ mongodb://127.0.0.1:27501,127.0.0.1:27502,127.0.0.1:27503/loja?replicaSet=rs0&am
 <div class="table-wrap">
 <table class="ref">
 <tr><th>Comando / campo</th><th>O que faz</th></tr>
-<tr><td><code>rs.initiate({{ … }})</code></td><td>cria o conjunto com a lista de membros</td></tr>
+<tr><td><code>rs.initiate({ … })</code></td><td>cria o conjunto com a lista de membros</td></tr>
 <tr><td><code>rs.status()</code></td><td>a situação de cada membro, com <code>health</code>, <code>stateStr</code> e <code>optimeDate</code></td></tr>
 <tr><td><code>rs.conf()</code></td><td>a configuração: <code>priority</code>, <code>votes</code>, <code>settings</code></td></tr>
 <tr><td><code>rs.add(host)</code></td><td>adiciona um membro ao conjunto</td></tr>
@@ -521,7 +521,7 @@ mongodb://127.0.0.1:27501,127.0.0.1:27502,127.0.0.1:27503/loja?replicaSet=rs0&am
 
 <div class="mc" data-answer="3"><p class="mc-q">2. Para que serve o oplog?</p><label><input type="radio" name="q2"> para desfazer escritas erradas</label><label><input type="radio" name="q2"> para guardar índices em disco</label><label><input type="radio" name="q2"> para os secundários copiarem as operações do primário, na ordem</label><label><input type="radio" name="q2"> para comprimir os documentos</label></div>
 
-<div class="mc" data-answer="1"><p class="mc-q">3. Um conjunto de três membros. Qual <code>writeConcern</code> confirma que a escrita chegou a todos?</p><label><input type="radio" name="q3"> <code>{{ w: 3 }}</code></label><label><input type="radio" name="q3"> <code>{{ w: 1 }}</code></label><label><input type="radio" name="q3"> <code>{{ w: 0 }}</code></label><label><input type="radio" name="q3"> não existe como garantir isso</label></div>
+<div class="mc" data-answer="1"><p class="mc-q">3. Um conjunto de três membros. Qual <code>writeConcern</code> confirma que a escrita chegou a todos?</p><label><input type="radio" name="q3"> <code>{ w: 3 }</code></label><label><input type="radio" name="q3"> <code>{ w: 1 }</code></label><label><input type="radio" name="q3"> <code>{ w: 0 }</code></label><label><input type="radio" name="q3"> não existe como garantir isso</label></div>
 
 <div class="exercise"><h2>Complete o código</h2><div class="ex-code">const s = rs.<input data-answer="status">(); printjson(s.members.map(m =&gt; m.stateStr))</div></div>
 

@@ -767,8 +767,66 @@
     });
   }
 
-  function aplicarUpdate(doc, update, ehInsercao) {
+  // "itens.$.qtd": o $ vale pelo primeiro elemento de itens que casa com a condição
+  // que o filtro da consulta impõe a esse array. Sem condição (ou sem casamento), o
+  // servidor recusa o update inteiro.
+  function indicePosicional(doc, caminho, filtro) {
+    var partes = String(caminho).split(".");
+    var pos = partes.indexOf("$");
+    if (pos === -1) return caminho;
+    var erro = erroMongo("MongoServerError", "The positional operator did not find the match needed from the query.");
+    var prefixo = partes.slice(0, pos).join(".");
+    var lista = lerCaminho(doc, prefixo);
+    if (!Array.isArray(lista)) throw erro;
+    var sub = {}, temCondicao = false;
+    Object.keys(filtro || {}).forEach(function (k) {
+      if (k === prefixo) {
+        var cond = filtro[k];
+        if (ehObjetoSimples(cond) && ehObjetoSimples(cond.$elemMatch)) {
+          Object.keys(cond.$elemMatch).forEach(function (c) { criarCaminho(sub, c, clonar(cond.$elemMatch[c])); });
+          temCondicao = true;
+        }
+      } else if (k.indexOf(prefixo + ".") === 0) {
+        criarCaminho(sub, k.slice(prefixo.length + 1), clonar(filtro[k]));
+        temCondicao = true;
+      }
+    });
+    if (!temCondicao) throw erro;
+    for (var i = 0; i < lista.length; i++) {
+      if (ehObjetoSimples(lista[i]) && casarDocumento(lista[i], sub)) {
+        partes[pos] = String(i);
+        return partes.join(".");
+      }
+    }
+    throw erro;
+  }
+
+  // troca os caminhos com $ de um update pelos caminhos com o índice de verdade
+  function resolverPosicional(doc, update, filtro) {
+    var temPosicional = false;
+    Object.keys(update).forEach(function (op) {
+      if (op.charAt(0) !== "$" || !ehObjetoSimples(update[op])) return;
+      Object.keys(update[op]).forEach(function (c) {
+        if (String(c).split(".").indexOf("$") !== -1) temPosicional = true;
+      });
+    });
+    if (!temPosicional) return update;
+    var novo = {};
+    Object.keys(update).forEach(function (op) {
+      var arg = update[op];
+      if (op.charAt(0) !== "$" || !ehObjetoSimples(arg)) { novo[op] = arg; return; }
+      var argNovo = {};
+      Object.keys(arg).forEach(function (c) {
+        argNovo[indicePosicional(doc, c, filtro)] = arg[c];
+      });
+      novo[op] = argNovo;
+    });
+    return novo;
+  }
+
+  function aplicarUpdate(doc, update, ehInsercao, filtro) {
     validarUpdate(update);
+    update = resolverPosicional(doc, update, filtro || {});
     var chaves = Object.keys(update);
     var mudou = false;
     if (!chaves.length) return false;
@@ -1247,11 +1305,12 @@
      10. Cursor
      ========================================================================== */
 
-  function Cursor(docs) {
+  function Cursor(docs, projecao) {
     this._docs = docs;
     this._ordem = null;
     this._limite = null;
     this._pulo = 0;
+    this._projecao = projecao || null;
   }
   Cursor.prototype.sort = function (spec) {
     if (!ehObjetoSimples(spec)) {
@@ -1267,6 +1326,12 @@
     if (this._ordem) d = ordenarDocumentos(d, this._ordem);
     if (this._pulo) d = d.slice(this._pulo);
     if (this._limite !== null) d = d.slice(0, this._limite);
+    // a projeção vem DEPOIS da ordem: o servidor ordena por campos que a projeção
+    // pode nem devolver (find({}, { nome: 1 }).sort({ idade: -1 }) ordena por idade)
+    if (this._projecao) {
+      var proj = this._projecao;
+      d = d.map(function (x) { return projetar(x, proj); });
+    }
     return d;
   };
   Cursor.prototype.count = function () { return this.toArray().length; };
@@ -1521,7 +1586,7 @@
       alvo.find = function (filtro, projecao) {
         var f = validarFiltro(filtro);
         var achados = docs().filter(function (d) { return casarDocumento(d, f); });
-        return new Cursor(achados.map(function (d) { return projetar(d, projecao); }));
+        return new Cursor(achados.map(clonar), projecao);
       };
 
       alvo.findOne = function (filtro, projecao) {
@@ -1595,7 +1660,7 @@
         alvos.forEach(function (d) {
           casados++;
           var antes = clonar(d);
-          if (aplicarUpdate(d, update, false)) {
+          if (aplicarUpdate(d, update, false, f)) {
             modificados++;
             try {
               conferirIndicesUnicos(estado.atual, nomeCol, c);
@@ -1615,7 +1680,7 @@
               criarCaminho(base, k, clonar(v));
             }
           });
-          aplicarUpdate(base, update, true);
+          aplicarUpdate(base, update, true, f);
           if (base._id === undefined) base._id = new ObjectId();
           if (c.docs.some(function (d) { return ehIgual(d._id, base._id); })) {
             throw erroMongo("MongoServerError", "E11000 duplicate key error collection: " + estado.atual +
@@ -1667,7 +1732,7 @@
           return null;
         }
         var antes = clonar(alvoDoc);
-        aplicarUpdate(alvoDoc, update, false);
+        aplicarUpdate(alvoDoc, update, false, f);
         return op.returnDocument === "after" ? clonar(alvoDoc) : antes;
       };
 

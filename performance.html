@@ -373,7 +373,7 @@ com 4 índices:    7500 ms
 
 <dl class="anatomy">
   <dt>db.currentOp</dt><dd>o comando que lista as operações vivas no servidor. Não é uma coleção: é um comando administrativo.</dd>
-  <dt>({ … })</dt><dd>o <strong>filtro</strong> das operações que você quer ver. <code>active: true</code> esconde as ociosas; <code>secs_running: {{ $gte: 1 }}</code> mostra só as que passaram de um segundo.</dd>
+  <dt>({ … })</dt><dd>o <strong>filtro</strong> das operações que você quer ver. <code>active: true</code> esconde as ociosas; <code>secs_running: { $gte: 1 }</code> mostra só as que passaram de um segundo.</dd>
   <dt>.inprog</dt><dd>o campo da resposta que tem a lista. Sem ele você recebe um objeto com <code>inprog</code> e <code>ok</code>.</dd>
   <dt>.map(…)</dt><dd>um resumo: para cada operação, monte um objeto pequeno com os cinco campos que interessam, em vez de imprimir trinta linhas por operação.</dd>
   <dt>.opid</dt><dd>o número de identificação da operação — é o que se usa para matá-la com <code>killOp()</code>.</dd>

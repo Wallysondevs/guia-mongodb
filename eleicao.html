@@ -325,7 +325,7 @@ loja> rs.status().members.map(m => m.name + " " + m.stateStr + " health=" + m.he
 <p><code>rs.stepDown()</code> só faz sentido no primário. Num secundário, o MongoDB explica por que não pode obedecer:</p>
 <pre class="file" data-file="errado.js">rs.stepDown()</pre>
 <pre class="out">MongoServerError: No electable secondaries caught up as of … Please use the replSetStepDown command with the argument {force: true} to force node to step down.</pre>
-<p>"No electable secondaries caught up" quer dizer: não há secundário elegível e em dia para assumir. O horário no meio da mensagem é do servidor (cortado aqui com <code>…</code>). A sugestão final — usar <code>{{force: true}}</code> — é para casos de emergência: força a saída mesmo sem ninguém pronto, e o conjunto fica <strong>sem primário</strong> até alguém se recuperar. Não use sem saber o que está fazendo.</p>
+<p>"No electable secondaries caught up" quer dizer: não há secundário elegível e em dia para assumir. O horário no meio da mensagem é do servidor (cortado aqui com <code>…</code>). A sugestão final — usar <code>{ force: true }</code> — é para casos de emergência: força a saída mesmo sem ninguém pronto, e o conjunto fica <strong>sem primário</strong> até alguém se recuperar. Não use sem saber o que está fazendo.</p>
 </div>
 
 <div class="cenario">
@@ -345,7 +345,7 @@ loja> rs.status().members.map(m => m.name + " " + m.stateStr + " health=" + m.he
 </div>
 
 <div class="trymongosh" data-goal="outre:^\s*3\s*$">
-<p class="try-task"><strong>Missão:</strong> depois de uma repetição de escrita, a coleção <strong>não pode</strong> ganhar documento extra. Responda só com o número de usuários, usando <code>countDocuments({{}})</code>.</p>
+<p class="try-task"><strong>Missão:</strong> depois de uma repetição de escrita, a coleção <strong>não pode</strong> ganhar documento extra. Responda só com o número de usuários, usando <code>countDocuments({})</code>.</p>
 <pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
 <pre class="solucao" data-file="mongosh">db.usuarios.countDocuments({})</pre>
 </div>
@@ -398,7 +398,7 @@ loja> printjson({ set: s.set, term: s.term, membros: s.members.map(m =&gt; ({ na
 <p><strong>Timeout maior que a eleição.</strong> <code>serverSelectionTimeoutMS</code> acima de 15 s evita erro visível durante a troca; muito acima disso (minutos) faz a aplicação esperar por um banco que talvez não volte.</p>
 
 <div class="trymongosh" data-goal="outre:^\s*\{\s*_id: 2,">
-<p class="try-task"><strong>Missão:</strong> simule a leitura que a aplicação faz depois do failover: traga <strong>um</strong> documento pela chave, com <code>findOne({{ _id: 2 }})</code>. A saída vem sem colchetes quando é um documento só.</p>
+<p class="try-task"><strong>Missão:</strong> simule a leitura que a aplicação faz depois do failover: traga <strong>um</strong> documento pela chave, com <code>findOne({ _id: 2 })</code>. A saída vem sem colchetes quando é um documento só.</p>
 <pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
 <pre class="solucao" data-file="mongosh">db.usuarios.findOne({ _id: 2 })</pre>
 </div>

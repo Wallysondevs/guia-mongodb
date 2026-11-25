@@ -81,7 +81,7 @@ printjson({
 
 <dl class="anatomy">
   <dt>db.serverStatus</dt><dd>o comando que devolve o estado do servidor: memória, conexões, contadores de cache, rede. É grande de propósito — você escolhe o pedaço.</dd>
-  <dt>()</dt><dd>chama o comando. Sem argumentos, devolve <em>todo</em> o estado. Com um argumento (<code>serverStatus({{ repl: 1 }})</code>), devolve só aquela seção.</dd>
+  <dt>()</dt><dd>chama o comando. Sem argumentos, devolve <em>todo</em> o estado. Com um argumento (<code>serverStatus({ repl: 1 })</code>), devolve só aquela seção.</dd>
   <dt>.wiredTiger</dt><dd>a seção do motor de armazenamento. Se você vir <code>undefined</code> aqui, o servidor não está usando WiredTiger (raro, mas existe).</dd>
   <dt>.cache</dt><dd>a seção do cache: os contadores de páginas, evicção e bytes. É um objeto com dezenas de chaves de nome comprido.</dd>
   <dt>c["pages read into cache"]</dt><dd>o acesso é por <strong>colchetes e texto</strong>, porque o nome da chave tem espaços — <code>c.pages read into cache</code> não é JavaScript válido.</dd>
@@ -397,7 +397,7 @@ app.get("/pedidos", async (req, res) =&gt; {
 <p>O <code>$currentOp</code> é global: só funciona no banco <code>admin</code>. Rodá-lo em <code>loja</code> falha com uma mensagem que diz exatamente isso:</p>
 <pre class="file" data-file="errado2.js">db.aggregate([ { $currentOp: { allUsers: true } } ]).toArray()</pre>
 <pre class="out">MongoServerError: $currentOp must be run against the 'admin' database with {aggregate: 1}</pre>
-<p>"must be run against the 'admin' database" — tem de rodar no banco <code>admin</code>. O conserto é uma linha: <code>db.getSiblingDB("admin").aggregate([ … ])</code>. A parte <code>with {{aggregate: 1}}</code> lembra que o comando por trás é o <code>aggregate</code>, e não um <code>find</code>.</p>
+<p>"must be run against the 'admin' database" — tem de rodar no banco <code>admin</code>. O conserto é uma linha: <code>db.getSiblingDB("admin").aggregate([ … ])</code>. A parte <code>with { aggregate: 1 }</code> lembra que o comando por trás é o <code>aggregate</code>, e não um <code>find</code>.</p>
 </div>
 
 <div class="cenario">

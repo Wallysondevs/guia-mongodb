@@ -26,7 +26,7 @@
 <ul>
   <li>O que o profiler faz e por que ele é diferente do <code>explain()</code>.</li>
   <li>Os três níveis (<code>0</code>, <code>1</code>, <code>2</code>) e o que cada um grava.</li>
-  <li>Como ligar com <code>setProfilingLevel(1, {{ slowms: … }})</code> e ler o "estado anterior" na resposta.</li>
+  <li>Como ligar com <code>setProfilingLevel(1, { slowms: … })</code> e ler o "estado anterior" na resposta.</li>
   <li>A anatomia de um documento de perfil, campo por campo.</li>
   <li>Onde ficam os números que importam: <code>millis</code>, <code>docsExamined</code>, <code>keysExamined</code>, <code>planSummary</code>.</li>
   <li>Quatro consultas prontas para achar a operação culpada.</li>
@@ -52,7 +52,7 @@
 <div class="table-wrap">
 <table class="ref">
 <tr><th>Na loja</th><th>No MongoDB</th></tr>
-<tr><td>A câmera ligada 24 horas</td><td><code>db.setProfilingLevel(1, {{ slowms: 100 }})</code></td></tr>
+<tr><td>A câmera ligada 24 horas</td><td><code>db.setProfilingLevel(1, { slowms: 100 })</code></td></tr>
 <tr><td>O limite do que merece gravação</td><td><code>slowms</code>: o tempo mínimo, em milissegundos</td></tr>
 <tr><td>O disco que se apaga sozinho</td><td>Coleção <strong>capped</strong> de 1 MB</td></tr>
 <tr><td>As fitas gravadas</td><td>Os documentos de <code>system.profile</code></td></tr>
@@ -121,7 +121,7 @@
   <dt>db.setProfilingLevel</dt><dd>o método que muda o nível do profiler neste banco. É uma escrita de configuração: fica valendo até o servidor reiniciar <em>ou</em> alguém mudar de novo.</dd>
   <dt>(1</dt><dd>o nível: <code>1</code> = gravar as operações acima do limite. O parêntese abre a lista de argumentos.</dd>
   <dt>,</dt><dd>a vírgula separa o nível das opções. Esquecer a vírgula é erro de sintaxe, não de banco.</dd>
-  <dt>{{ slowms: 0 }}</dt><dd>o segundo argumento: um objeto de opções. <code>slowms</code> é o limite em milissegundos; <code>0</code> grava tudo. Poderia ser <code>{{ slowms: 100, sampleRate: 0.5 }}</code> para gravar metade das lentas.</dd>
+  <dt>{ slowms: 0 }</dt><dd>o segundo argumento: um objeto de opções. <code>slowms</code> é o limite em milissegundos; <code>0</code> grava tudo. Poderia ser <code>{ slowms: 100, sampleRate: 0.5 }</code> para gravar metade das lentas.</dd>
   <dt>)</dt><dd>fecha a chamada.</dd>
 </dl>
 
@@ -199,7 +199,7 @@ db.pedidos.aggregate([ { $group: { _id: "$status", n: { $sum: 1 } } } ]).toArray
   <li><code>millis: 0</code> — o tempo total, em milissegundos. É o número que a câmera existe para medir.</li>
   <li><code>docsExamined: 3</code> e <code>keysExamined: 3</code> — os mesmos números do <code>explain()</code>, agora de graça, sem você ter pedido.</li>
   <li><code>nreturned: 3</code> — quantos documentos voltaram. Note o "n" minúsculo, diferente do <code>nReturned</code> do <code>explain()</code>.</li>
-  <li><code>planSummary: 'IXSCAN {{ status: 1 }}'</code> — o plano em uma linha. Aqui você vê, no meio de mil registros, quem foi <code>COLLSCAN</code>.</li>
+  <li><code>planSummary: 'IXSCAN { status: 1 }'</code> — o plano em uma linha. Aqui você vê, no meio de mil registros, quem foi <code>COLLSCAN</code>.</li>
   <li><code>ts</code> — o horário da operação (aparece no documento; foi cortado aqui por causa do tamanho).</li>
   <li><code>appName</code> — o nome que o cliente declarou ("mongosh 2.5.6", "Node.js", "app-loja"). Serve para separar o que é da sua aplicação e o que é do seu colega.</li>
   <li><code>execStats</code> — a árvore do plano inteira, igual à do <code>explain("executionStats")</code>.</li>
@@ -239,7 +239,7 @@ db.pedidos.aggregate([ { $group: { _id: "$status", n: { $sum: 1 } } } ]).toArray
   }
 ]</pre>
 
-<p>Duas lições em um registro. A primeira: o <code>countDocuments()</code> do seu código virou <code>{{ $match }} + {{ $group }}</code> no servidor — é por isso que ele aceita filtros e calcula de forma confiável. A segunda, e mais importante: <code>docsExamined: 0</code>. O plano <code>COUNT_SCAN</code> contou as 400 entradas do índice <code>cidade_1</code> <strong>sem abrir um único documento</strong>. Contar é uma das poucas operações que um índice resolve sozinho.</p>
+<p>Duas lições em um registro. A primeira: o <code>countDocuments()</code> do seu código virou <code>{ $match } + { $group }</code> no servidor — é por isso que ele aceita filtros e calcula de forma confiável. A segunda, e mais importante: <code>docsExamined: 0</code>. O plano <code>COUNT_SCAN</code> contou as 400 entradas do índice <code>cidade_1</code> <strong>sem abrir um único documento</strong>. Contar é uma das poucas operações que um índice resolve sozinho.</p>
 
 <p>Sem o índice, a mesma contagem viraria um <code>COLLSCAN</code> de 2.000 documentos. É a diferença entre ler 400 chaves pequenas e 2.000 documentos inteiros.</p>
 
@@ -354,7 +354,7 @@ loja> db.system.profile.stats().max
 db.system.profile.drop()
 db.createCollection("system.profile", { capped: true, size: 5242880 })
 db.setProfilingLevel(1, { slowms: 100 })</pre>
-<p>Ela precisa ser <strong>capped</strong>: um <code>createCollection</code> sem <code>{{ capped: true }}</code> deixa o servidor recusar a ligação (seção 12).</p>
+<p>Ela precisa ser <strong>capped</strong>: um <code>createCollection</code> sem <code>{ capped: true }</code> deixa o servidor recusar a ligação (seção 12).</p>
 </div>
 
 <hr>
@@ -499,7 +499,7 @@ db.log.find({}, { _id: 0, op: 1, ns: 1, millis: 1 }).sort({ millis: -1 }).limit(
 <p>Número entre aspas é texto. O servidor recusa o tipo antes de gravar a configuração:</p>
 <pre class="file" data-file="errado2.js">db.setProfilingLevel(1, { slowms: "50" })</pre>
 <pre class="out">MongoServerError: BSON field 'profile.slowms' is the wrong type 'string', expected types '[double, decimal, long, int']</pre>
-<p>A mensagem é explícita: o campo <code>profile.slowms</code> está com o tipo errado (<code>'string'</code>) e o servidor espera um número (<code>double</code>, <code>decimal</code>, <code>long</code> ou <code>int</code>). Tire as aspas: <code>{{ slowms: 50 }}</code>. Repare no <code>ok</code> ausente: com erro, a configuração não é aplicada.</p>
+<p>A mensagem é explícita: o campo <code>profile.slowms</code> está com o tipo errado (<code>'string'</code>) e o servidor espera um número (<code>double</code>, <code>decimal</code>, <code>long</code> ou <code>int</code>). Tire as aspas: <code>{ slowms: 50 }</code>. Repare no <code>ok</code> ausente: com erro, a configuração não é aplicada.</p>
 </div>
 
 <div class="cenario">
@@ -524,7 +524,7 @@ db.setProfilingLevel(1, { slowms: 0 })</pre>
 <tr><th>Comando / campo</th><th>O que faz / significa</th></tr>
 <tr><td><code>db.getProfilingStatus()</code></td><td>mostra nível, <code>slowms</code> e <code>sampleRate</code></td></tr>
 <tr><td><code>db.setProfilingLevel(0)</code></td><td>desliga o profiler</td></tr>
-<tr><td><code>db.setProfilingLevel(1, {{ slowms: 100 }})</code></td><td>grava só o que passar de 100 ms</td></tr>
+<tr><td><code>db.setProfilingLevel(1, { slowms: 100 })</code></td><td>grava só o que passar de 100 ms</td></tr>
 <tr><td><code>db.setProfilingLevel(2)</code></td><td>grava todas as operações</td></tr>
 <tr><td><code>was</code></td><td>na resposta, o estado anterior à mudança</td></tr>
 <tr><td><code>sampleRate</code></td><td>fração das lentas que é gravada (1 = todas)</td></tr>
@@ -535,7 +535,7 @@ db.setProfilingLevel(1, { slowms: 0 })</pre>
 <tr><td><code>millis</code></td><td>tempo total da operação, em milissegundos</td></tr>
 <tr><td><code>docsExamined</code> / <code>keysExamined</code></td><td>documentos e chaves de índice lidos</td></tr>
 <tr><td><code>nreturned</code></td><td>documentos devolvidos (minúsculo, diferente do <code>explain</code>)</td></tr>
-<tr><td><code>planSummary</code></td><td><code>COLLSCAN</code>, <code>IXSCAN {{ … }}</code>, <code>COUNT_SCAN {{ … }}</code></td></tr>
+<tr><td><code>planSummary</code></td><td><code>COLLSCAN</code>, <code>IXSCAN { … }</code>, <code>COUNT_SCAN { … }</code></td></tr>
 <tr><td><code>execStats</code></td><td>a árvore do plano, como no <code>explain("executionStats")</code></td></tr>
 <tr><td><code>appName</code></td><td>quem mandou a operação, segundo o cliente</td></tr>
 </table>

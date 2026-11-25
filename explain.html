@@ -121,7 +121,7 @@ db.pedidos.find({ status: "entregue" }).explain("allPlansExecution")    // + os 
 <ul>
   <li><code>stage: 'FETCH'</code> — "buscar": pegar o documento completo. O <code>inputStage</code> diz de onde vêm os endereços.</li>
   <li><code>stage: 'IXSCAN'</code> — "index scan": percorrer o índice. É o estágio que você <em>quer</em> ver.</li>
-  <li><code>keyPattern: {{ status: 1 }}</code> — o formato do índice usado. <code>1</code> é ordem crescente, <code>-1</code> seria decrescente.</li>
+  <li><code>keyPattern: { status: 1 }</code> — o formato do índice usado. <code>1</code> é ordem crescente, <code>-1</code> seria decrescente.</li>
   <li><code>indexName: 'status_1'</code> — o nome do índice. O MongoDB gera o nome juntando campo e direção.</li>
   <li><code>isMultiKey: false</code> — o índice não aponta para arrays. Se fosse um índice em <code>tags</code>, seria <code>true</code>.</li>
   <li><code>isSparse</code>, <code>isPartial</code>, <code>isUnique</code> — qualidades do índice: esparso, parcial, único. Todas <code>false</code> é o índice comum.</li>
@@ -185,7 +185,7 @@ db.pedidos.find({ status: "entregue" }).explain("allPlansExecution")    // + os 
   <li><code>executionTimeMillis: 1</code> — o tempo total, em milissegundos, desta execução.</li>
 </ul>
 
-<p>A razão entre os números conta a história. <code>400 : 100</code> quer dizer "abri quatro documentos para cada um que usei". O índice ajudou (sem ele seriam 2.000), mas o filtro de <code>status</code> foi aplicado <em>depois</em> — três de cada quatro documentos lidos foram jogados fora. A solução é um índice composto <code>{{ cidade: 1, status: 1 }}</code>, que resolve as duas condições dentro do índice e reduz <code>totalDocsExamined</code> a 100. A escolha do índice composto é a aula <a href="indice-certo.html">Escolhendo o índice certo</a>.</p>
+<p>A razão entre os números conta a história. <code>400 : 100</code> quer dizer "abri quatro documentos para cada um que usei". O índice ajudou (sem ele seriam 2.000), mas o filtro de <code>status</code> foi aplicado <em>depois</em> — três de cada quatro documentos lidos foram jogados fora. A solução é um índice composto <code>{ cidade: 1, status: 1 }</code>, que resolve as duas condições dentro do índice e reduz <code>totalDocsExamined</code> a 100. A escolha do índice composto é a aula <a href="indice-certo.html">Escolhendo o índice certo</a>.</p>
 
 <div class="table-wrap">
 <table class="ref">
@@ -247,7 +247,7 @@ loja> printjson({ lidos: s.totalDocsExamined, devolvidos: s.nReturned, jogadosFo
 <pre class="term">    direction: 'backward',
     indexBounds: { data: [ '[MaxKey, MinKey]' ] }</pre>
 
-<p>Isso veio de <code>db.pedidos.find().sort({{ data: -1 }})</code> com um índice <code>{{ data: 1 }}</code>. Repare: o par de limites está invertido e <code>direction</code> virou <code>'backward'</code>. Nenhum <code>SORT</code> apareceu no plano — o índice <em>já estava</em> na ordem certa, só precisou ser lido ao contrário. É a economia mais barata que existe em ordenação.</p>
+<p>Isso veio de <code>db.pedidos.find().sort({ data: -1 })</code> com um índice <code>{ data: 1 }</code>. Repare: o par de limites está invertido e <code>direction</code> virou <code>'backward'</code>. Nenhum <code>SORT</code> apareceu no plano — o índice <em>já estava</em> na ordem certa, só precisou ser lido ao contrário. É a economia mais barata que existe em ordenação.</p>
 
 <div class="trymongosh" data-goal="outre:key: \{ cidade: 1 \}">
 <p class="try-task"><strong>Missão:</strong> o comando abaixo lista os índices, e só existe o <code>_id_</code>. Crie um índice no campo <code>cidade</code> e liste de novo, para ver o <code>cidade_1</code> aparecer.</p>

@@ -161,12 +161,12 @@
 <tr><td><code>data</code> de criação</td><td>alta</td><td>sim</td><td>ruim: hot shard no fim</td></tr>
 <tr><td><code>cidade</code></td><td>baixa (5)</td><td>não</td><td>ruim se a distribuição é desigual</td></tr>
 <tr><td><code>cliente</code></td><td>alta (300+)</td><td>não</td><td>bom: consultas por cliente são direcionadas</td></tr>
-<tr><td><code>{{ cliente: 1, data: 1 }}</code></td><td>altíssima</td><td>não (cliente primeiro)</td><td>muito bom: distribui e atende consultas por cliente</td></tr>
-<tr><td><code>{{ _id: "hashed" }}</code></td><td>altíssima</td><td>não (o hash embaralha)</td><td>bom para escrita; ruim para consultas por faixa</td></tr>
+<tr><td><code>{ cliente: 1, data: 1 }</code></td><td>altíssima</td><td>não (cliente primeiro)</td><td>muito bom: distribui e atende consultas por cliente</td></tr>
+<tr><td><code>{ _id: "hashed" }</code></td><td>altíssima</td><td>não (o hash embaralha)</td><td>bom para escrita; ruim para consultas por faixa</td></tr>
 </table>
 </div>
 
-<p>Repare na diferença entre "boa para distribuir" e "boa para consultar". <code>hashed</code> distribui perfeitamente, mas embaralha a ordem: uma consulta por faixa de data passa a perguntar a todos os shards. Uma chave composta como <code>{{ cliente: 1, data: 1 }}</code> distribui bem <em>e</em> permite consultas direcionadas por cliente com faixa de data.</p>
+<p>Repare na diferença entre "boa para distribuir" e "boa para consultar". <code>hashed</code> distribui perfeitamente, mas embaralha a ordem: uma consulta por faixa de data passa a perguntar a todos os shards. Uma chave composta como <code>{ cliente: 1, data: 1 }</code> distribui bem <em>e</em> permite consultas direcionadas por cliente com faixa de data.</p>
 
 <hr>
 
@@ -174,7 +174,7 @@
 
 <p><strong>Ranged (por faixa).</strong> Os documentos são agrupados por valores contínuos da chave: de "A" a "F" num shard, de "F" a "M" no outro. É o jeito natural e o único que atende consultas por faixa com direcionamento. O risco é o desequilíbrio: se os valores se concentram, um shard fica com quase tudo.</p>
 
-<p><strong>Hashed (por hash).</strong> O MongoDB calcula um <em>hash</em> do valor da chave e usa o resultado para posicionar o documento. O efeito é uma distribuição quase perfeita, mesmo com valores agrupados. O preço: a ordem se perde. Consultas por faixa (<code>{{ data: {{ $gte: … }} }}</code>) passam a ir a todos os shards, e uma consulta por igualdade só é direcionada se você usar o mesmo valor da chave.</p>
+<p><strong>Hashed (por hash).</strong> O MongoDB calcula um <em>hash</em> do valor da chave e usa o resultado para posicionar o documento. O efeito é uma distribuição quase perfeita, mesmo com valores agrupados. O preço: a ordem se perde. Consultas por faixa (<code>{ data: { $gte: … } }</code>) passam a ir a todos os shards, e uma consulta por igualdade só é direcionada se você usar o mesmo valor da chave.</p>
 
 <div class="table-wrap">
 <table class="ref">
@@ -203,9 +203,9 @@
 
 <p>A diferença aparece já no <code>mongos</code>, antes de tocar nos dados:</p>
 
-<p><strong>Direcionada (targeted).</strong> O filtro inclui a shard key. O <code>mongos</code> consulta o catálogo, acha o shard e manda a consulta para um só. Custo: uma ida e volta. É o caso de <code>{{ cliente: "cliente7" }}</code> com chave <code>{{ cliente: 1, data: 1 }}</code>.</p>
+<p><strong>Direcionada (targeted).</strong> O filtro inclui a shard key. O <code>mongos</code> consulta o catálogo, acha o shard e manda a consulta para um só. Custo: uma ida e volta. É o caso de <code>{ cliente: "cliente7" }</code> com chave <code>{ cliente: 1, data: 1 }</code>.</p>
 
-<p><strong>Scatter-gather (dispersa e junta).</strong> O filtro não inclui a shard key. O <code>mongos</code> manda a consulta para <strong>todos</strong> os shards e junta os resultados. Custo: N idas e voltas, e tempo ditado pelo shard mais lento. É o caso de <code>{{ status: "entregue" }}</code> quando a chave é <code>cliente</code>.</p>
+<p><strong>Scatter-gather (dispersa e junta).</strong> O filtro não inclui a shard key. O <code>mongos</code> manda a consulta para <strong>todos</strong> os shards e junta os resultados. Custo: N idas e voltas, e tempo ditado pelo shard mais lento. É o caso de <code>{ status: "entregue" }</code> quando a chave é <code>cliente</code>.</p>
 
 <p>Num cluster de três shards, uma consulta dispersa custa três consultas e um merge. Isso não é "três vezes pior": com os shards em paralelo, costuma ser o tempo de um só — mas o merge consome memória do <code>mongos</code>, e consultas com <code>$sort</code> ou <code>$group</code> sem chave fazem o roteador acumular resultados de todos os shards. É a razão número um de cluster fragmentado ficar <em>mais lento</em> que servidor único: a aplicação continua fazendo consultas dispersas.</p>
 
@@ -252,7 +252,7 @@ sh.status()</pre>
 <dl class="anatomy">
   <dt>sh</dt><dd>o objeto que o <code>mongosh</code> oferece para os comandos de sharding. Ele só existe de verdade quando a sessão está conectada a um <code>mongos</code>.</dd>
   <dt>.status</dt><dd>o método que resume o cluster: shards registrados, coleções fragmentadas, quantidade de chunks por shard e o balancer ligado ou não.</dd>
-  <dt>( )</dt><dd>sem argumentos: mostra o resumo geral. Existe <code>sh.status({{ verbose: 1 }})</code> para ver também os shards de cada coleção, e <code>sh.status({{ verbose: 2 }})</code> para ver os chunks.</dd>
+  <dt>( )</dt><dd>sem argumentos: mostra o resumo geral. Existe <code>sh.status({ verbose: 1 })</code> para ver também os shards de cada coleção, e <code>sh.status({ verbose: 2 })</code> para ver os chunks.</dd>
 </dl>
 
 <pre class="term">loja> sh.status()
@@ -364,7 +364,7 @@ loja> db.getSiblingDB("config").collections.find().toArray()
 <tr><td><code>db.col.getShardDistribution()</code></td><td>quantos documentos e bytes por shard</td><td><code>mongos</code></td></tr>
 <tr><td><code>db.col.stats().sharded</code></td><td>se a coleção é fragmentada</td><td>qualquer um</td></tr>
 <tr><td><code>db.hello().msg</code></td><td><code>'isdbgrid'</code> confirma que é um <code>mongos</code></td><td>qualquer um</td></tr>
-<tr><td><code>{{ _id: "hashed" }}</code></td><td>chave com hash, distribui melhor</td><td>na <code>shardCollection</code></td></tr>
+<tr><td><code>{ _id: "hashed" }</code></td><td>chave com hash, distribui melhor</td><td>na <code>shardCollection</code></td></tr>
 <tr><td><code>movableChunks</code></td><td>contagem em <code>stats()</code> do cluster</td><td><code>mongos</code></td></tr>
 </table>
 </div>
@@ -376,7 +376,7 @@ loja> db.getSiblingDB("config").collections.find().toArray()
 </div>
 
 <div class="trymongosh" data-goal="outre:^\s*\{\s*_id: 2,">
-<p class="try-task"><strong>Missão final:</strong> simule uma consulta <em>direcionada</em>: traga <strong>um</strong> documento pela chave, com <code>findOne({{ _id: 2 }})</code>, e repare que a saída não vem entre colchetes.</p>
+<p class="try-task"><strong>Missão final:</strong> simule uma consulta <em>direcionada</em>: traga <strong>um</strong> documento pela chave, com <code>findOne({ _id: 2 })</code>, e repare que a saída não vem entre colchetes.</p>
 <pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
 <pre class="solucao" data-file="mongosh">db.usuarios.findOne({ _id: 2 })</pre>
 </div>
