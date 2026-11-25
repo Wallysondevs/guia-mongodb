@@ -318,6 +318,11 @@ loja> db.notas.aggregate([
 
 <p>Agora sim, um boletim de verdade — desses que dá para imprimir. Três alunos, três situações calculadas a partir de dez documentos, em três coleções. O custo do <code>$lookup</code> aqui é três buscas (uma por aluno), o que é irrelevante para uma turma e aceitável para uma escola inteira. Se fosse um relatório de dez mil alunos, a conversa mudaria: você provavelmente guardaria o nome do aluno junto da nota e aceitaria o risco de o nome ficar desatualizado.</p>
 
+<div class="note">
+<strong>Sobre o <code>$lookup</code> e as caixas desta página</strong>
+<p>As caixas "Experimente" não usam <code>$lookup</code>: o simulador do site ainda não implementa esse estágio e responde <code>Unrecognized pipeline stage name: '$lookup'</code>. Por isso os exemplos das caixas guardam o nome do aluno dentro da própria nota. No <code>mongod</code> de verdade, os comandos desta seção rodam exatamente como a saída acima mostra.</p>
+</div>
+
 <hr>
 
 <h2>7. Versão 3 — o resumo por turma e a armadilha da média solitária</h2>
