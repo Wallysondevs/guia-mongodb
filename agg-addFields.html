@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $addFields e $set — campos calculados no pipeline | Guia MongoDB</title>
+<meta name="description" content="Os estágios $addFields e $set do MongoDB: campo calculado sem gravar nada, preço vezes estoque, sobrescrever campo, caminho aninhado, $cond, $ifNull e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$addFields e $set</span></h1>
+
+<p class="intro">A <strong>Ana</strong> tinha uma coluna na planilha chamada "valor em estoque", e o valor dela era uma fórmula: <code>preço × quantidade</code>. Quando ela mudava um preço, a coluna se recalculava sozinha, e era isso que a planilha fazia de melhor. No MongoDB, o dado guardado é só o preço e a quantidade — o valor em estoque <strong>não está em documento nenhum</strong>. Quem cria esse número na hora da consulta são dois estágios gêmeos: <code>$addFields</code> (acrescentar campos) e <code>$set</code> (definir campos). Eles calculam, criam e sobrescrevem campos <strong>sem gravar nada</strong>: o documento original continua intacto.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um campo calculado e por que ele normalmente não fica gravado.</li>
+  <li>A anatomia do <code>$addFields</code>: nome do campo novo e expressão.</li>
+  <li>Por que <code>$set</code> e <code>$addFields</code> fazem exatamente a mesma coisa neste guia.</li>
+  <li>A diferença entre <strong>valor literal</strong> (<code>1</code>) e <strong>referência de campo</strong> (<code>"$preco"</code>) — o erro que zera relatórios.</li>
+  <li>Como sobrescrever um campo que já existe, como o preço com desconto.</li>
+  <li>Como criar campo dentro de um objeto, com caminho de ponto.</li>
+  <li>As expressões do dia a dia: <code>$multiply</code>, <code>$subtract</code>, <code>$divide</code>, <code>$concat</code>, <code>$toString</code>.</li>
+  <li>Decisão com <code>$cond</code> e valor padrão com <code>$ifNull</code>.</li>
+  <li>Usar <code>$addFields</code> depois de um <code>$group</code> e limpar com <code>$unset</code>.</li>
+  <li>Os erros reais e a confusão entre o <code>$set</code> do pipeline e o <code>$set</code> do <code>updateOne()</code>.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula vêm de um <strong>MongoDB 8.0.4</strong> de verdade, banco <code>loja</code>, <code>mongosh</code> na máquina fictícia da Ana (<code>ana@notebook</code>). As caixas "Experimente" rodam o simulador do guia no navegador, com os mesmos três produtos e três usuários.</p>
+
+<hr>
+
+<h2>1. A ideia: a coluna calculada da planilha</h2>
+
+<p>Numa planilha, você pode digitar numa célula a fórmula <code>=B2*C2</code> em vez de um número. A célula passa a mostrar um valor que <strong>ninguém digitou</strong>: ela é resultado de outros dois. Mude o preço na coluna B e o valor da coluna D se atualiza sozinho. Esse é o encanto da planilha — e a origem de metade dos problemas dela, porque uma célula calculada some quando você copia a coluna errada, e a fórmula não fica guardada como dado.
+
+<p>No MongoDB, um documento é dado puro: <code>preco: 49.9</code> e <code>estoque: 10</code> estão gravados; "valor em estoque" não está. Quem quiser esse número precisa <strong>calculá-lo na hora</strong>, e é isso que o <code>$addFields</code> faz: ele pega o documento que está passando no pipeline, calcula a expressão que você escreveu usando os campos daquele documento e devolve o documento <strong>com o campo novo</strong>. O original, no disco, não muda nem um byte.</p>
+
+<p>Essa última frase é a mais importante da aula. Existe outro <code>$set</code> no MongoDB — o do <code>updateOne()</code> — que <strong>grava</strong> de verdade. O <code>$set</code> do pipeline de agregação só produz um resultado novo para você ler. Confundir os dois é um clássico: a pessoa cria o campo calculado, roda a consulta, vê o resultado bonito na tela, fecha o <code>mongosh</code> e descobre depois que nada foi salvo. A seção 12 mostra os dois lado a lado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na planilha</th><th>No MongoDB</th></tr>
+<tr><td>A célula com <code>=B2*C2</code></td><td>O campo calculado: <code>valorEstoque: { $multiply: [ "$preco", "$estoque" ] }</code></td></tr>
+<tr><td>A célula com <code>B2</code> (referência a outra célula)</td><td>A referência de campo: <code>"$preco"</code></td></tr>
+<tr><td>Um número digitado, como <code>1</code></td><td>Um valor literal: <code>preco: 1</code> (e é aí que muita gente se perde)</td></tr>
+<tr><td>Recalcular a planilha e não salvar</td><td>Rodar o <code>aggregate()</code>: nada é gravado</td></tr>
+<tr><td>Salvar o arquivo</td><td><code>updateMany()</code> com <code>$set</code> — aí sim grava</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O <code>$addFields</code> mais simples</h2>
+
+<p>O estágio recebe um objeto: cada chave é o <strong>nome do campo</strong> que você quer criar (ou sobrescrever) e cada valor é a <strong>expressão</strong> que produz o conteúdo. Uma expressão pode ser um número, um texto, um valor literal ou uma operação com <code>$</code> na frente.</p>
+
+<pre class="file" data-file="valor-estoque.js">db.produtos.aggregate([
+  { $addFields: { valorEstoque: { $multiply: [ "$preco", "$estoque" ] } } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$addFields</dt><dd>o estágio que <strong>acrescenta</strong> campos ao documento que está passando. Não filtra, não remove, não reordena: só devolve o documento com mais (ou com os mesmos) campos.</dd>
+  <dt>{ valorEstoque: … }</dt><dd>o campo que você quer criar. O nome é livre, em português, sem acento e sem cifrão. Se já existir um campo com esse nome, o valor dele é <strong>substituído</strong>.</dd>
+  <dt>$multiply</dt><dd>a expressão de multiplicação. Recebe sempre um <strong>array</strong> de valores, não uma lista separada por vírgula: <code>[ a, b ]</code>.</dd>
+  <dt>"$preco"</dt><dd>a referência ao campo <code>preco</code> do próprio documento. O cifrão dentro das aspas é o que transforma "texto" em "valor deste campo".</dd>
+  <dt>"$estoque"</dt><dd>o segundo fator. Como é uma referência, cada documento calcula com o seu próprio estoque: 10 na Camiseta, 0 na Caneca, 100 no Adesivo.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.aggregate([{ $addFields: { valorEstoque: { $multiply: [ "$preco", "$estoque" ] } } }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa',
+    valorEstoque: 499
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa',
+    valorEstoque: 0
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa',
+    valorEstoque: 500
+  }
+]</pre>
+
+<p>Três documentos, três cálculos diferentes, e o campo novo aparece <strong>no fim</strong> de cada um. 49,9 × 10 = 499; 29,9 × 0 = 0; 5 × 100 = 500. Note que ninguém mandou "calcule para a Camiseta" — a expressão é escrita uma vez e aplicada a cada documento que passa. É por isso que <code>$addFields</code> combina tanto com pipeline: você descreve a regra, não a linha.</p>
+
+<div class="trymongosh" data-goal="outre:valorEstoque: 499 semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo copia o preço para <code>valorEstoque</code>, o que não responde a pergunta da Ana. Faça <code>valorEstoque</code> valer <strong>preço × estoque</strong> (a Camiseta precisa mostrar <code>499</code>) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([{ $addFields: { valorEstoque: "$preco" } }])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([{ $addFields: { valorEstoque: { $multiply: [ "$preco", "$estoque" ] } } }])</pre>
+</div>
+
+<hr>
+
+<h2>3. <code>$set</code>: o mesmo estágio com outro nome</h2>
+
+<p>A partir do MongoDB 4.2, existe um apelido para o <code>$addFields</code>: o <code>$set</code>. Eles são <strong>o mesmo estágio</strong>, com o mesmo comportamento e o mesmo custo. A diferença é só de leitura do código: <code>$set</code> deixa claro que o campo foi definido (ou redefinido), enquanto <code>$addFields</code> sugere "estou acrescentando". Como o estágio também sobrescreve, os dois nomes são igualmente honestos.</p>
+
+<pre class="file" data-file="com-set.js">db.produtos.aggregate([
+  { $set: { valorEstoque: { $multiply: [ "$preco", "$estoque" ] } } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $set: { valorEstoque: { $multiply: [ "$preco", "$estoque" ] } } }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa',
+    valorEstoque: 499
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa',
+    valorEstoque: 0
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa',
+    valorEstoque: 500
+  }
+]</pre>
+
+<p>Saída idêntica, campo por campo. Qual usar? Este guia usa <code>$addFields</code> quando a intenção é "acrescentar informação" e <code>$set</code> quando a intenção é "corrigir/atualizar um valor". É convenção, não regra do servidor: se você trocar um pelo outro em qualquer exemplo, o resultado não muda.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>$addFields</code></th><th><code>$set</code></th></tr>
+<tr><td>O que faz</td><td>acrescenta ou sobrescreve campos</td><td>acrescenta ou sobrescreve campos</td></tr>
+<tr><td>Desde</td><td>MongoDB 3.4</td><td>MongoDB 4.2 (apelido)</td></tr>
+<tr><td>Grava no disco?</td><td>não</td><td>não</td></tr>
+<tr><td>Precisa de <code>$</code> no nome do campo novo?</td><td>não</td><td>não</td></tr>
+<tr><td>Quando usar</td><td>criar campo novo: total, etiqueta, faixa</td><td>redefinir valor: preço com desconto, status recalculado</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. Literal × valor do campo: o erro que zera relatório</h2>
+
+<p>Aqui está a distinção que mais confunde, e ela é simples: <strong>com cifrão dentro das aspas é o valor do campo; sem cifrão é o valor que você escreveu</strong>. No <code>$addFields</code>, tudo o que não é expressão é literal — inclusive o número <code>1</code>, que no <code>$project</code> significaria "inclua este campo".</p>
+
+<pre class="file" data-file="literal.js">// 1) literal: TODOS os documentos ficam com preco valendo 1
+db.produtos.aggregate([{ $addFields: { preco: 1 } }])
+
+// 2) referência: copia o preço de cada documento
+db.produtos.aggregate([{ $addFields: { copiaDoPreco: "$preco" } }])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $addFields: { preco: 1 } }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 1,
+    estoque: 10,
+    categoria: 'roupa'
+  },
+  { _id: 2, nome: 'Caneca', preco: 1, estoque: 0, categoria: 'casa' },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 1,
+    estoque: 100,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>Repare: o preço de verdade <strong>desapareceu</strong> do resultado, substituído pelo número 1 em todos os documentos. Isso é o <code>$addFields</code> fazendo o que foi mandado — sobrescrever com um literal. Se a ideia era "mostrar o preço", o certo é referenciar o campo:</p>
+
+<pre class="term">loja> db.produtos.aggregate([{ $addFields: { copiaDoPreco: "$preco" } }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa',
+    copiaDoPreco: 49.9
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa',
+    copiaDoPreco: 29.9
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa',
+    copiaDoPreco: 5
+  }
+]</pre>
+
+<div class="warning">
+<strong>A pegadinha do <code>1</code></strong>
+<p>No <code>$project</code>, <code>{ preco: 1 }</code> quer dizer "inclua o campo preco". No <code>$addFields</code>, <code>{ preco: 1 }</code> quer dizer "ponha o número 1 no campo preco". Mesma sintaxe, significados opostos. Sempre que um número aparecer no <code>$addFields</code>, pergunte: eu quero <em>este número</em> ou <em>o valor do campo</em>?</p>
+</div>
+
+<hr>
+
+<h2>5. Sobrescrever um campo que já existe</h2>
+
+<p>Sobrescrever é o caso mais comum em relatório de promoção: "mostre como ficaria o catálogo com 10% de desconto". O campo <code>preco</code> já existe; você define de novo, agora como expressão que usa o próprio preço:</p>
+
+<pre class="file" data-file="desconto.js">db.produtos.aggregate([
+  { $set: { preco: { $multiply: [ "$preco", 0.9 ] }, aviso: "promocao" } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $set: { preco: { $multiply: [ "$preco", 0.9 ] }, aviso: "promocao" } }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 44.91,
+    estoque: 10,
+    categoria: 'roupa',
+    aviso: 'promocao'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 26.91,
+    estoque: 0,
+    categoria: 'casa',
+    aviso: 'promocao'
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 4.5,
+    estoque: 100,
+    categoria: 'casa',
+    aviso: 'promocao'
+  }
+]</pre>
+
+<p>Dois campos definidos de uma vez: <code>preco</code> recalculado e <code>aviso</code> novo, com um texto literal. O <code>0.9</code> é literal (é o fator que você escolheu); o <code>"$preco"</code> é referência. Misturar os dois no mesmo objeto é normal e é a graça do estágio.</p>
+
+<p>Os números saíram com duas casas porque 10% de 49,9 dá 44,91. Mas cuidado com a ilusão de exatidão: o MongoDB guarda números decimais como <strong>ponto flutuante de 64 bits</strong> (o tipo <code>double</code>), e algumas contas não fecham no último dígito. Uma divisão como 10 ÷ 12 devolve <code>0.8333333333333334</code>. Para dinheiro, o ideal é arredondar na saída com <code>$round</code> ou guardar centavos como inteiro.</p>
+
+<div class="trymongosh" data-goal="outre:preco: 44\.91 semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo aplica o desconto errado: põe o preço literal <code>1</code> em todos os produtos. Faça cada produto ficar com <strong>90% do próprio preço</strong> (a Camiseta deve mostrar <code>44.91</code>) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([{ $set: { preco: 1 } }])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([{ $set: { preco: { $multiply: [ "$preco", 0.9 ] } } }])</pre>
+</div>
+
+<hr>
+
+<h2>6. Campo dentro de um objeto: o caminho de ponto</h2>
+
+<p>Às vezes o campo novo precisa ficar <strong>agrupado</strong>, dentro de um objeto, para o documento ficar organizado. Use caminho de ponto no nome e o MongoDB cria o objeto sozinho:</p>
+
+<pre class="file" data-file="aninhado.js">db.produtos.aggregate([
+  { $addFields: { "medidas.embalagem": "caixa" } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $addFields: { "medidas.embalagem": "caixa" } }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa',
+    medidas: { embalagem: 'caixa' }
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa',
+    medidas: { embalagem: 'caixa' }
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa',
+    medidas: { embalagem: 'caixa' }
+  }
+]</pre>
+
+<p>Não existia <code>medidas</code> em documento nenhum, e o MongoDB criou o objeto com o campo dentro. Duas regras práticas: (1) se <code>medidas</code> já existisse como objeto, o campo seria acrescentado dentro dele, sem apagar os outros; (2) se <code>medidas</code> já existisse como <strong>texto ou número</strong>, o MongoDB reclama, porque não dá para pôr um campo dentro de um valor que não é objeto. Antes de usar caminho de ponto, confira com <code>db.produtos.findOne()</code> o que já existe ali.</p>
+
+<p>Também é possível criar o objeto inteiro de uma vez, sem ponto: <code>{ medidas: { embalagem: "caixa", peso: 0.2 } }</code>. A diferença aparece quando o objeto já existe: com o objeto inteiro você <strong>substitui</strong> tudo; com o caminho de ponto você <strong>acrescenta</strong> um campo e mantém os outros. Esse é o tipo de detalhe que só se aprende quebrando.</p>
+
+<hr>
+<h2>7. As expressões do dia a dia</h2>
+
+<p>Uma expressão é qualquer coisa que produza um valor. As mais usadas em <code>$addFields</code> são poucas e valem decorar: <code>$multiply</code> (multiplicar), <code>$add</code> (somar), <code>$subtract</code> (subtrair), <code>$divide</code> (dividir), <code>$concat</code> (juntar textos) e <code>$toString</code> (transformar número em texto). Todas recebem <strong>um array de argumentos</strong>.</p>
+
+<pre class="file" data-file="expressoes.js">db.usuarios.aggregate([
+  { $addFields: {
+      resumo: { $concat: [ "$nome", " (", "$cidade", ")" ] },
+      anoNasc: { $subtract: [ 2025, "$idade" ] }
+  } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([{ $addFields: { resumo: { $concat: [ "$nome", " (", "$cidade", ")" ] }, anoNasc: { $subtract: [ 2025, "$idade" ] } } }])
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true,
+    resumo: 'Ana (São Paulo)',
+    anoNasc: 1997
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ],
+    resumo: 'Bruno (Rio de Janeiro)',
+    anoNasc: 1991
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ],
+    resumo: 'Carla (São Paulo)',
+    anoNasc: 2000
+  }
+]</pre>
+
+<p>O <code>$concat</code> juntou cinco pedaços: três referências de campo e dois textos literais (o parêntese que abre e o que fecha). É assim que se monta etiqueta, nome completo e mensagem de tela. Uma pegadinha: <code>$concat</code> só aceita <strong>texto</strong>. Se um dos pedaços for número, o MongoDB reclama — e é por isso que existe o <code>$toString</code>, que converte antes de juntar:</p>
+
+<pre class="term">loja> db.produtos.aggregate([{ $addFields: { etiqueta: { $concat: [ "$nome", " - R$ ", { $toString: "$preco" } ] } } }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa',
+    etiqueta: 'Camiseta - R$ 49.9'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa',
+    etiqueta: 'Caneca - R$ 29.9'
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa',
+    etiqueta: 'Adesivo - R$ 5'
+  }
+]</pre>
+
+<p>Repare no <code>49.9</code> dentro do texto: o <code>$toString</code> não formata como dinheiro, só converte. "R$ 49.9" é o que sai — se a Ana quer "R$ 49,90", isso é trabalho de formatação no programa que exibe, ou de <code>$toString</code> combinado com <code>$round</code> e <code>$concat</code> para montar as casas.</p>
+
+<p>Um cuidado com <code>$divide</code>: dividir por zero <strong>é erro</strong>, e não uma célula vazia. A mensagem real é curta:</p>
+
+<pre class="out">MongoServerError: Failed to optimize pipeline :: caused by :: can't $divide by zero</pre>
+
+<p>"Can't $divide by zero" = não dá para dividir por zero. Se o divisor pode ser zero (estoque zero, quantidade zero, campo ausente), trate antes com <code>$cond</code>: <code>{ $cond: [ { $gt: [ "$divisor", 0 ] }, { $divide: [ "$a", "$divisor" ] }, null ] }</code>. E o <code>$concat</code> também reclama quando recebe número, com mensagem igualmente explícita: <code>$concat only supports strings, not double</code> — é o <code>$toString</code> que resolve.</p>
+
+<pre class="term">loja> db.produtos.aggregate([{ $addFields: { unidadesPorCaixa: 12 } }, { $addFields: { caixas: { $divide: [ "$estoque", "$unidadesPorCaixa" ] } } }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa',
+    unidadesPorCaixa: 12,
+    caixas: 0.8333333333333334
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa',
+    unidadesPorCaixa: 12,
+    caixas: 0
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa',
+    unidadesPorCaixa: 12,
+    caixas: 8.333333333333334
+  }
+]</pre>
+
+<p>Dois <code>$addFields</code> seguidos: o primeiro cria a constante <code>unidadesPorCaixa</code>, o segundo usa essa constante como referência. Isso funciona porque cada estágio recebe o documento <strong>já modificado</strong> pelo anterior. É uma forma útil de não repetir o número 12 em três expressões — se a caixa mudar para 10 unidades, você mexe em um lugar só.</p>
+
+<hr>
+
+<h2>8. Decidindo com <code>$cond</code> e preenchendo com <code>$ifNull</code></h2>
+
+<p><code>$cond</code> é o "se… então… senão" das expressões. Recebe um array de três posições: a condição, o valor se verdadeira e o valor se falsa.</p>
+
+<pre class="file" data-file="situacao.js">db.produtos.aggregate([
+  { $addFields: {
+      situacao: { $cond: [ { $gt: [ "$estoque", 0 ] }, "disponivel", "esgotado" ] }
+  } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $addFields: { situacao: { $cond: [ { $gt: [ "$estoque", 0 ] }, "disponivel", "esgotado" ] } } }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa',
+    situacao: 'disponivel'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa',
+    situacao: 'esgotado'
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa',
+    situacao: 'disponivel'
+  }
+]</pre>
+
+<p>Três produtos, duas respostas: a Caneca tem estoque zero e ganhou <code>'esgotado'</code>; as outras duas, <code>'disponivel'</code>. Para três ou mais casos, você aninha <code>$cond</code> dentro de <code>$cond</code> — funciona, mas fica ilegível rápido. Nesses casos existe <code>$switch</code>, com uma lista de casos, que é o mesmo que vários "senão se".</p>
+
+<p>Já o <code>$ifNull</code> resolve o problema do campo que <strong>não existe</strong>: ele recebe dois valores e devolve o segundo quando o primeiro é <code>null</code> ou está ausente. É a maneira de dar um padrão a <code>vip</code>, que só a Ana tem:</p>
+
+<pre class="term">loja> db.usuarios.aggregate([{ $addFields: { ehVip: { $ifNull: [ "$vip", false ] } } }])
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true,
+    ehVip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ],
+    ehVip: false
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ],
+    ehVip: false
+  }
+]</pre>
+
+<p>Agora todo mundo tem <code>ehVip</code>, e ninguém precisa de <code>true</code> ou <code>false</code> faltando. Sem o <code>$ifNull</code>, o Bruno e a Carla ficariam sem o campo — e um filtro <code>{ ehVip: false }</code> não acharia ninguém, porque no MongoDB campo ausente não é <code>false</code> (aula <a href="op-exists.html">$exists</a>).</p>
+
+<div class="trymongosh" data-goal="outre:\{\s*_id: 1,\s*nome: 'Camiseta',\s*preco: 49\.9,\s*estoque: 10,\s*categoria: 'roupa',\s*situacao: 'disponivel' semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo marca <strong>todos</strong> os produtos como esgotados. Use <code>$cond</code> para marcar <code>'disponivel'</code> quem tem <code>estoque</code> maior que zero e <code>'esgotado'</code> quem tem zero, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([{ $addFields: { situacao: "esgotado" } }])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([{ $addFields: { situacao: { $cond: [ { $gt: [ "$estoque", 0 ] }, "disponivel", "esgotado" ] } } }])</pre>
+</div>
+
+<hr>
+
+<h2>9. <code>$addFields</code> depois do <code>$group</code></h2>
+
+<p>Campo calculado não serve só para documento cru. Depois de um <code>$group</code>, os documentos são resultados — e você pode calcular em cima deles. O exemplo da Ana: total por cliente e, sobre o total, o valor de um desconto de 10% para a campanha.</p>
+
+<pre class="file" data-file="desconto-no-total.js">db.pedidos.aggregate([
+  { $unwind: "$itens" },
+  { $group: {
+      _id: "$cliente",
+      total: { $sum: { $multiply: [ "$itens.qtd", "$itens.preco" ] } }
+  } },
+  { $addFields: { desconto: { $multiply: [ "$total", 0.1 ] } } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $unwind: "$itens" },
+...   { $group: { _id: "$cliente", total: { $sum: { $multiply: [ "$itens.qtd", "$itens.preco" ] } } } },
+...   { $addFields: { desconto: { $multiply: [ "$total", 0.1 ] } } },
+...   { $sort: { _id: 1 } }
+... ])
+[
+  { _id: 'Ana', total: 49.9, desconto: 4.99 },
+  { _id: 'Bruno', total: 59.8, desconto: 5.98 }
+]</pre>
+
+<p>O <code>"$total"</code> funciona porque o <code>$group</code> criou esse campo no estágio anterior. Se você tentasse referenciar <code>"$total"</code> antes do <code>$group</code>, o resultado seria <code>null</code> — campo que não existe, em expressão, vira <code>null</code> silencioso. Outro motivo para ordenar o pipeline na cabeça antes de escrever.</p>
+
+<hr>
+
+<h2>10. Limpando o que não precisa com <code>$unset</code></h2>
+
+<p>Muita vez o campo calculado é só um passo do meio. Para não devolver lixo na saída, o estágio <code>$unset</code> remove campos — um nome ou uma lista de nomes:</p>
+
+<pre class="file" data-file="limpar.js">db.produtos.aggregate([
+  { $addFields: { valorEstoque: { $multiply: [ "$preco", "$estoque" ] } } },
+  { $unset: "estoque" }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $addFields: { valorEstoque: { $multiply: [ "$preco", "$estoque" ] } } }, { $unset: "estoque" }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    categoria: 'roupa',
+    valorEstoque: 499
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    categoria: 'casa',
+    valorEstoque: 0
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    categoria: 'casa',
+    valorEstoque: 500
+  }
+]</pre>
+
+<p><code>estoque</code> saiu, <code>valorEstoque</code> ficou. A ordem importa: se você removesse o estoque <strong>antes</strong> de calcular, a multiplicação usaria <code>null</code> e o resultado seria <code>null</code> (não zero — <code>null</code>). Calcule primeiro, limpe depois. E note que nada disso apaga dado do disco: é só o formato da resposta.</p>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Três mensagens reais do MongoDB 8.0.4. As duas primeiras são erros de forma; a terceira é o erro mais comum de quem acha que expressão é "qualquer coisa com cifrão".</p>
+
+<div class="cenario">
+<strong>Erro 1 — nome de campo começando com cifrão</strong>
+<p>A tentação é batizar o campo novo de <code>$total</code>, para combinar com os nomes dos estágios. O cifrão é reservado a operadores:</p>
+<pre class="file" data-file="errado1.js">db.produtos.aggregate([{ $addFields: { "$total": 1 } }])</pre>
+<pre class="out">MongoServerError: Invalid $addFields :: caused by :: FieldPath field names may not start with '$'. Consider using $getField or $setField.</pre>
+<p>"FieldPath field names may not start with '$'" = nome de campo não pode começar com cifrão. A correção é tirar o cifrão: <code>{ total: 1 }</code>. E repare que o MongoDB até sugere o caminho avançado (<code>$getField</code>), que serve para acessar nomes esquisitos já gravados — não é o seu caso.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — passar um número em vez do objeto</strong>
+<p>O estágio espera um objeto <code>{ campo: expressão }</code>. Um valor solto não diz <em>qual</em> campo criar:</p>
+<pre class="file" data-file="errado2.js">db.produtos.aggregate([{ $addFields: 5 }])</pre>
+<pre class="out">MongoServerError: $addFields specification stage must be an object, got int</pre>
+<p>"Specification stage must be an object, got int" = a especificação do estágio tem de ser um objeto, e veio um inteiro. A forma certa é sempre <code>{ $addFields: { nomeDoCampo: expressao } }</code>, mesmo quando você vai criar um campo só.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — inventar um operador de expressão</strong>
+<p>Cifrão na frente de um nome que o MongoDB não conhece não vira "campo calculado": vira erro.</p>
+<pre class="file" data-file="errado3.js">db.produtos.aggregate([{ $addFields: { x: { $foo: 1 } } }])</pre>
+<pre class="out">MongoServerError: Invalid $addFields :: caused by :: Unrecognized expression '$foo'</pre>
+<p>"Unrecognized expression '$foo'" = expressão não reconhecida. A lista de operadores é fechada, e os mais usados são <code>$multiply</code>, <code>$add</code>, <code>$subtract</code>, <code>$divide</code>, <code>$concat</code>, <code>$cond</code>, <code>$ifNull</code>, <code>$size</code> e <code>$arrayElemAt</code>. Quando precisar de outro, consulte a documentação antes de inventar — a mensagem sempre repete o nome que você escreveu.</p>
+</div>
+
+<hr>
+
+<h2>12. <code>$addFields</code>, <code>$project</code> e o <code>$set</code> do <code>updateOne()</code></h2>
+
+<p>Três coisas com nomes parecidos e efeitos bem diferentes. Confundir a primeira com a terceira custa horas de depuração.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>$addFields</code> / <code>$set</code> (pipeline)</th><th><code>$project</code></th><th><code>$set</code> do <code>updateOne()</code></th></tr>
+<tr><td>Onde vive</td><td>estágio do <code>aggregate()</code></td><td>estágio do <code>aggregate()</code></td><td>operador de atualização</td></tr>
+<tr><td>O que faz</td><td>acrescenta ou sobrescreve campos; mantém os outros</td><td>escolhe o que entra e o que sai do resultado</td><td><strong>grava</strong> no disco</td></tr>
+<tr><td>Some com os campos que não citou?</td><td>não</td><td>sim, se for projeção de inclusão</td><td>não</td></tr>
+<tr><td>Altera o documento original?</td><td>não</td><td>não</td><td>sim</td></tr>
+<tr><td>Uso típico</td><td>total, etiqueta, faixa, preço com desconto</td><td>resposta enxuta para a tela</td><td>corrigir preço de verdade</td></tr>
+</table>
+</div>
+
+<p>Regra de bolso para não errar: se você quer <strong>ver</strong> o campo calculado, use <code>$addFields</code>; se quer <strong>esconder</strong> campos, use <code>$project</code>; se quer <strong>salvar</strong>, use <code>updateMany()</code> com <code>$set</code>. Um pipeline pode combinar os dois primeiros — calcular e depois projetar só o que interessa — e isso é comum em relatório.</p>
+
+<pre class="file" data-file="calcular-e-projetar.js">db.produtos.aggregate([
+  { $addFields: { valorEstoque: { $multiply: [ "$preco", "$estoque" ] } } },
+  { $project: { _id: 0, nome: 1, valorEstoque: 1 } }
+])</pre>
+
+<p>Uma diferença de custo: <code>$addFields</code> é barato (uma conta por documento, sem mexer na ordem), e <code>$project</code> também. O que pesa de verdade é o que vem antes deles — um <code>$sort</code> sem índice ou um <code>$lookup</code> sem índice do outro lado. Calcular campo novo nunca é o gargalo.</p>
+
+<hr>
+
+<h2>13. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>Resultado</th></tr>
+<tr><td><code>{ $addFields: { x: 1 } }</code></td><td><code>x</code> vale o número 1 em todos os documentos</td></tr>
+<tr><td><code>{ $addFields: { x: "$campo" } }</code></td><td><code>x</code> recebe o valor de <code>campo</code> de cada documento</td></tr>
+<tr><td><code>{ $addFields: { x: { $multiply: [ "$a", "$b" ] } } }</code></td><td><code>a × b</code>, calculado por documento</td></tr>
+<tr><td><code>{ $addFields: { "obj.sub": 10 } }</code></td><td>cria ou atualiza o campo <code>sub</code> dentro do objeto <code>obj</code></td></tr>
+<tr><td><code>{ $set: { preco: { $multiply: [ "$preco", 0.9 ] } } }</code></td><td>sobrescreve <code>preco</code> com 90% do valor (só na resposta)</td></tr>
+<tr><td><code>{ $cond: [ cond, "sim", "nao" ] }</code></td><td>"se… então… senão"</td></tr>
+<tr><td><code>{ $ifNull: [ "$vip", false ] }</code></td><td>usa <code>false</code> quando o campo está ausente ou é <code>null</code></td></tr>
+<tr><td><code>{ $concat: [ "$nome", " - ", { $toString: "$preco" } ] }</code></td><td>junta textos; número precisa de <code>$toString</code></td></tr>
+<tr><td><code>{ $unset: "campo" }</code></td><td>remove o campo do resultado (aceita lista)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>{ $addFields: { preco: 1 } }</code> faz?</p><label><input type="radio" name="q1"> inclui o campo <code>preco</code> e esconde os outros</label><label><input type="radio" name="q1"> sobrescreve <code>preco</code> com o número 1 em todos os documentos</label><label><input type="radio" name="q1"> soma 1 ao preço atual</label><label><input type="radio" name="q1"> dá erro, porque falta o cifrão</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. Como calcular <code>preco × estoque</code> num campo novo chamado <code>valorEstoque</code>?</p><label><input type="radio" name="q2"> <code>{ $addFields: { valorEstoque: { $multiply: [ "$preco", "$estoque" ] } } }</code></label><label><input type="radio" name="q2"> <code>{ $addFields: { valorEstoque: $multiply("$preco", "$estoque") } }</code></label><label><input type="radio" name="q2"> <code>{ $addFields: { valorEstoque: "$preco * $estoque" } }</code></label><label><input type="radio" name="q2"> <code>{ $valorEstoque: { $multiply: [ "preco", "estoque" ] } }</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">3. O <code>$addFields</code> grava o campo calculado no documento original?</p><label><input type="radio" name="q3"> sim, e não dá para desfazer</label><label><input type="radio" name="q3"> sim, mas só se usar <code>$set</code></label><label><input type="radio" name="q3"> não: só o resultado da consulta muda; para gravar, use <code>updateMany()</code></label><label><input type="radio" name="q3"> não, e o campo nem aparece no resultado</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.aggregate([{ <input data-answer="$addFields">: { valorEstoque: { $multiply: [ "$preco", "$estoque" ] } } }])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$addFields</code> acrescenta campos calculados ao documento que passa no pipeline; <code>$set</code> é o mesmo estágio com outro nome.</li>
+  <li>Nada é gravado: o campo calculado existe só no resultado da consulta.</li>
+  <li>Sem cifrão é valor literal; com cifrão dentro das aspas é o valor do campo (<code>"$preco"</code>).</li>
+  <li>Cuidado com <code>{ preco: 1 }</code>: no <code>$addFields</code> isso sobrescreve o preço com o número 1.</li>
+  <li>Sobrescrever campo existente é normal: desconto, status recalculado, texto padronizado.</li>
+  <li>Caminho de ponto (<code>"medidas.embalagem"</code>) cria campo dentro do objeto; o objeto inteiro substitui.</li>
+  <li>As expressões recebem array de argumentos: <code>$multiply</code>, <code>$subtract</code>, <code>$divide</code>, <code>$concat</code>, <code>$toString</code>.</li>
+  <li><code>$cond</code> decide entre dois valores; <code>$ifNull</code> cobre campo ausente ou <code>null</code>.</li>
+  <li><code>$addFields</code> depois do <code>$group</code> calcula sobre totais; <code>$unset</code> remove o campo que não deve aparecer.</li>
+  <li>Nome de campo com cifrão e operador inventado dão erro; o <code>$set</code> do pipeline não é o <code>$set</code> do <code>updateOne()</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
