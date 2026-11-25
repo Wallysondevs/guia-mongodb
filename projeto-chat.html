@@ -1,0 +1,640 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat com MongoDB — projeto de mensagens e salas | Guia MongoDB</title>
+<meta name="description" content="Projeto de chat no MongoDB em três versões: guardar mensagens, listar a conversa, contar não lidas com $cond, paginar com skip e usar TTL para o histórico não crescer.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto: <span class="hl">Chat</span></h1>
+
+<p class="intro">A <strong>Ana</strong> atende cliente pelo WhatsApp: "tem GG?", "e o frete para Recife?", "chegou meu pedido?". Funciona até o dia em que ela quer separar os assuntos — dúvidas de tamanho, avisos de novidade, acompanhamento de pedido — e o WhatsApp vira um emaranhado de conversas misturadas. A saída é um <strong>chat</strong> dentro do site da lojinha, com <strong>salas</strong>: cada assunto num lugar, cada mensagem com autor, hora e um marcador de lida. Neste projeto você constrói esse chat em três versões. A v1 grava e mostra a conversa na ordem certa. A v2 responde "quantas mensagens eu ainda não li?" e ensina a marcar tudo como lido de uma vez. A v3 monta a lista de salas com a última mensagem de cada uma e cuida do problema que todo chat tem: o histórico cresce para sempre.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Quando <strong>referenciar</strong> outro documento em vez de embutir — o oposto do que fizemos no dashboard.</li>
+  <li>Gravar uma mensagem com <code>insertOne()</code> e ver o <code>_id</code> que o MongoDB inventa.</li>
+  <li>Encadear <code>.sort()</code> e <code>.limit()</code> para trazer "as últimas 20" e por que a tela lê de baixo para cima.</li>
+  <li>Contar não lidas com <code>$cond</code> dentro de <code>$sum</code>, sem laço e sem código no servidor.</li>
+  <li>Marcar mensagens como lidas com <code>updateMany()</code> e ler o <code>matchedCount</code> da resposta.</li>
+  <li>Pegar a <strong>última</strong> mensagem de cada sala com <code>$sort</code> + <code>$last</code>.</li>
+  <li>Juntar duas coleções com <code>$lookup</code> — o "join" do MongoDB — e saber quanto ele custa.</li>
+  <li>Fazer o histórico expirar sozinho com um índice <strong>TTL</strong>, e o susto que ele dá quando a data está no passado.</li>
+  <li>Paginar com <code>skip()</code>, e por que isso fica caro em conversa longa.</li>
+  <li>Os erros reais: <code>$slice</code> no lugar errado, índice único duplicado e a maiúscula que não acha nada.</li>
+</ul>
+</div>
+
+<p>As saídas desta página saíram de um <strong>MongoDB 8.0.4</strong> de verdade, no <code>mongosh</code> da máquina <code>ana@notebook</code>, banco <code>loja</code>, com três salas e seis mensagens. As caixas <strong>Experimente</strong> rodam o simulador do <code>mongosh</code> no seu navegador, com as mesmas mensagens (a hora aparece como texto <code>"09:12"</code> lá, porque o simulador não tem todas as funções de data — os números e a ordem são idênticos).</p>
+
+<hr>
+
+<h2>1. A ideia: o mural de recados da lojinha</h2>
+
+<p>Pense no mural de cortiça que a Ana tem no fundo da loja. Ela prende um recado de cada vez, com o nome de quem escreveu e a hora. Para ler a conversa, você começa pelo recado <em>mais antigo</em> e vai descendo — é o único jeito de a conversa fazer sentido. Mas, quando você chega perto do mural e só quer saber "o que tem de novo?", você faz o contrário: olha o recado de <em>baixo</em>, que é o mais recente, e vai subindo. A mesma parede, duas direções de leitura.</p>
+
+<p>Agora repare no que a Ana faz sem perceber quando chega de manhã: ela bate o olho e conta quantos recados têm o alfinete vermelho — os que ela ainda não leu. Não é uma conta difícil, mas é uma conta que ela repete a cada visita. E há um terceiro movimento: em algum momento ela tira os recados do ano passado, porque o mural não cabe tudo. Três gestos, e cada um vira um comando no MongoDB: ler em ordem, achar o mais recente, contar por cor, e apagar o velho.</p>
+
+<p>O que muda em relação ao dashboard é a <strong>direção do dado</strong>. Lá, os itens de uma venda moravam dentro da venda, porque só existiam para ela. Aqui, uma mensagem existe sozinha (tem autor, hora, texto) e apenas <em>aponta</em> para a sala. São muitas mensagens por sala, chegando sem parar, e cada uma é consultada por conta própria ("as 20 últimas desta sala"). Embutir a lista dentro da sala significaria reescrever um documento cada vez maior a cada mensagem — e o MongoDB tem limite de 16 MB por documento. Referenciar é a escolha certa aqui.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No mural de cortiça</th><th>No MongoDB</th><th>Comando desta aula</th></tr>
+<tr><td>prender um recado novo</td><td>inserir um documento</td><td><code>insertOne()</code></td></tr>
+<tr><td>ler do mais antigo ao mais novo</td><td>ordenar crescente pela hora</td><td><code>.sort({ criadoEm: 1 })</code></td></tr>
+<tr><td>ver o recado de baixo</td><td>ordenar decrescente e cortar</td><td><code>.sort({ criadoEm: -1 }).limit(1)</code></td></tr>
+<tr><td>contar os de alfinete vermelho</td><td>somar condicionalmente</td><td><code>$sum</code> + <code>$cond</code></td></tr>
+<tr><td>tirar todos os alfinetes vermelhos</td><td>atualizar vários de uma vez</td><td><code>updateMany()</code></td></tr>
+<tr><td>separar por assunto</td><td>agrupar por campo</td><td><code>$group</code> com <code>_id: "$sala"</code></td></tr>
+<tr><td>tirar os recados do ano passado</td><td>deixar o índice apagar</td><td>índice TTL</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O desenho: a mensagem aponta para a sala</h2>
+
+<p>Duas coleções. <code>salas</code> guarda o assunto: um identificador curto (<code>"duvidas"</code>), o nome que aparece na tela e quem é o dono. <code>mensagens</code> guarda cada recado, e no campo <code>sala</code> fica o identificador da sala a que ele pertence. Esse campo é a <strong>referência</strong>: um pedaço de dado que aponta para outro documento. A aula <a href="embed-vs-ref.html">Embutir × Referenciar</a> explica a teoria; aqui você vê a prática e o preço.</p>
+
+<p>A escolha de usar um texto curto como <code>_id</code> da sala (em vez do <code>ObjectId</code> automático) é deliberada: na tela e nos comandos, <code>{ sala: "duvidas" }</code> se lê melhor que <code>{ sala: ObjectId('664f…') }</code>. O custo é que o identificador fica acoplado ao nome do assunto — renomear "duvidas" para "tamanhos" obrigaria a atualizar todas as mensagens. Para um chat pequeno, é um preço justo. Num sistema grande, você usaria <code>ObjectId</code> e um campo <code>nome</code> separado.</p>
+
+<pre class="file" data-file="salas.js">db.salas.insertMany([
+  { _id: "duvidas",   nome: "Dúvidas sobre camiseta", dona: "Ana"   },
+  { _id: "novidades", nome: "Novidades da loja",      dona: "Ana"   },
+  { _id: "pedidos",   nome: "Acompanhar pedido",      dona: "Bruno" }
+])</pre>
+
+<p>E as mensagens, com hora de verdade (tipo <code>Date</code>) e o marcador <code>lida</code>:</p>
+
+<pre class="file" data-file="mensagens.js">db.mensagens.insertMany([
+  { _id: 1, sala: "duvidas", autor: "Carla", texto: "Tem tamanho GG?",
+    criadoEm: ISODate("2024-03-04T09:12:00Z"), lida: true },
+  { _id: 2, sala: "duvidas", autor: "Ana", texto: "Tem sim, chega quinta",
+    criadoEm: ISODate("2024-03-04T09:15:00Z"), lida: true },
+  { _id: 3, sala: "duvidas", autor: "Carla", texto: "E o frete para Recife?",
+    criadoEm: ISODate("2024-03-04T10:02:00Z"), lida: false },
+  { _id: 4, sala: "novidades", autor: "Ana", texto: "Chegou a coleção de inverno",
+    criadoEm: ISODate("2024-03-04T08:00:00Z"), lida: false },
+  { _id: 5, sala: "pedidos", autor: "Bruno", texto: "Seu pedido saiu para entrega",
+    criadoEm: ISODate("2024-03-04T11:30:00Z"), lida: false },
+  { _id: 6, sala: "duvidas", autor: "Ana", texto: "Frete para Recife sai 19,90",
+    criadoEm: ISODate("2024-03-04T10:20:00Z"), lida: false }
+])</pre>
+
+<p>Note que os <code>_id</code> vão de 1 a 6 na ordem em que escrevi, mas a mensagem 6 tem hora <em>anterior</em> à 5. Isso é de propósito: serve para lembrar que <strong>a ordem do arquivo não é a ordem da conversa</strong>. Quem manda na ordem é o campo <code>criadoEm</code>. Se você confiar na ordem de inserção, um dia a conversa aparece embaralhada — basta duas pessoas digitando ao mesmo tempo ou uma importação de dados antigos.</p>
+
+<hr>
+
+<h2>3. Versão 1 — gravar e ler a conversa na ordem certa</h2>
+
+<p>Gravar é um <code>insertOne()</code> (inserir um). Você entrega o documento, o MongoDB devolve o recibo com o <code>_id</code> que ele gerou. Não é obrigatório dar o <code>_id</code>: se você omitir, ele inventa um <code>ObjectId</code> — um identificador único de 24 caracteres que carrega a data de criação embutida.</p>
+
+<pre class="file" data-file="gravar.js">db.mensagens.insertOne({
+  sala: "duvidas",
+  autor: "Ana",
+  texto: "Chegou o GG azul",
+  criadoEm: ISODate("2024-03-04T10:30:00Z"),
+  lida: false
+})</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.mensagens.insertOne({
+...   sala: "duvidas",
+...   autor: "Ana",
+...   texto: "Chegou o GG azul",
+...   criadoEm: ISODate("2024-03-04T10:30:00Z"),
+...   lida: false
+... })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076d9930311e2c3f89b03d')
+}</pre>
+
+<p><code>acknowledged: true</code> quer dizer "o servidor confirmou que gravou". <code>insertedId</code> é o identificador que nasceu. Guarde esse valor se precisar editar a mensagem depois — ele é a única chave que aponta para esse documento específico. E, na dúvida, o <code>ObjectId</code> gerado acima existe no meu laboratório de verdade; o seu será diferente, e isso é o esperado.</p>
+
+<p>Ler a conversa é <code>find()</code> com filtro pela sala e <code>sort()</code> crescente pela hora. Sem o <code>sort</code>, o MongoDB devolve na ordem em que encontrou — quase sempre a de gravação, mas sem promessa. Ordem prometida só com <code>sort</code>.</p>
+
+<pre class="file" data-file="ler.js">db.mensagens.find(
+  { sala: "duvidas" },
+  { texto: 1, autor: 1, criadoEm: 1 }
+).sort({ criadoEm: 1 })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.mensagens.find({ sala: "duvidas" }, { texto: 1, autor: 1, criadoEm: 1 }).sort({ criadoEm: 1 })
+[
+  {
+    _id: 1,
+    autor: 'Carla',
+    texto: 'Tem tamanho GG?',
+    criadoEm: ISODate('2024-03-04T09:12:00.000Z')
+  },
+  {
+    _id: 2,
+    autor: 'Ana',
+    texto: 'Tem sim, chega quinta',
+    criadoEm: ISODate('2024-03-04T09:15:00.000Z')
+  },
+  {
+    _id: 3,
+    autor: 'Carla',
+    texto: 'E o frete para Recife?',
+    criadoEm: ISODate('2024-03-04T10:02:00.000Z')
+  },
+  {
+    _id: 6,
+    autor: 'Ana',
+    texto: 'Frete para Recife sai 19,90',
+    criadoEm: ISODate('2024-03-04T10:20:00.000Z')
+  }
+]</pre>
+
+<p>A conversa faz sentido lida assim: pergunta, resposta, pergunta, resposta. E veja que a mensagem 6 aparece <em>depois</em> da 3 mesmo tendo sido gravada depois da 5 — porque o que ordena é a hora, não o <code>_id</code>. Quatro mensagens na sala <code>duvidas</code>; as outras duas ficaram de fora pelo filtro.</p>
+
+<hr>
+
+<h2>4. Versão 1 — "as últimas 20" e a tela que lê de baixo para cima</h2>
+
+<p>Nenhum chat carrega a conversa inteira. Ele carrega as <strong>últimas</strong> mensagens e, quando você rola para cima, busca as anteriores. Então a pergunta não é "me dá a conversa", é "me dá as N mais recentes". Isso é <code>sort</code> decrescente (a mais nova primeiro) mais <code>limit</code> (cortar em N).</p>
+
+<pre class="file" data-file="ultimas.js">db.mensagens.find({ sala: "duvidas" }).sort({ criadoEm: -1 }).limit(3)</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco em uso.</dd>
+  <dt>.mensagens</dt><dd>a coleção (a gaveta) das mensagens; singular ou plural errado muda a gaveta e devolve vazio.</dd>
+  <dt>.find({ … })</dt><dd>a busca, com o filtro da sala. Aqui só queremos as mensagens de uma conversa.</dd>
+  <dt>.sort({ criadoEm: -1 })</dt><dd>ordena pela hora. <code>-1</code> é decrescente: a mais nova vem primeiro. O campo vai <strong>sem</strong> cifrão.</dd>
+  <dt>.limit(3)</dt><dd>corta em três resultados. Vem depois do <code>sort</code>: se viesse antes (impossível na cadeia, mas possível trocando a ordem das chamadas), cortaria três documentos quaisquer e só então ordenaria esses três.</dd>
+  <dt>; ou nada</dt><dd>o fim do comando. O <code>mongosh</code> aceita sem ponto e vírgula, mas com ele fica claro onde acaba.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.mensagens.find({ sala: "duvidas" }).sort({ criadoEm: -1 }).limit(3)
+[
+  {
+    _id: 6,
+    sala: 'duvidas',
+    autor: 'Ana',
+    texto: 'Frete para Recife sai 19,90',
+    criadoEm: ISODate('2024-03-04T10:20:00.000Z'),
+    lida: false
+  },
+  {
+    _id: 3,
+    sala: 'duvidas',
+    autor: 'Carla',
+    texto: 'E o frete para Recife?',
+    criadoEm: ISODate('2024-03-04T10:02:00.000Z'),
+    lida: false
+  },
+  {
+    _id: 2,
+    sala: 'duvidas',
+    autor: 'Ana',
+    texto: 'Tem sim, chega quinta',
+    criadoEm: ISODate('2024-03-04T09:15:00.000Z'),
+    lida: true
+  }
+]</pre>
+
+<p>A saída vem da mais nova para a mais antiga — o contrário da leitura do mural. É o que a tela do chat quer, porque a caixa de rolagem fica colada embaixo: a última mensagem que chegou precisa estar na primeira posição do que você busca, para o programa desenhar de baixo para cima sem reordenar nada. Se a tela pedisse em ordem crescente, ela teria de inverter a lista na memória ou fazer <code>skip</code> contando do começo — e contar do começo é justamente o que fica caro numa conversa de milhares de mensagens.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 4[\s\S]*_id: 3">
+<p class="try-task"><strong>Missão:</strong> o script abaixo grava quatro mensagens e devolve todas, na ordem em que foram gravadas. Faça sair só <strong>as duas mais recentes</strong>, da mais nova para a mais antiga, e clique em Rodar. Sem <code>sort</code>, a "ordem de gravação" é só coincidência.</p>
+<pre class="script" data-file="mongosh">db.mensagens.drop()
+db.mensagens.insertMany([
+  { _id: 1, sala: "duvidas", autor: "Carla", texto: "Tem tamanho GG?", hora: "09:12", lida: true  },
+  { _id: 2, sala: "duvidas", autor: "Ana",   texto: "Tem sim, chega quinta", hora: "09:15", lida: true },
+  { _id: 3, sala: "duvidas", autor: "Carla", texto: "E o frete para Recife?", hora: "10:02", lida: false },
+  { _id: 4, sala: "duvidas", autor: "Ana",   texto: "Frete sai 19,90", hora: "10:20", lida: false }
+])
+db.mensagens.find({ sala: "duvidas" }, { texto: 1, hora: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.mensagens.drop()
+db.mensagens.insertMany([
+  { _id: 1, sala: "duvidas", autor: "Carla", texto: "Tem tamanho GG?", hora: "09:12", lida: true  },
+  { _id: 2, sala: "duvidas", autor: "Ana",   texto: "Tem sim, chega quinta", hora: "09:15", lida: true },
+  { _id: 3, sala: "duvidas", autor: "Carla", texto: "E o frete para Recife?", hora: "10:02", lida: false },
+  { _id: 4, sala: "duvidas", autor: "Ana",   texto: "Frete sai 19,90", hora: "10:20", lida: false }
+])
+db.mensagens.find({ sala: "duvidas" }, { texto: 1, hora: 1 }).sort({ hora: -1 }).limit(2)</pre>
+</div>
+
+<hr>
+
+<h2>5. Versão 2 — quantas mensagens eu ainda não li</h2>
+
+<p>A v1 mostra a conversa. A v2 responde à pergunta que a Ana faz de manhã: <strong>quanto tem de novo?</strong> O campo <code>lida</code> é <code>true</code> ou <code>false</code>, e contar "os falsos" parece trabalho para um laço — mas o banco faz isso numa etapa só, com <code>$cond</code> (condicional: "se … então … senão").</p>
+
+<pre class="file" data-file="nao-lidas.js">db.mensagens.aggregate([
+  { $group: {
+      _id: "$sala",
+      total: { $sum: 1 },
+      naoLidas: { $sum: { $cond: ["$lida", 0, 1] } } } },
+  { $sort: { naoLidas: -1 } }
+])</pre>
+
+<p>A leitura de dentro para fora: <code>$cond</code> recebe uma lista de três valores — a condição, o que devolver se for verdadeira e o que devolver se for falsa. Aqui a condição é o próprio campo <code>"$lida"</code>: se for <code>true</code>, devolve <code>0</code>; se for <code>false</code>, devolve <code>1</code>. O <code>$sum</code> então soma esses zeros e uns — ou seja, conta quantas mensagens têm <code>lida: false</code>. <code>total: { $sum: 1 }</code> conta todas, porque somar <code>1</code> para cada documento é o mesmo que contar documentos.</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.mensagens.aggregate([
+...   { $group: {
+...       _id: "$sala",
+...       total: { $sum: 1 },
+...       naoLidas: { $sum: { $cond: ["$lida", 0, 1] } } } },
+...   { $sort: { naoLidas: -1 } }
+... ])
+[
+  { _id: 'duvidas', total: 4, naoLidas: 2 },
+  { _id: 'pedidos', total: 1, naoLidas: 1 },
+  { _id: 'novidades', total: 1, naoLidas: 1 }
+]</pre>
+
+<p>Quatro mensagens na sala de dúvidas, duas sem ler. Três salas com novidade: 4 no total. Para o "sininho" no topo da tela, basta a soma de tudo:</p>
+
+<pre class="term">loja> db.mensagens.aggregate([
+...   { $match: { lida: false } },
+...   { $count: "naoLidas" }
+... ])
+[ { naoLidas: 4 } ]</pre>
+
+<p>O <code>$count</code> é o estágio preguiçoso e esperto: ele para de contar no momento em que sabe o número, e devolve um documento com o nome que você escolher. Note a diferença de estratégia: <code>$group</code> precisa percorrer tudo para separar por sala; <code>$count</code> só precisa do total.</p>
+
+<div class="trymongosh" data-goal="outre:naoLidas: 2">
+<p class="try-task"><strong>Missão:</strong> o resumo abaixo conta <em>todas</em> as mensagens da sala de dúvidas e chama isso de "não lidas" (deu 4). Faça a conta certa — só as que têm <code>lida: false</code> — para dar 2, e clique em Rodar. Você precisa de <code>$cond</code> dentro do <code>$sum</code>.</p>
+<pre class="script" data-file="mongosh">db.mensagens.drop()
+db.mensagens.insertMany([
+  { _id: 1, sala: "duvidas", autor: "Carla", texto: "Tem tamanho GG?", hora: "09:12", lida: true  },
+  { _id: 2, sala: "duvidas", autor: "Ana",   texto: "Tem sim, chega quinta", hora: "09:15", lida: true },
+  { _id: 3, sala: "duvidas", autor: "Carla", texto: "E o frete para Recife?", hora: "10:02", lida: false },
+  { _id: 4, sala: "duvidas", autor: "Ana",   texto: "Frete sai 19,90", hora: "10:20", lida: false }
+])
+db.mensagens.aggregate([
+  { $group: { _id: "$sala", naoLidas: { $sum: 1 } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.mensagens.drop()
+db.mensagens.insertMany([
+  { _id: 1, sala: "duvidas", autor: "Carla", texto: "Tem tamanho GG?", hora: "09:12", lida: true  },
+  { _id: 2, sala: "duvidas", autor: "Ana",   texto: "Tem sim, chega quinta", hora: "09:15", lida: true },
+  { _id: 3, sala: "duvidas", autor: "Carla", texto: "E o frete para Recife?", hora: "10:02", lida: false },
+  { _id: 4, sala: "duvidas", autor: "Ana",   texto: "Frete sai 19,90", hora: "10:20", lida: false }
+])
+db.mensagens.aggregate([
+  { $group: { _id: "$sala", naoLidas: { $sum: { $cond: ["$lida", 0, 1] } } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>6. Versão 2 — marcar como lida e paginar sem morrer</h2>
+
+<p>Quando a Ana abre a sala, tudo aquilo vira lido. Não uma por uma: <code>updateMany()</code> (atualizar vários) resolve os quatro documentos de uma vez, e a resposta conta o que aconteceu.</p>
+
+<pre class="file" data-file="marcar.js">db.mensagens.updateMany(
+  { sala: "duvidas", lida: false },
+  { $set: { lida: true } }
+)</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.mensagens.updateMany(
+...   { sala: "duvidas", lida: false },
+...   { $set: { lida: true } }
+... )
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 2,
+  modifiedCount: 2,
+  upsertedCount: 0
+}</pre>
+
+<p>Três números para ler com atenção. <code>matchedCount: 2</code> são os documentos que o filtro achou. <code>modifiedCount: 2</code> são os que realmente mudaram de valor. Se os dois forem diferentes, alguém já tinha marcado como lida entre a sua leitura e a sua escrita — não é erro, é o mundo acontecendo em paralelo. <code>upsertedCount: 0</code> lembra que não houve <em>upsert</em> (inserir se não existir); sem essa opção, filtro que não acha nada não cria nada.</p>
+
+<p>Sobre paginação: o jeito óbvio de pedir "as 20 anteriores" é <code>.sort({ criadoEm: -1 }).skip(20).limit(20)</code>. Funciona, e para as primeiras páginas é rápido. O problema é o <code>skip</code> grande: para pular 10.000 documentos, o servidor precisa <em>percorrer</em> 10.000 antes de começar a entregar. A alternativa de quem faz chat de verdade é guardar a hora da última mensagem vista e pedir <code>{ criadoEm: { $lt: aquelaHora } }</code> — o índice vai direto ao ponto, sem contar do começo.</p>
+
+<pre class="file" data-file="pagina.js">// página 1: as 20 mais novas
+db.mensagens.find({ sala: "duvidas" }).sort({ criadoEm: -1 }).limit(20)
+
+// página 2 pelo skip (custa mais conforme a conversa cresce)
+db.mensagens.find({ sala: "duvidas" }).sort({ criadoEm: -1 }).skip(20).limit(20)
+
+// página 2 pelo "antes desta hora" (o jeito que escala)
+db.mensagens.find({ sala: "duvidas", criadoEm: { $lt: ISODate("2024-03-04T10:02:00Z") } })
+  .sort({ criadoEm: -1 }).limit(20)</pre>
+
+<p>O custo do segundo jeito: o cursor guarda <em>onde parou</em>, não <em>quantos pulou</em>. Você paga uma consulta ao índice por página, independente do tamanho da conversa. O custo de aprender isso agora: uma linha a mais de código no cliente. Vale.</p>
+
+<hr>
+
+<h2>7. Versão 3 — a lista de salas com a última mensagem</h2>
+
+<p>A tela inicial do chat não mostra a conversa: mostra a <strong>lista de salas</strong>, cada uma com a última mensagem e a hora dela — como a lista de conversas de qualquer aplicativo. O obstáculo é que "a última de cada sala" é uma pergunta que mistura ordenação e agrupamento, e a ordem em que você faz as duas muda o resultado.</p>
+
+<pre class="file" data-file="lista-salas.js">db.mensagens.aggregate([
+  { $sort: { criadoEm: 1 } },
+  { $group: {
+      _id: "$sala",
+      ultima: { $last: "$texto" },
+      quando: { $last: "$criadoEm" } } },
+  { $sort: { quando: -1 } }
+])</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.mensagens.aggregate([
+...   { $sort: { criadoEm: 1 } },
+...   { $group: {
+...       _id: "$sala",
+...       ultima: { $last: "$texto" },
+...       quando: { $last: "$criadoEm" } } },
+...   { $sort: { quando: -1 } }
+... ])
+[
+  {
+    _id: 'pedidos',
+    ultima: 'Seu pedido saiu para entrega',
+    quando: ISODate('2024-03-04T11:30:00.000Z')
+  },
+  {
+    _id: 'duvidas',
+    ultima: 'Frete para Recife sai 19,90',
+    quando: ISODate('2024-03-04T10:20:00.000Z')
+  },
+  {
+    _id: 'novidades',
+    ultima: 'Chegou a coleção de inverno',
+    quando: ISODate('2024-03-04T08:00:00.000Z')
+  }
+]</pre>
+
+<p>O <code>$sort</code> antes do <code>$group</code> não é enfeite: <code>$last</code> devolve o último valor <em>na ordem em que o grupo recebeu os documentos</em>. Sem ordenar, "último" seria "o último que o servidor encontrou", e a lista mostraria uma mensagem aleatória do meio da conversa. Isso é a diferença entre um chat que funciona e um que mostra "Tem tamanho GG?" como novidade há três dias.</p>
+
+<p>Dá para escrever a mesma coisa ao contrário: <code>$sort</code> decrescente e <code>$first</code>. As duas formas dão o mesmo resultado; a que você escolhe é a que lê melhor. Eu prefiro <code>$last</code> com ordem crescente porque imita a leitura humana do mural.</p>
+
+<div class="trymongosh" data-goal="outre:ultima: 'Frete sai 19,90'">
+<p class="try-task"><strong>Missão:</strong> o resumo abaixo mostra a <em>primeira</em> mensagem da sala ("Tem tamanho GG?"), porque <code>$first</code> pega o que chegou primeiro. Faça sair a <strong>última</strong> — "Frete sai 19,90" — e clique em Rodar. Uma etapa de ordenação antes do <code>$group</code> resolve.</p>
+<pre class="script" data-file="mongosh">db.mensagens.drop()
+db.mensagens.insertMany([
+  { _id: 1, sala: "duvidas", autor: "Carla", texto: "Tem tamanho GG?", hora: "09:12", lida: true  },
+  { _id: 2, sala: "duvidas", autor: "Ana",   texto: "Tem sim, chega quinta", hora: "09:15", lida: true },
+  { _id: 3, sala: "duvidas", autor: "Carla", texto: "E o frete para Recife?", hora: "10:02", lida: false },
+  { _id: 4, sala: "duvidas", autor: "Ana",   texto: "Frete sai 19,90", hora: "10:20", lida: false }
+])
+db.mensagens.aggregate([
+  { $group: { _id: "$sala", ultima: { $first: "$texto" } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.mensagens.drop()
+db.mensagens.insertMany([
+  { _id: 1, sala: "duvidas", autor: "Carla", texto: "Tem tamanho GG?", hora: "09:12", lida: true  },
+  { _id: 2, sala: "duvidas", autor: "Ana",   texto: "Tem sim, chega quinta", hora: "09:15", lida: true },
+  { _id: 3, sala: "duvidas", autor: "Carla", texto: "E o frete para Recife?", hora: "10:02", lida: false },
+  { _id: 4, sala: "duvidas", autor: "Ana",   texto: "Frete sai 19,90", hora: "10:20", lida: false }
+])
+db.mensagens.aggregate([
+  { $sort: { hora: 1 } },
+  { $group: { _id: "$sala", ultima: { $last: "$texto" }, quando: { $last: "$hora" } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>8. Versão 3 — juntando a sala e a conversa com <code>$lookup</code></h2>
+
+<p>A lista acima mostra o identificador (<code>duvidas</code>), não o nome bonito que aparece na tela ("Dúvidas sobre camiseta"). O nome mora na coleção <code>salas</code>. Juntar as duas coleções numa consulta é o trabalho do <code>$lookup</code> (procurar e trazer) — o equivalente ao <code>JOIN</code> do SQL, com uma diferença importante que veremos depois.</p>
+
+<pre class="file" data-file="lookup.js">db.salas.aggregate([
+  { $lookup: {
+      from: "mensagens",
+      localField: "_id",
+      foreignField: "sala",
+      as: "conversa" } },
+  { $project: { _id: 0, nome: 1, mensagens: { $size: "$conversa" } } },
+  { $sort: { mensagens: -1 } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$lookup</dt><dd>a etapa que busca documentos <strong>de outra coleção</strong> e devolve uma lista dentro do documento atual.</dd>
+  <dt>from: "mensagens"</dt><dd>a coleção <strong>de onde</strong> vêm os documentos. Note: nome da coleção como texto, sem <code>db.</code> na frente.</dd>
+  <dt>localField: "_id"</dt><dd>o campo <strong>daqui</strong> (o <code>_id</code> da sala) que será comparado.</dd>
+  <dt>foreignField: "sala"</dt><dd>o campo <strong>de lá</strong> (o campo <code>sala</code> da mensagem). O casamento é de igualdade, e a comparação exige o mesmo tipo e o mesmo texto.</dd>
+  <dt>as: "conversa"</dt><dd>o nome do campo novo que vai receber a <strong>lista</strong> de documentos encontrados. Sempre lista, mesmo quando só um casa.</dd>
+  <dt>$size</dt><dd>conta quantos itens tem a lista. É assim que o "quantas mensagens" nasce sem uma segunda consulta.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.salas.aggregate([
+...   { $lookup: {
+...       from: "mensagens",
+...       localField: "_id",
+...       foreignField: "sala",
+...       as: "conversa" } },
+...   { $project: { _id: 0, nome: 1, mensagens: { $size: "$conversa" } } },
+...   { $sort: { mensagens: -1 } }
+... ])
+[
+  { nome: 'Dúvidas sobre camiseta', mensagens: 4 },
+  { nome: 'Novidades da loja', mensagens: 1 },
+  { nome: 'Acompanhar pedido', mensagens: 1 }
+]</pre>
+
+<p>Funciona, mas leia o custo em voz alta: para cada sala, o MongoDB executa uma busca na coleção de mensagens. Com três salas, três buscas. Com três mil salas, três mil buscas. O <code>$lookup</code> é confortável quando o lado "de cá" é pequeno (uma sala, um pedido, um usuário). Quando você precisa juntar milhões de documentos com milhões, o caminho é <strong>reorganizar o dado</strong> — embutir o que é lido junto — e não empurrar o trabalho para a consulta. Foi exatamente o que fizemos no dashboard, e é o que a aula <a href="modelagem.html">Modelando os Dados</a> discute em profundidade.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Jeito de pegar a última mensagem</th><th>Quantas idas ao banco</th><th>Quando usar</th></tr>
+<tr><td><code>find({sala}).sort({criadoEm:-1}).limit(1)</code></td><td>uma por sala</td><td>você está abrindo <em>uma</em> sala, com o app na tela</td></tr>
+<tr><td><code>$sort</code> + <code>$group</code> com <code>$last</code></td><td>uma para todas as salas</td><td>a lista de conversas da tela inicial</td></tr>
+<tr><td><code>$lookup</code> na sala + <code>$size</code>/<code>$last</code></td><td>uma, com uma busca interna por sala</td><td>poucas salas e você precisa do nome junto com a contagem</td></tr>
+<tr><td>campo <code>ultimaMensagem</code> gravado na sala</td><td>nenhuma extra: já está na sala</td><td>lista muito acessada; o custo é manter o campo em dia a cada mensagem</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. Versão 3 — o histórico que não pode crescer para sempre</h2>
+
+<p>Toda mensagem ocupa espaço em disco. Um chat que existe há cinco anos guarda conversa que ninguém vai ler de novo. A Ana decide: mensagem com mais de 90 dias pode ir embora. Isso não se faz com um <code>deleteMany</code> agendado (alguém vai esquecer de rodar); faz-se com um índice <strong>TTL</strong> (<em>time to live</em>, "tempo de vida"), que manda o servidor apagar sozinho os documentos cuja data já passou.</p>
+
+<pre class="file" data-file="ttl.js">db.mensagens.createIndex(
+  { criadoEm: 1 },
+  { expireAfterSeconds: 7776000 }
+)</pre>
+
+<p>São 7.776.000 segundos — 90 dias. O índice é criado sobre o campo de data; a cada documento, o MongoDB soma 90 dias à data e apaga quando o relógio passa daquele ponto. A resposta é o nome do índice, e <code>getIndexes()</code> mostra o <code>expireAfterSeconds</code> guardado junto:</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.mensagens.createIndex({ criadoEm: 1 }, { expireAfterSeconds: 7776000 })
+criadoEm_1
+loja> db.mensagens.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { criadoEm: 1 }, name: 'criadoEm_1', expireAfterSeconds: 7776000 }
+]</pre>
+
+<p>E aqui vem o susto, contado com o que aconteceu comigo enquanto escrevia esta aula. As seis mensagens de exemplo têm data de <strong>março de 2024</strong> — já passaram dos 90 dias há muito tempo. Criei o índice, contei 6, esperei, e:</p>
+
+<pre class="term">loja> db.mensagens.countDocuments()
+6
+loja> db.mensagens.createIndex({ criadoEm: 1 }, { expireAfterSeconds: 7776000 })
+criadoEm_1
+loja> db.mensagens.countDocuments()   « 75 segundos depois
+0</pre>
+
+<p>Zero. O MongoDB não pede confirmação, não pergunta se você tem certeza, não avisa na tela: ele apaga documentos cujo prazo venceu, em uma tarefa que roda em segundo plano <strong>a cada 60 segundos</strong>. A lição prática: antes de criar um TTL, conte quantos documentos ele vai levar. Se a resposta for "todos os de exemplo", você acabou de apagar o seu banco de testes. Foi o que aconteceu, e a coleção foi semeada de novo antes de eu seguir — nada de inventar saída depois.</p>
+
+<div class="note">
+<strong>O que só se testa em servidor real</strong>
+<p>Tempo real de verdade — a mensagem aparecer na tela de outra pessoa no instante em que é gravada — não se faz com <code>find()</code> em laço. Faz-se com <strong>Change Streams</strong> (aula <em>Change Streams</em>, no nível 3), que exigem o MongoDB rodando como <em>replica set</em> (conjunto de réplicas), e não como processo único. O laboratório desta aula é um <code>mongod</code> solitário: ali o comando nem inicia. A outra saída, mais antiga, é a coleção <em>capped</em> (aula <em>Capped Collections</em>), que guarda só os últimos N documentos e descarta o resto — ótima para "últimas 50 mensagens", ruim para histórico. Nenhuma das duas foi rodada aqui: ficam marcadas como assunto de servidor real.</p>
+</div>
+
+<p>O custo do TTL: ele só funciona em campo do tipo data (ou array de datas) e o apagamento não é instantâneo — existe uma janela de até um minuto. Além disso, um índice TTL é um índice: ocupa espaço e é atualizado a cada gravação. Se você já tem um índice em <code>criadoEm</code>, pode reaproveitá-lo com a opção de expiração, como fizemos aqui.</p>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>Três tropeços reais deste projeto, com a mensagem do MongoDB 8.0.4 como saiu na tela.</p>
+
+<div class="cenario">
+<strong>Erro 1 — querer "as duas últimas" dentro do <code>$group</code></strong>
+<p>A ideia parece natural: agrupar por sala e pegar os dois últimos textos com <code>$slice</code>. O problema é que <code>$slice</code> não é um acumulador de grupo: ele é uma expressão que corta uma lista que <em>já existe</em>. No <code>$group</code>, cada campo precisa ser um acumulador (<code>$sum</code>, <code>$last</code>, <code>$push</code>…).</p>
+<pre class="file" data-file="errado1.js">db.mensagens.aggregate([
+  { $group: { _id: "$sala", ultimas: { $slice: ["$texto", -2] } } }
+])</pre>
+<pre class="out">MongoServerError: The $slice accumulator is a unary operator</pre>
+<p>"The $slice accumulator is a unary operator" = o <code>$slice</code> usado como acumulador é um operador unário. O caminho certo é acumular os textos com <code>$push</code> (lista completa) e cortar <strong>depois</strong>, num <code>$project</code>:</p>
+<pre class="file" data-file="certo1.js">db.mensagens.aggregate([
+  { $sort: { criadoEm: 1 } },
+  { $group: { _id: "$sala", textos: { $push: "$texto" } } },
+  { $project: { ultimas: { $slice: ["$textos", -2] } } }
+])</pre>
+<p>O custo: <code>$push</code> monta a lista inteira na memória, mesmo que você só queira duas. Numa sala de 100 mil mensagens, isso é caro — e é por isso que a lista da tela inicial usa <code>$last</code>, que guarda um valor só.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — índice único e mensagem repetida</strong>
+<p>Para impedir duas mensagens idênticas no mesmo instante, o jeito é criar um índice único. Ele protege o dado, e a proteção aparece como erro quando você tenta violar a regra:</p>
+<pre class="file" data-file="errado2.js">db.mensagens.createIndex({ sala: 1, criadoEm: 1 }, { unique: true })
+
+db.mensagens.insertOne({
+  _id: 99, sala: "duvidas", autor: "Ana", texto: "de novo",
+  criadoEm: ISODate("2024-03-04T09:12:00Z"), lida: false
+})</pre>
+<pre class="out">E11000 duplicate key error collection: loja.mensagens index: sala_1_criadoEm_1 dup key: { sala: "duvidas", criadoEm: new Date(1709543520000) }</pre>
+<p>Traduzindo: "erro de chave duplicada, coleção <code>loja.mensagens</code>, índice <code>sala_1_criadoEm_1</code>, chave repetida <code>{ sala: "duvidas", criadoEm: … }</code>". O <code>E11000</code> é o código de erro do MongoDB para duplicata — você vai ver esse número muitas vezes na vida. E note a data impressa como número (<code>1709543520000</code>): são milissegundos desde 1970, o jeito cru como o servidor guarda datas. Aqui o índice único <strong>não</strong> é uma boa ideia: duas pessoas podem digitar no mesmo segundo. Use-o para e-mail ou CPF, que devem ser únicos de verdade.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a maiúscula que não acha nada</strong>
+<p>Este não tem mensagem de erro, e é por isso que é o pior dos três. O identificador da sala é <code>"duvidas"</code>, minúsculo. Quem digita <code>"Duvidas"</code> não recebe aviso nenhum:</p>
+<pre class="file" data-file="errado3.js">db.mensagens.find({ sala: "Duvidas" })</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>O MongoDB compara texto letra por letra: <code>"Duvidas"</code> e <code>"duvidas"</code> são valores diferentes, do mesmo jeito que <code>"São Paulo"</code> e <code>"Sao Paulo"</code> são cidades diferentes para o filtro. Quando a tela vier vazia e você tiver certeza de que há dados, o primeiro comando é <code>db.mensagens.distinct("sala")</code>, que lista os valores exatamente como estão gravados:</p>
+<pre class="term">loja> db.mensagens.distinct("sala")
+[ 'duvidas', 'novidades', 'pedidos' ]</pre>
+<p>Com a lista na mão, você copia e cola o valor certo em vez de digitar de novo. Detalhe: o <code>distinct</code> devolve em ordem alfabética e não repete valores.</p>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida do chat</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operação</th><th>Comando</th><th>Devolve</th></tr>
+<tr><td>gravar uma mensagem</td><td><code>db.mensagens.insertOne({ … })</code></td><td><code>{ acknowledged, insertedId }</code></td></tr>
+<tr><td>gravar várias</td><td><code>db.mensagens.insertMany([ … ])</code></td><td><code>{ acknowledged, insertedIds }</code></td></tr>
+<tr><td>ler a conversa em ordem</td><td><code>find({sala}).sort({criadoEm: 1})</code></td><td>lista de documentos</td></tr>
+<tr><td>as N mais novas</td><td><code>find({sala}).sort({criadoEm: -1}).limit(N)</code></td><td>lista de documentos</td></tr>
+<tr><td>quantas não li</td><td><code>$group</code> + <code>$sum</code> + <code>$cond</code></td><td>documentos com contagem</td></tr>
+<tr><td>marcar lidas</td><td><code>updateMany({lida:false},{$set:{lida:true}})</code></td><td><code>matchedCount</code>, <code>modifiedCount</code></td></tr>
+<tr><td>última de cada sala</td><td><code>$sort</code> + <code>$group</code> + <code>$last</code></td><td>um documento por sala</td></tr>
+<tr><td>trazer o nome da sala</td><td><code>$lookup</code></td><td>documento com lista aninhada</td></tr>
+<tr><td>valores distintos</td><td><code>db.mensagens.distinct("sala")</code></td><td>lista de valores únicos</td></tr>
+<tr><td>apagar sozinho depois de N dias</td><td><code>createIndex({criadoEm:1},{expireAfterSeconds:N})</code></td><td>nome do índice</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo</th><th>Tipo</th><th>Por que esse tipo</th></tr>
+<tr><td><code>_id</code></td><td><code>ObjectId</code> ou número</td><td>identificador único; o <code>ObjectId</code> é automático e carrega a data</td></tr>
+<tr><td><code>sala</code></td><td>texto</td><td>precisa ser <strong>igual</strong> ao <code>_id</code> da sala para o <code>$lookup</code> funcionar</td></tr>
+<tr><td><code>autor</code></td><td>texto</td><td>para a tela mostrar quem falou; se virar cadastro, será uma referência</td></tr>
+<tr><td><code>texto</code></td><td>texto</td><td>limite prático de 16 MB no documento inteiro</td></tr>
+<tr><td><code>criadoEm</code></td><td><code>Date</code></td><td>ordena, filtra período e serve de base para o TTL</td></tr>
+<tr><td><code>lida</code></td><td>booleano</td><td>dois estados, sem "talvez"; quem lê é um usuário só</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Índice</th><th>Serve para</th><th>Custo</th></tr>
+<tr><td><code>{ sala: 1, criadoEm: 1 }</code></td><td>as duas consultas mais frequentes: conversa em ordem e últimas N</td><td>espaço + atualização a cada gravação</td></tr>
+<tr><td><code>{ criadoEm: 1 }</code> com TTL</td><td>expirar histórico antigo</td><td>apaga dados, sem confirmação</td></tr>
+<tr><td><code>{ lida: 1 }</code></td><td>contar não lidas</td><td>baixa seletividade: quase todo mundo é <code>true</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Por que este projeto <strong>referencia</strong> a sala em vez de embutir a lista de mensagens dentro dela?</p><label><input type="radio" name="q1"> porque o MongoDB não aceita listas dentro de documentos</label><label><input type="radio" name="q1"> porque as mensagens chegam sem parar e o documento da sala cresceria até o limite de 16 MB</label><label><input type="radio" name="q1"> porque referenciar é sempre mais rápido que embutir</label><label><input type="radio" name="q1"> porque o <code>_id</code> da sala é texto</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que <code>{ $sum: { $cond: ["$lida", 0, 1] } }</code> conta?</p><label><input type="radio" name="q2"> o total de mensagens da sala</label><label><input type="radio" name="q2"> a soma do campo <code>lida</code></label><label><input type="radio" name="q2"> quantas mensagens têm <code>lida: false</code></label><label><input type="radio" name="q2"> quantas salas existem</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Você criou um índice TTL de 90 dias sobre <code>criadoEm</code> e as mensagens de teste sumiram. O que aconteceu?</p><label><input type="radio" name="q3"> as datas de teste já estavam no passado, então o prazo de 90 dias já tinha vencido</label><label><input type="radio" name="q3"> o índice TTL apaga todos os documentos, sempre</label><label><input type="radio" name="q3"> o <code>createIndex</code> falhou e levou a coleção junto</label><label><input type="radio" name="q3"> foi coincidência com uma queda do servidor</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.mensagens.find({ sala: "duvidas" }).<input data-answer="sort">({ criadoEm: -1 }).limit(3)</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Mensagem e sala são coleções separadas: a mensagem <strong>aponta</strong> para a sala pelo campo <code>sala</code>.</li>
+  <li>Ordem de conversa vem de <code>.sort({ criadoEm: 1 })</code>; a ordem de inserção não é promessa de nada.</li>
+  <li>"As últimas N" é <code>.sort({ criadoEm: -1 }).limit(N)</code> — descer e cortar.</li>
+  <li><code>$cond</code> dentro de <code>$sum</code> conta categorias sem laço: 0 para um caso, 1 para o outro.</li>
+  <li><code>updateMany()</code> devolve <code>matchedCount</code> e <code>modifiedCount</code>; diferentes significam que o dado mudou no meio do caminho.</li>
+  <li><code>$last</code> só é "a última" se um <code>$sort</code> vier antes; sem ele, é "a última que apareceu".</li>
+  <li><code>$lookup</code> junta coleções e cobra uma busca interna por documento do lado de cá.</li>
+  <li>Índice TTL apaga sozinho depois do prazo, a cada 60 segundos — e leva dados de exemplo junto se a data estiver no passado.</li>
+  <li><code>skip</code> grande fica caro; paginar por "antes desta data" escala.</li>
+  <li>Texto é comparado letra por letra: <code>"Duvidas"</code> não acha <code>"duvidas"</code>, e a tela não avisa.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

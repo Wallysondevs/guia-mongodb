@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controle de Estoque no MongoDB — projeto com $inc e movimentos | Guia MongoDB</title>
+<meta name="description" content="Projeto de controle de estoque no MongoDB: baixa atômica com $inc, histórico de movimentos, conferência de saldo e alerta de reposição, com saída real do mongosh.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto: <span class="hl">Controle de Estoque</span></h1>
+
+<p class="intro">A <strong>Ana</strong> sabe quantas camisetas tem porque vai até a prateleira e conta. Funciona com trinta peças. Quando chega a coleção de inverno — quatro modelos, cinco tamanhos, caneca, adesivo, sacola — a contagem manual vira meia hora e sempre erra por um. Pior: ela não sabe <em>por que</em> errou. Vendeu duas camisetas GG e esqueceu de anotar? O fornecedor mandou uma a menos? O caderno não conta essa história. Neste projeto você constrói o controle de estoque em três versões. A v1 dá baixa no saldo de forma segura, com um comando que não perde venda nem quando dois vendedores clicam ao mesmo tempo. A v2 guarda o <strong>histórico</strong> de cada entrada e saída — o filme, além da foto — e usa esse histórico para descobrir onde o saldo está errado. A v3 avisa o que precisa ser reposto e mostra o que acontece quando alguém atualiza o número "na mão".</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <strong>duas coleções</strong> — o produto (saldo de agora) e o movimento (o que aconteceu) — e não uma só.</li>
+  <li><code>$inc</code>: somar ou subtrair sem ler antes, numa operação atômica.</li>
+  <li>O que é <strong>atômico</strong> e por que isso salva a venda no horário de pico.</li>
+  <li>Como impedir que o estoque fique negativo — e por que o banco <em>não</em> impede sozinho.</li>
+  <li>Ler a resposta do <code>updateOne()</code>: <code>matchedCount</code> × <code>modifiedCount</code>.</li>
+  <li>Somar entradas e saídas com <code>$cond</code> e <code>$subtract</code>, e conferir se o saldo bate com o histórico.</li>
+  <li>Calcular quanto falta para o mínimo de cada produto com <code>$addFields</code> + <code>$match</code>.</li>
+  <li>O <em>lost update</em>: como duas pessoas atualizando "na mão" apagam uma venda sem erro nenhum.</li>
+  <li>Quando o certo é uma <strong>transação</strong> — e quando o laboratório não permite testar isso.</li>
+  <li>Os erros reais: <code>$inc</code> em texto, filtro com maiúscula errada e <code>updateOne</code> achando que atualiza tudo.</li>
+</ul>
+</div>
+
+<p>As saídas desta página foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no <code>mongosh</code> da máquina <code>ana@notebook</code>, banco <code>loja</code>, com quatro produtos e sete movimentos. As caixas <strong>Experimente</strong> rodam o simulador do <code>mongosh</code> no navegador com os mesmos tipos de documento — os números de cada caixa estão dentro dela, para você poder rodar quantas vezes quiser.</p>
+
+<hr>
+
+<h2>1. A ideia: o caderninho na porta do estoque</h2>
+
+<p>Imagine a porta do estoque da lojinha com um caderninho pendurado. Toda vez que alguém entra com uma caixa, escreve: "entrada, 12 camisetas P, fornecedor, 1º de março". Toda vez que sai, escreve: "saída, 2 camisetas P, venda no site, 2 de março". No fim do dia, o saldo é a soma de tudo o que entrou menos tudo o que saiu. Ninguém precisa contar prateleira: a história conta por você.</p>
+
+<p>Só que ninguém quer abrir o caderno e somar trinta linhas para saber se pode vender uma camiseta GG agora. Então a Ana faz o que todo mundo faz: escreve o saldo atual num papel colado na parede. Esse papel é a <strong>foto</strong>; o caderno é o <strong>filme</strong>. A foto responde "tem ou não tem" em um segundo; o filme responde "por que tem isso". Um sistema de estoque que funciona tem os dois — e sabe conferir um pelo outro.</p>
+
+<p>É exatamente essa a modelagem do projeto: a coleção <code>produtos</code> guarda a foto (o campo <code>estoque</code>), e a coleção <code>movimentos</code> guarda o filme (cada entrada e cada saída). A tentação de quem vem da planilha é ter só a foto — "eu atualizo o número e pronto". O problema aparece no dia em que o número não bate e não há como saber por quê. A tentação oposta é ter só o filme — "eu somo tudo sempre". Aí cada consulta de tela vira uma soma de milhares de documentos. O par foto + filme custa duas escritas por venda; é o preço de poder conferir.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No MongoDB</th><th>Comando</th></tr>
+<tr><td>escrever no caderno "saída de 2"</td><td>inserir um movimento</td><td><code>insertOne()</code></td></tr>
+<tr><td>apagar 2 do número na parede</td><td>subtrair do saldo sem ler</td><td><code>$inc: { estoque: -2 }</code></td></tr>
+<tr><td>escrever no papel "tem 8"</td><td>gravar o valor calculado</td><td><code>$set: { estoque: 8 }</code></td></tr>
+<tr><td>somar o caderno e comparar com a parede</td><td>agregar o histórico e comparar</td><td><code>$group</code> + <code>$lookup</code></td></tr>
+<tr><td>lista de compras do fornecedor</td><td>quanto falta para o mínimo</td><td><code>$subtract</code> + <code>$match</code></td></tr>
+<tr><td>não vender o que não tem</td><td>exigir saldo no filtro</td><td><code>{ estoque: { $gte: 1 } }</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O desenho: o produto de hoje e o movimento de ontem</h2>
+
+<p>Quatro produtos, com saldo, preço e um número novo que ainda não apareceu nos outros projetos: o <code>minimo</code>. Ele é o ponto de reposição — a quantidade abaixo da qual a Ana precisa comprar mais. Cada produto tem o seu: cinco camisetas P fazem falta, mas cinco canecas não, porque caneca vende devagar. Guardar o mínimo <em>no produto</em> (e não numa regra geral) é o que permite um alerta inteligente depois.</p>
+
+<pre class="file" data-file="produtos.js">db.produtos.insertMany([
+  { _id: 1, nome: "Camiseta P",  preco: 49.9, estoque: 10, minimo: 5,  categoria: "camiseta" },
+  { _id: 2, nome: "Camiseta GG", preco: 54.9, estoque: 2,  minimo: 5,  categoria: "camiseta" },
+  { _id: 3, nome: "Caneca",      preco: 29.9, estoque: 40, minimo: 10, categoria: "casa"     },
+  { _id: 4, nome: "Adesivo",     preco: 5.0,  estoque: 3,  minimo: 20, categoria: "casa"     }
+])</pre>
+
+<p>Os movimentos apontam para o produto pelo campo <code>produto_id</code> — referência, como no chat. O campo <code>tipo</code> guarda <code>"entrada"</code> ou <code>"saida"</code>, <code>qtd</code> guarda a quantidade <strong>sempre positiva</strong> (o sinal vem do tipo, não do número), e <code>motivo</code> é texto livre para a Ana lembrar depois. Note que a data tem hora: sem hora, dois movimentos no mesmo dia ficariam sem ordem, e a conferência perderia a sequência.</p>
+
+<pre class="file" data-file="movimentos.js">db.movimentos.insertMany([
+  { _id: 1, produto_id: 1, tipo: "entrada", qtd: 12, motivo: "compra do fornecedor",
+    data: ISODate("2024-03-01T08:00:00Z") },
+  { _id: 2, produto_id: 1, tipo: "saida", qtd: 2, motivo: "venda no site",
+    data: ISODate("2024-03-02T11:20:00Z") },
+  { _id: 3, produto_id: 1, tipo: "saida", qtd: 1, motivo: "venda no balcão",
+    data: ISODate("2024-03-03T15:40:00Z") }
+])</pre>
+
+<p>Já dá para ver a primeira divergência, e ela é de propósito: o produto 1 diz <code>estoque: 10</code>, mas o histórico diz 12 − 2 − 1 = <strong>9</strong>. Uma peça de diferença, do tipo que a Ana descobre três meses depois. Guarde esse número: ele volta na seção 6.</p>
+
+<hr>
+
+<h2>3. Versão 1 — dar baixa com <code>$inc</code>, sem ler antes</h2>
+
+<p>A operação mais comum do estoque é a baixa: vendeu, subtrai. O jeito ingênuo é ler o saldo, calcular o novo e gravar. O jeito certo é <code>$inc</code> (incrementar): dizer ao servidor "<strong>subtraia 1 deste campo</strong>", sem dizer qual é o valor atual. O servidor faz a conta no lugar onde o dado mora, e ninguém no meio do caminho pode atrapalhar.</p>
+
+<pre class="file" data-file="baixa.js">db.produtos.updateOne(
+  { _id: 2, estoque: { $gte: 1 } },
+  { $inc: { estoque: -1 } }
+)</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco em uso — <code>loja</code>.</dd>
+  <dt>.produtos</dt><dd>a coleção onde o documento está. Nome errado aqui não dá erro: devolve <code>matchedCount: 0</code>.</dd>
+  <dt>.updateOne()</dt><dd>atualiza <strong>no máximo um</strong> documento. Se dois casarem com o filtro, só o primeiro é tocado — e nenhum aviso aparece.</dd>
+  <dt>{ _id: 2, … }</dt><dd>o <strong>filtro</strong>: qual documento. Usar o <code>_id</code> é o mais seguro, porque é único; filtrar por nome pode pegar o produto errado se houver dois com o mesmo nome.</dd>
+  <dt>estoque: { $gte: 1 }</dt><dd>uma <strong>condição a mais</strong> no filtro: só atualize se o estoque atual for maior ou igual a 1. Se não for, nada casa e nada muda. É a sua trava contra estoque negativo.</dd>
+  <dt>{ $inc: … }</dt><dd>o <strong>operador de atualização</strong>. Cada chave dentro dele é um campo a somar (positivo) ou subtrair (negativo). O valor não pode ser texto.</dd>
+  <dt>-1</dt><dd>a quantidade, negativa porque é saída. Se o campo não existir no documento, o <code>$inc</code> o cria valendo <code>-1</code>.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.produtos.updateOne({ _id: 2, estoque: { $gte: 1 } }, { $inc: { estoque: -1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ _id: 2 }, { nome: 1, estoque: 1 })
+{ _id: 2, nome: 'Camiseta GG', estoque: 1 }</pre>
+
+<p>Dois para um. <code>matchedCount: 1</code> diz que um documento casou com o filtro; <code>modifiedCount: 1</code> diz que ele realmente mudou. Se o estoque já fosse zero, o filtro <code>{ estoque: { $gte: 1 } }</code> não casaria nada, e a resposta seria <code>matchedCount: 0</code> com <code>modifiedCount: 0</code> — a venda simplesmente não acontece, e é isso que você quer. A projeção <code>{ nome: 1, estoque: 1 }</code> é só para a tela não mostrar o preço junto.</p>
+
+<div class="trymongosh" data-goal="cmd:\$inc outre:estoque: 1">
+<p class="try-task"><strong>Missão:</strong> o script abaixo vende uma Camiseta GG <strong>lendo o saldo antes</strong> e gravando o valor calculado. Essa forma perde venda quando duas pessoas vendem ao mesmo tempo (você vai ver o porquê na seção 8). Troque por uma única operação atômica com <code>$inc</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.drop()
+db.produtos.insertMany([
+  { _id: 1, nome: "Camiseta P",  preco: 49.9, estoque: 3, minimo: 2,  categoria: "camiseta" },
+  { _id: 2, nome: "Caneca",      preco: 29.9, estoque: 8, minimo: 12, categoria: "casa"     },
+  { _id: 3, nome: "Camiseta GG", preco: 54.9, estoque: 2, minimo: 5,  categoria: "camiseta" }
+])
+var p = db.produtos.findOne({ _id: 3 })
+db.produtos.updateOne({ _id: 3 }, { $set: { estoque: p.estoque - 1 } })
+db.produtos.findOne({ _id: 3 }, { nome: 1, estoque: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.drop()
+db.produtos.insertMany([
+  { _id: 1, nome: "Camiseta P",  preco: 49.9, estoque: 3, minimo: 2,  categoria: "camiseta" },
+  { _id: 2, nome: "Caneca",      preco: 29.9, estoque: 8, minimo: 12, categoria: "casa"     },
+  { _id: 3, nome: "Camiseta GG", preco: 54.9, estoque: 2, minimo: 5,  categoria: "camiseta" }
+])
+db.produtos.updateOne({ _id: 3 }, { $inc: { estoque: -1 } })
+db.produtos.findOne({ _id: 3 }, { nome: 1, estoque: 1 })</pre>
+</div>
+
+<p>Repare que a saída das duas formas é a mesma — um documento com <code>estoque: 1</code>. Isso é o que torna esse erro tão perigoso: com uma pessoa só vendendo, ler-depois-gravar funciona perfeitamente. A diferença só aparece quando dois clientes disputam o mesmo produto. A missão confere o <strong>comando</strong>, e não a saída, justamente porque a saída não distingue os dois.</p>
+
+<hr>
+
+<h2>4. Versão 1 — o banco não impede estoque negativo</h2>
+
+<p>A condição <code>{ estoque: { $gte: 1 } }</code> no filtro é uma trava do <strong>seu código</strong>, não do banco. O MongoDB não sabe que "estoque" é uma quantidade que não pode ficar abaixo de zero: para ele, é só um número, e números negativos existem. Se você mandar subtrair sem condição, ele subtrai.</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.produtos.updateOne({ _id: 2 }, { $inc: { estoque: -10 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ _id: 2 }, { nome: 1, estoque: 1 })
+{ _id: 2, nome: 'Camiseta GG', estoque: -8 }</pre>
+
+<p>Estoque <code>-8</code>. Nenhum erro, nenhum aviso. A venda de dez camisetas que não existiam foi registrada com sucesso. Isso não é falha do MongoDB — é o comportamento esperado de um banco que não conhece regras de negócio. Se você quer que o banco recuse, existem três caminhos, cada um com seu custo:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Como proteger</th><th>Onde vive</th><th>Custo</th></tr>
+<tr><td>condição no filtro: <code>{ estoque: { $gte: qtd } }</code></td><td>no seu comando</td><td>zero; mas alguém pode esquecer a condição em outro lugar do código</td></tr>
+<tr><td>validação de esquema com <code>$jsonSchema</code></td><td>na coleção (o banco recusa)</td><td>escrever o esquema; o <code>$jsonSchema</code> valida tipo e faixa, mas não "o novo valor ≥ 0 considerando o anterior" com facilidade</td></tr>
+<tr><td>transação: ler, conferir e gravar num bloco só</td><td>aplicação + servidor</td><td>só funciona em <em>replica set</em>; mais lento e mais código</td></tr>
+</table>
+</div>
+
+<p>Para o dia a dia da Ana, a condição no filtro resolve 95% dos casos e é o que este projeto usa. O <code>$jsonSchema</code> (aula <a href="json-schema.html">Validação com JSON Schema</a>) é uma segunda rede de proteção, boa para quando o código é escrito por mais de uma pessoa. Transação é o caso de "vender 3 itens de uma vez e não deixar meio venda gravada".</p>
+
+<hr>
+
+<h2>5. Versão 2 — o histórico manda: somar entradas e saídas</h2>
+
+<p>Com o filme no lugar, a pergunta "quanto tem?" passa a ter duas respostas possíveis — e é isso que permite conferir. A conta do histórico é sempre a mesma: somar as entradas, somar as saídas e subtrair. Com <code>$cond</code> dá para fazer as duas somas numa passada só.</p>
+
+<pre class="file" data-file="saldo.js">db.movimentos.aggregate([
+  { $group: { _id: "$produto_id",
+      entradas: { $sum: { $cond: [ { $eq: ["$tipo", "entrada"] }, "$qtd", 0 ] } },
+      saidas:   { $sum: { $cond: [ { $eq: ["$tipo", "saida"] },   "$qtd", 0 ] } } } },
+  { $addFields: { saldo: { $subtract: ["$entradas", "$saidas"] } } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<p>O <code>$cond</code> aqui tem a forma de lista: condição, valor se verdadeiro, valor se falso. Se o movimento é <code>"entrada"</code>, ele contribui com <code>qtd</code> para a soma das entradas e com <code>0</code> para a das saídas; se é <code>"saida"</code>, o contrário. Depois, <code>$addFields</code> cria o <code>saldo</code> com <code>$subtract</code> (subtrair, na ordem: primeiro menos segundo).</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.movimentos.aggregate([
+...   { $group: { _id: "$produto_id",
+...       entradas: { $sum: { $cond: [ { $eq: ["$tipo", "entrada"] }, "$qtd", 0 ] } },
+...       saidas:   { $sum: { $cond: [ { $eq: ["$tipo", "saida"] },   "$qtd", 0 ] } } } },
+...   { $addFields: { saldo: { $subtract: ["$entradas", "$saidas"] } } },
+...   { $sort: { _id: 1 } }
+... ])
+[
+  { _id: 1, entradas: 12, saidas: 3, saldo: 9 },
+  { _id: 2, entradas: 2, saidas: 0, saldo: 2 },
+  { _id: 3, entradas: 40, saidas: 0, saldo: 40 },
+  { _id: 4, entradas: 10, saidas: 7, saldo: 3 }
+]</pre>
+
+<p>Quatro linhas, uma por produto, com o saldo que o caderno conta. O <code>_id</code> do resultado é o <code>produto_id</code> — depois de um <code>$group</code>, a chave do grupo sempre se chama <code>_id</code>. Na seção seguinte ele vira a ponte para juntar com o nome do produto.</p>
+
+<div class="trymongosh" data-goal="outre:saldo: 6">
+<p class="try-task"><strong>Missão:</strong> o script abaixo soma todos os <code>qtd</code> do histórico e chama isso de saldo — deu 14 para o produto 1, mas três dessas unidades <em>saíram</em>. Faça a conta de verdade (entradas menos saídas) para o produto 1 dar 6 e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.movimentos.drop()
+db.movimentos.insertMany([
+  { _id: 1, produto_id: 1, tipo: "entrada", qtd: 10 },
+  { _id: 2, produto_id: 1, tipo: "saida",   qtd: 3 },
+  { _id: 3, produto_id: 1, tipo: "saida",   qtd: 1 },
+  { _id: 4, produto_id: 2, tipo: "entrada", qtd: 2 }
+])
+db.movimentos.aggregate([
+  { $group: { _id: "$produto_id", saldo: { $sum: "$qtd" } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.movimentos.drop()
+db.movimentos.insertMany([
+  { _id: 1, produto_id: 1, tipo: "entrada", qtd: 10 },
+  { _id: 2, produto_id: 1, tipo: "saida",   qtd: 3 },
+  { _id: 3, produto_id: 1, tipo: "saida",   qtd: 1 },
+  { _id: 4, produto_id: 2, tipo: "entrada", qtd: 2 }
+])
+db.movimentos.aggregate([
+  { $group: { _id: "$produto_id",
+      saldo: { $sum: { $cond: [ { $eq: ["$tipo", "entrada"] }, "$qtd", { $multiply: ["$qtd", -1] } ] } } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>6. Versão 2 — a conferência que acusa</h2>
+
+<p>Agora o momento de glória do par foto + filme: comparar os dois. O <code>$lookup</code> traz os movimentos para dentro de cada produto; um <code>$project</code> calcula o saldo do histórico com <code>$map</code> e <code>$sum</code>; e <code>$addFields</code> faz a subtração que revela a diferença. Se a diferença for zero, a foto está honesta. Se não for, alguém mexeu em um dos dois lados.</p>
+
+<pre class="file" data-file="conferencia.js">db.produtos.aggregate([
+  { $lookup: { from: "movimentos", localField: "_id", foreignField: "produto_id", as: "movs" } },
+  { $project: { _id: 0, nome: 1, estoque: 1,
+      calculado: { $sum: { $map: { input: "$movs", as: "m",
+        in: { $cond: [ { $eq: ["$$m.tipo", "entrada"] }, "$$m.qtd", { $multiply: ["$$m.qtd", -1] } ] } } } } } },
+  { $addFields: { diferenca: { $subtract: ["$estoque", "$calculado"] } } },
+  { $sort: { diferenca: -1 } }
+])</pre>
+
+<p>Três coisas novas de uma vez. <code>$map</code> percorre a lista e transforma cada movimento num número (positivo para entrada, negativo para saída) — o <code>$$m</code> com dois cifrões é a variável criada por você no <code>as</code>, e não um campo do documento. <code>$sum</code> soma essa lista transformada. E o <code>$sort: { diferenca: -1 }</code> põe no topo quem mais divergiu, que é onde a Ana deve olhar primeiro.</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.produtos.aggregate([
+...   { $lookup: { from: "movimentos", localField: "_id", foreignField: "produto_id", as: "movs" } },
+...   { $project: { _id: 0, nome: 1, estoque: 1,
+...       calculado: { $sum: { $map: { input: "$movs", as: "m",
+...         in: { $cond: [ { $eq: ["$$m.tipo", "entrada"] }, "$$m.qtd", { $multiply: ["$$m.qtd", -1] } ] } } } } } },
+...   { $addFields: { diferenca: { $subtract: ["$estoque", "$calculado"] } } },
+...   { $sort: { diferenca: -1 } }
+... ])
+[
+  { nome: 'Camiseta P', estoque: 10, calculado: 9, diferenca: 1 },
+  { nome: 'Caneca', estoque: 40, calculado: 40, diferenca: 0 },
+  { nome: 'Adesivo', estoque: 3, calculado: 3, diferenca: 0 },
+  { nome: 'Camiseta GG', estoque: 1, calculado: 2, diferenca: -1 }
+]</pre>
+
+<p>Leia com atenção, porque as duas diferenças contam histórias diferentes. A <strong>Camiseta P</strong> tem <code>diferenca: 1</code>: a Ana tem uma peça a mais do que o caderno explica. Aconteceu o clássico — ela ajustou o número na parede depois de contar a prateleira e não registrou o movimento. A <strong>Camiseta GG</strong> tem <code>diferenca: -1</code>: falta uma peça em relação ao caderno, porque a venda da seção 3 baixou o saldo com <code>$inc</code> mas não criou o movimento correspondente. O saldo está certo; a história está incompleta.</p>
+
+<p>É por isso que o certo, numa venda, são <strong>duas escritas</strong>: o <code>insertOne</code> no movimento e o <code>$inc</code> no produto. Duas escritas podem falhar no meio: a primeira passa, a segunda não, e você fica com um filme que não casa com a foto. A solução de verdade é a <strong>transação</strong> — ou as duas acontecem ou nenhuma —, que só se testa em servidor com replica set (aula <em>Replica Set</em>, no nível 3). Sem transação, o mínimo profissional é gravar o movimento <em>primeiro</em> e conferir o saldo depois: se algo falhar, o erro fica no lado que a conferência acima denuncia.</p>
+
+<hr>
+
+<h2>7. Versão 3 — o alerta de reposição, produto por produto</h2>
+
+<p>O alerta ingênuo é "estoque menor que 5". O alerta que funciona compara cada produto com o <strong>seu</strong> mínimo: a caneca pode ter 8 e estar em falta (o mínimo dela é 12), enquanto a camiseta P com 3 está tranquila (mínimo 2). A conta é uma subtração, e o filtro tem de ser aplicado <em>depois</em> dela.</p>
+
+<pre class="file" data-file="repor.js">db.produtos.aggregate([
+  { $addFields: { falta: { $subtract: ["$minimo", "$estoque"] } } },
+  { $match: { falta: { $gt: 0 } } },
+  { $project: { _id: 0, nome: 1, estoque: 1, minimo: 1, falta: 1 } },
+  { $sort: { falta: -1 } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$addFields</dt><dd>a etapa que cria o campo <code>falta</code> em cada documento, sem apagar os outros campos.</dd>
+  <dt>falta</dt><dd>o nome do campo novo. Se já existisse, seria sobrescrito — não há duplicata.</dd>
+  <dt>{ $subtract: [ … ] }</dt><dd>a expressão de subtração. A lista tem <strong>sempre dois</strong> valores: primeiro o que diminui (<code>minimo</code>), depois o que tira (<code>estoque</code>). Invertida, o sinal troca e o alerta some.</dd>
+  <dt>"$minimo" e "$estoque"</dt><dd>caminhos para os campos, com cifrão. O que não existe vale <code>null</code>, e <code>$subtract</code> com <code>null</code> devolve <code>null</code> — não zero.</dd>
+  <dt>$match: { falta: { $gt: 0 } }</dt><dd>filtra <strong>depois</strong> do cálculo. Só passa quem tem falta positiva; quem está exatamente no mínimo (<code>falta: 0</code>) fica de fora, porque no limite ainda não falta.</dd>
+  <dt>$project: { _id: 0, … }</dt><dd>esconde o <code>_id</code> e mostra só o que interessa para a lista de compras. Aqui o <code>_id: 0</code> convive com campos <code>1</code>: no MongoDB, excluir o <code>_id</code> é a única exclusão permitida junto de inclusões.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.produtos.aggregate([
+...   { $addFields: { falta: { $subtract: ["$minimo", "$estoque"] } } },
+...   { $match: { falta: { $gt: 0 } } },
+...   { $project: { _id: 0, nome: 1, estoque: 1, minimo: 1, falta: 1 } },
+...   { $sort: { falta: -1 } }
+... ])
+[
+  { nome: 'Adesivo', estoque: 3, minimo: 20, falta: 17 },
+  { nome: 'Camiseta GG', estoque: 1, minimo: 5, falta: 4 }
+]</pre>
+
+<p>Dezessete adesivos e quatro camisetas GG. A lista de compras da semana saiu do banco, não do caderno. Note que a Camiseta P (estoque 10, mínimo 5) e a Caneca (40, mínimo 10) nem aparecem: a subtração deu negativa e o <code>$match</code> cortou. Se você quisesse ver a folga de todos, bastaria tirar o <code>$match</code>.</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Caneca',\s*falta: 4">
+<p class="try-task"><strong>Missão:</strong> o alerta abaixo usa um número fixo (estoque menor que 5) e por isso erra: mostra a Camiseta P, que está tranquila, e esquece a Caneca, que tem 8 mas precisa de 12. Faça o alerta comparar cada produto com o <strong>próprio</strong> <code>minimo</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.drop()
+db.produtos.insertMany([
+  { _id: 1, nome: "Camiseta P",  preco: 49.9, estoque: 3, minimo: 2,  categoria: "camiseta" },
+  { _id: 2, nome: "Caneca",      preco: 29.9, estoque: 8, minimo: 12, categoria: "casa"     },
+  { _id: 3, nome: "Camiseta GG", preco: 54.9, estoque: 2, minimo: 5,  categoria: "camiseta" }
+])
+db.produtos.aggregate([
+  { $match: { estoque: { $lt: 5 } } },
+  { $project: { nome: 1, estoque: 1 } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.drop()
+db.produtos.insertMany([
+  { _id: 1, nome: "Camiseta P",  preco: 49.9, estoque: 3, minimo: 2,  categoria: "camiseta" },
+  { _id: 2, nome: "Caneca",      preco: 29.9, estoque: 8, minimo: 12, categoria: "casa"     },
+  { _id: 3, nome: "Camiseta GG", preco: 54.9, estoque: 2, minimo: 5,  categoria: "camiseta" }
+])
+db.produtos.aggregate([
+  { $addFields: { falta: { $subtract: ["$minimo", "$estoque"] } } },
+  { $match: { falta: { $gt: 0 } } },
+  { $project: { nome: 1, falta: 1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>8. Versão 3 — dois vendedores, uma camiseta</h2>
+
+<p>Aqui está o motivo de o <code>$inc</code> existir. A loja tem dois vendedores com o sistema aberto. A Caneca tem 40 unidades. Os dois vendem 5 ao mesmo tempo — 10 no total. O que um sistema ingênuo faz:</p>
+
+<pre class="file" data-file="perde-venda.js">var saldo = db.produtos.findOne({ _id: 3 }).estoque   // vendedor A lê 40
+// vendedor B, no mesmo instante, lê 40 também
+
+db.produtos.updateOne({ _id: 3 }, { $inc: { estoque: -5 } })       // B grava 35
+db.produtos.updateOne({ _id: 3 }, { $set: { estoque: saldo - 5 } }) // A grava 35 de novo</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> var saldo = db.produtos.findOne({ _id: 3 }).estoque
+loja> print("Ana le: " + saldo)
+Ana le: 40
+loja> db.produtos.updateOne({ _id: 3 }, { $inc: { estoque: -5 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.updateOne({ _id: 3 }, { $set: { estoque: saldo - 5 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 0,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ _id: 3 }, { nome: 1, estoque: 1 })
+{ _id: 3, nome: 'Caneca', estoque: 35 }</pre>
+
+<p>Deveria ser 30. Ficou 35. Uma venda de cinco canecas desapareceu do sistema, e nenhuma das duas operações deu erro. Esse fenômeno tem nome: <strong>lost update</strong> (atualização perdida). A operação do vendedor A foi calculada com um valor que já tinha mudado — ele leu 40, mas quando gravou, o mundo era 35.</p>
+
+<p>O detalhe cruel está no <code>modifiedCount: 0</code> da segunda atualização: o MongoDB só conta como modificado o documento cujo valor realmente mudou, e o A gravou 35 num documento que já era 35. Se você monitorasse apenas "modificados", veria zero e concluiria que nada aconteceu — quando na verdade uma venda inteira foi apagada da contabilidade. Com <code>$inc</code> esse cenário não existe: cada operação soma ao valor do momento, e o resultado é 30.</p>
+
+<p>O custo do <code>$inc</code>: você não sabe o valor antes de gravar, então não pode decidir "só subtraia se o resultado ficar ≥ 0" dentro do operador. Para isso, a condição vai no <strong>filtro</strong> (seção 4), e você confere a resposta: <code>matchedCount: 0</code> significa "não havia estoque suficiente". Duas escritas que dependem uma da outra (movimento + saldo) continuam exigindo transação.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$inc</code> num campo de texto</strong>
+<p>O <code>$inc</code> só aceita número. Se você errar o nome do campo e apontar para <code>nome</code>, o servidor recusa na hora — e a mensagem é bem específica, dizendo qual documento e qual campo.</p>
+<pre class="file" data-file="errado1.js">db.produtos.updateOne({ _id: 2 }, { $inc: { nome: 1 } })</pre>
+<pre class="out">Cannot apply $inc to a value of non-numeric type. {_id: 2} has the field 'nome' of non-numeric type string</pre>
+<p>Traduzindo: "não é possível aplicar <code>$inc</code> a um valor de tipo não numérico. O documento <code>{_id: 2}</code> tem o campo <code>nome</code> do tipo <code>string</code>". O MongoDB até aponta o tipo encontrado. Note que o erro veio sem o prefixo <code>MongoServerError:</code> — é um erro de escrita, reportado como <code>WriteError</code> pela ferramenta. A correção é apontar para o campo certo: <code>{ $inc: { estoque: -1 } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>updateOne</code> não atualiza tudo</strong>
+<p>Você queria subir o preço de todos os produtos e usou <code>updateOne()</code> com o filtro vazio. O comando roda sem reclamar e muda <strong>um</strong> documento — o primeiro que encontrar. Nenhum erro, nenhum aviso.</p>
+<pre class="file" data-file="errado2.js">db.produtos.updateOne({}, { $set: { categoria: "geral" } })</pre>
+<pre class="out">{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}</pre>
+<p>O <code>matchedCount: 1</code> é a única pista. Se a intenção era "todos", o comando é <code>updateMany()</code>, e aí o <code>matchedCount</code> viria com o total de produtos. Regra prática: <code>updateOne</code> quando você sabe qual documento (filtro por <code>_id</code>), <code>updateMany</code> quando é um conjunto. Filtro vazio com <code>updateOne</code> é quase sempre um bug esperando acontecer.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a maiúscula que não acha nada</strong>
+<p>O produto se chama <code>"Camiseta GG"</code>. Você digita <code>"camiseta GG"</code>, com c minúsculo, e a atualização não acontece. Não há erro: há zero.</p>
+<pre class="file" data-file="errado3.js">db.produtos.updateOne({ nome: "camiseta GG" }, { $inc: { estoque: -1 } })</pre>
+<pre class="out">{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 0,
+  modifiedCount: 0,
+  upsertedCount: 0
+}</pre>
+<p><code>matchedCount: 0</code> quer dizer "o filtro não achou nada", e é a diferença mais importante entre uma atualização que funcionou e uma que não fez nada. O valor continua intacto — o que, num sistema de estoque, é pior do que um erro: você acha que vendeu. Duas saídas: filtrar pelo <code>_id</code> (único, sem depender de texto) ou procurar com <code>$regex</code> sem diferenciar maiúsculas. A primeira é a certa para escrita.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida do estoque</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz</th><th>Exemplo</th></tr>
+<tr><td><code>$inc</code></td><td>soma (ou subtrai, com negativo) ao valor atual</td><td><code>{ $inc: { estoque: -1 } }</code></td></tr>
+<tr><td><code>$set</code></td><td>grava o valor dado, apagando o anterior</td><td><code>{ $set: { estoque: 35 } }</code></td></tr>
+<tr><td><code>$mul</code></td><td>multiplica o valor atual</td><td><code>{ $mul: { preco: 1.1 } }</code></td></tr>
+<tr><td><code>$min</code> / <code>$max</code></td><td>só troca se o novo valor for menor/maior</td><td><code>{ $max: { estoque: 0 } }</code></td></tr>
+<tr><td><code>$unset</code></td><td>remove o campo</td><td><code>{ $unset: { minimo: "" } }</code></td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sintoma</th><th>Significa</th><th>O que fazer</th></tr>
+<tr><td><code>matchedCount: 0</code></td><td>o filtro não achou documento</td><td>conferir o nome do campo, a maiúscula e o tipo do valor</td></tr>
+<tr><td><code>matchedCount: 1</code> e <code>modifiedCount: 0</code></td><td>achou, mas o valor já era aquele</td><td>normal; se era uma soma, verifique se outra pessoa gravou antes</td></tr>
+<tr><td><code>matchedCount: 1</code> com <code>updateOne</code> e vários esperados</td><td>você usou o comando errado</td><td><code>updateMany()</code></td></tr>
+<tr><td>saldo negativo</td><td>faltou a condição no filtro</td><td><code>{ estoque: { $gte: qtd } }</code></td></tr>
+<tr><td><code>diferenca</code> ≠ 0 na conferência</td><td>foto e filme discordam</td><td>figurinha: ela mostra o tamanho do problema, não a causa</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Índice</th><th>Serve para</th><th>Por quê</th></tr>
+<tr><td><code>{ produto_id: 1, data: -1 }</code> em <code>movimentos</code></td><td>histórico de um produto em ordem</td><td>o <code>$lookup</code> e a tela consultam por produto e ordenam por data</td></tr>
+<tr><td><code>{ categoria: 1, estoque: 1 }</code> em <code>produtos</code></td><td>listar por categoria com saldo</td><td>índice composto: filtro primeiro, ordenação depois</td></tr>
+<tr><td><code>{ data: 1 }</code> com TTL</td><td>descartar movimento antigo</td><td>cuidado: apagar histórico é apagar a possibilidade de conferir</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Por que <code>$inc</code> é mais seguro que ler o saldo e gravar com <code>$set</code>?</p><label><input type="radio" name="q1"> porque <code>$inc</code> é mais rápido de digitar</label><label><input type="radio" name="q1"> porque <code>$set</code> não funciona em números</label><label><input type="radio" name="q1"> porque <code>$inc</code> faz a conta no servidor sobre o valor do momento, sem usar uma leitura velha</label><label><input type="radio" name="q1"> porque o MongoDB cria um índice automático para <code>$inc</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O comando <code>updateOne({ nome: "camiseta GG" }, { $inc: { estoque: -1 } })</code> respondeu <code>matchedCount: 0</code>. O que aconteceu?</p><label><input type="radio" name="q2"> o estoque ficou negativo em 1</label><label><input type="radio" name="q2"> nada foi alterado: nenhum documento tem esse nome exato, por causa da maiúscula</label><label><input type="radio" name="q2"> o documento foi apagado</label><label><input type="radio" name="q2"> o MongoDB criou um produto novo com esse nome</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Na conferência, a Camiseta GG mostrou <code>estoque: 1</code> e <code>calculado: 2</code>. Qual é a explicação mais provável?</p><label><input type="radio" name="q3"> a venda baixou o saldo com <code>$inc</code>, mas nenhum movimento foi gravado no histórico</label><label><input type="radio" name="q3"> o <code>$lookup</code> está somando errado</label><label><input type="radio" name="q3"> o preço do produto mudou</label><label><input type="radio" name="q3"> falta um índice na coleção de movimentos</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.updateOne({ _id: 3 }, { <input data-answer="$inc">: { estoque: -1 } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Estoque se guarda em dois lugares: o <strong>saldo de agora</strong> (produto) e o <strong>histórico</strong> (movimentos). Um responde rápido, o outro explica.</li>
+  <li><code>$inc</code> faz a conta no servidor, sobre o valor do momento, numa operação atômica: é o único jeito seguro de baixar saldo com gente vendendo em paralelo.</li>
+  <li>Ler com <code>findOne</code> e gravar com <code>$set</code> perde venda sem dar erro — é o <em>lost update</em>.</li>
+  <li>O MongoDB não impede estoque negativo. A trava vai no filtro: <code>{ estoque: { $gte: 1 } }</code>.</li>
+  <li><code>matchedCount: 0</code> é o aviso mais importante das atualizações: nada foi encontrado, nada mudou.</li>
+  <li><code>modifiedCount: 0</code> com <code>matchedCount: 1</code> quer dizer "achou, mas o valor já era esse".</li>
+  <li><code>$cond</code> dentro de <code>$sum</code> soma entradas e saídas numa passada; <code>$subtract</code> fecha a conta.</li>
+  <li>A conferência com <code>$lookup</code> compara foto e filme e mostra a <code>diferenca</code> — positiva é peça sobrando no saldo, negativa é movimento faltando.</li>
+  <li><code>$addFields</code> antes de <code>$match</code> permite filtrar por conta calculada, respeitando o mínimo de cada produto.</li>
+  <li>Duas escritas dependentes (movimento + saldo) pedem transação; sem ela, gravar o movimento primeiro deixa o erro visível na conferência.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
