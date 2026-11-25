@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portfólio com CMS no MongoDB — projeto de posts, tags e busca | Guia MongoDB</title>
+<meta name="description" content="Projeto de portfólio com CMS no MongoDB: rascunho e publicado, slug único, tags com $unwind, busca por tag com $in e busca em texto, com saída real do mongosh.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto: <span class="hl">Portfólio com CMS</span></h1>
+
+<p class="intro">A <strong>Ana</strong> tem um site para a lojinha: as estampas, as fotos, o "como fazemos". Quem montou foi a Carla, que entende de código; a Ana só entende de camiseta. Toda vez que a Ana quer publicar "chegou a coleção de inverno", ela manda mensagem para a Carla, que abre o código, mexe no arquivo, sobe para o servidor. Uma vez por semana. Um dia a Ana desiste de publicar uma novidade porque não queria incomodar. É esse o problema que um <strong>CMS</strong> (<em>Content Management System</em>, sistema de gestão de conteúdo) resolve: o conteúdo sai do código e vai para o banco, e quem escreve vira uma pessoa que usa um formulário. Neste projeto você monta o CMS em três versões. A v1 separa <strong>rascunho</strong> de <strong>publicado</strong> e mostra a lista pública. A v2 carimba a data de publicação e protege o endereço do post com um índice único. A v3 organiza as <strong>tags</strong>, busca por elas e busca dentro do texto.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que o <code>status</code> "rascunho" ou "publicado" é um campo, e não uma pasta no servidor.</li>
+  <li>O que é um <strong>slug</strong> e por que ele precisa ser único.</li>
+  <li>Listar só o que está publicado, do mais novo para o mais antigo.</li>
+  <li>O erro mais comum de CMS: a consulta sem filtro que <strong>vaza o rascunho</strong> para o site.</li>
+  <li>Publicar com <code>$set</code> de dois campos e o filtro que impede republicar duas vezes.</li>
+  <li>Garantir slug único com índice e a mensagem <code>E11000</code> explicada.</li>
+  <li>Contar tags com <code>$unwind</code> e <code>$group</code> — e por que sem <code>$unwind</code> a conta sai errada.</li>
+  <li>Buscar por tag com <code>$in</code> e dentro do texto com <code>$text</code>.</li>
+  <li>Paginar a lista com <code>skip</code> e <code>limit</code>, e o custo de cada um.</li>
+  <li>Os erros reais: <code>$text</code> sem índice de texto e slug repetido.</li>
+</ul>
+</div>
+
+<p>As saídas desta página foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no <code>mongosh</code> da máquina <code>ana@notebook</code>, banco <code>loja</code>, com cinco posts (quatro publicados e um rascunho). As caixas <strong>Experimente</strong> rodam o simulador do <code>mongosh</code> no navegador com quatro posts e a data em texto; a busca em texto (<code>$text</code>) não existe no simulador e aparece marcada como tal.</p>
+
+<hr>
+
+<h2>1. A ideia: a vitrine e o pano</h2>
+
+<p>Toda loja de bairro tem uma vitrine e um pano. De manhã, a Ana monta a vitrine por dentro, com o pano fechado, e ninguém vê. Quando está satisfeita, ela sai na calçada e puxa o pano. Daquele instante em diante, o que estava lá dentro está à vista — e o que ela deixou de fora continua fora. A vitrine não muda de lugar quando o pano abre: muda de <strong>estado</strong>. Fechada é rascunho; aberta é publicado.</p>
+
+<p>Um CMS é isso, com uma diferença: em vez de um pano para a vitrine inteira, cada peça tem o seu. Você escreve cinco textos, deixa quatro guardados e publica um. O site público mostra apenas os publicados, na ordem que você escolher; o painel de administração mostra todos, marcados. É por isso que o campo <code>status</code> existe em praticamente todo sistema de conteúdo do mundo — e é por isso que esquecer de filtrar por ele é o erro clássico da categoria.</p>
+
+<p>O segundo conceito deste projeto é o <strong>slug</strong>: o pedaço de texto que vira o endereço da página. Em vez de <code>/posts/664f3a…</code>, o endereço fica <code>/posts/colecao-inverno-2024</code> — legível, memorizável, bom para o buscador. O preço é que agora existe uma regra: <strong>dois posts não podem ter o mesmo slug</strong>. Se pudessem, qual dos dois o site abriria? Essa regra não se resolve com atenção; resolve-se com índice único, como você vai ver na seção 6.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No MongoDB</th><th>Comando</th></tr>
+<tr><td>escrever o texto e deixar guardado</td><td>inserir com <code>status: "rascunho"</code></td><td><code>insertOne()</code></td></tr>
+<tr><td>puxar o pano daquele post</td><td>trocar o status e carimbar a data</td><td><code>$set</code></td></tr>
+<tr><td>a vitrine aberta ao público</td><td>filtrar por publicado e ordenar</td><td><code>find({ status: "publicado" })</code></td></tr>
+<tr><td>o endereço da página</td><td>campo <code>slug</code>, único</td><td>índice <code>unique</code></td></tr>
+<tr><td>as etiquetas de assunto</td><td>lista de textos</td><td><code>tags: [ … ]</code></td></tr>
+<tr><td>quantos posts por assunto</td><td>abrir a lista e contar</td><td><code>$unwind</code> + <code>$group</code></td></tr>
+<tr><td>"tudo sobre inverno"</td><td>procurar dentro da lista</td><td><code>{ tags: { $in: [ … ] } }</code></td></tr>
+<tr><td>procurar uma palavra no texto</td><td>índice de texto</td><td><code>$text</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O desenho: um documento por post</h2>
+
+<p>Uma coleção, <code>posts</code>. Cada documento tem o <code>slug</code>, o <code>titulo</code>, o <code>resumo</code> (o textinho que aparece na lista), o <code>autor</code>, a lista de <code>tags</code>, o <code>status</code>, e duas datas: <code>criadoEm</code> (quando o texto nasceu) e <code>publicadoEm</code> (quando o pano abriu). O rascunho simplesmente <strong>não tem</strong> <code>publicadoEm</code> — campo ausente é diferente de campo com valor nulo, e essa distinção vai nos ajudar em consultas.</p>
+
+<pre class="file" data-file="posts.js">db.posts.insertMany([
+  { _id: 1, slug: "colecao-inverno-2024", titulo: "Chegou a coleção de inverno",
+    status: "publicado", autor: "Ana", tags: ["inverno", "camiseta"],
+    criadoEm: ISODate("2024-03-01T09:00:00Z"),
+    publicadoEm: ISODate("2024-03-02T10:00:00Z"),
+    resumo: "Moletom, camiseta manga longa e meia." },
+  { _id: 4, slug: "rascunho-nova-colecao", titulo: "Ideias para o verão",
+    status: "rascunho", autor: "Ana", tags: ["verao"],
+    criadoEm: ISODate("2024-03-06T09:00:00Z"),
+    resumo: "Ainda não decidimos as cores." }
+])</pre>
+
+<p>Por que <code>tags</code> é uma <strong>lista dentro do documento</strong> e não uma coleção de tags separada? Porque tags são poucas, curtas e sempre lidas junto do post. A coleção separada faria sentido se cada tag tivesse dados próprios (cor, descrição, quem criou) ou se fossem milhares. Aqui, uma lista de textos resolve, e o MongoDB consulta dentro de lista com naturalidade — <code>{ tags: "inverno" }</code> já casa com os posts que têm "inverno" na lista.</p>
+
+<p>Por que <code>status</code> é texto (<code>"publicado"</code>) e não booleano (<code>true</code>/<code>false</code>)? Porque a vida real tem mais de dois estados: rascunho, em revisão, agendado, publicado, arquivado. Um booleano parece mais simples hoje e vira migração de dados amanhã. O custo do texto é o espaço (alguns bytes) e o risco de digitar <code>"publicado"</code> com acento ou maiúscula — e aí nada casa. Uma defesa é o JSON Schema na coleção aceitando só os valores previstos.</p>
+
+<hr>
+
+<h2>3. Versão 1 — a lista pública, do mais novo para o mais antigo</h2>
+
+<p>A página inicial do site mostra os posts publicados, do mais recente para o mais antigo. O filtro é o status; a ordem vem de <code>publicadoEm</code>. E a projeção traz só o que a lista precisa — sem o <code>corpo</code> inteiro, que pode ter vários parágrafos e não vai ser mostrado.</p>
+
+<pre class="file" data-file="lista.js">db.posts.find(
+  { status: "publicado" },
+  { titulo: 1, resumo: 1, slug: 1, publicadoEm: 1 }
+).sort({ publicadoEm: -1 })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.posts.find({ status: "publicado" }, { titulo: 1, publicadoEm: 1 }).sort({ publicadoEm: -1 })
+[
+  {
+    _id: 5,
+    titulo: 'Adesivo do mês: o guarda-chuva',
+    publicadoEm: ISODate('2024-03-06T12:00:00.000Z')
+  },
+  {
+    _id: 3,
+    titulo: 'Estaremos na feira do centro',
+    publicadoEm: ISODate('2024-03-05T09:00:00.000Z')
+  },
+  {
+    _id: 2,
+    titulo: 'Como fazemos serigrafia',
+    publicadoEm: ISODate('2024-03-03T15:00:00.000Z')
+  },
+  {
+    _id: 1,
+    titulo: 'Chegou a coleção de inverno',
+    publicadoEm: ISODate('2024-03-02T10:00:00.000Z')
+  }
+]</pre>
+
+<p>Quatro posts, do dia 6 ao dia 2. O quinto — "Ideias para o verão" — não aparece: é rascunho e não tem <code>publicadoEm</code>. Repare que ordenar por <code>publicadoEm</code> e filtrar por status trabalham juntos: o filtro tira quem não deve aparecer, a ordenação coloca na ordem em que o leitor espera. E note que <strong>não</strong> ordenamos por <code>_id</code>: o <code>_id</code> reflete a ordem de criação, não a de publicação. Um texto escrito em janeiro e publicado em março apareceria enterrado se a ordem fosse pelo <code>_id</code>.</p>
+
+<div class="trymongosh" data-goal="cmd:publicado outre:\[\s*\{\s*_id: 4">
+<p class="try-task"><strong>Missão:</strong> a consulta abaixo devolve os quatro posts, inclusive o rascunho (o de <code>_id: 3</code>), e na ordem em que foram gravados. Mostre <strong>só os publicados</strong>, do mais novo para o mais antigo, e clique em Rodar. O primeiro da lista tem de ser o post 4.</p>
+<pre class="script" data-file="mongosh">db.posts.drop()
+db.posts.insertMany([
+  { _id: 1, slug: "colecao-inverno", titulo: "Coleção de inverno", status: "publicado", tags: ["inverno", "camiseta"], publicadoEm: "2024-03-02" },
+  { _id: 2, slug: "serigrafia",      titulo: "Como fazemos serigrafia", status: "publicado", tags: ["bastidores", "serigrafia"], publicadoEm: "2024-03-03" },
+  { _id: 3, slug: "nova-colecao",    titulo: "Ideias para o verão", status: "rascunho", tags: ["verao"] },
+  { _id: 4, slug: "feira-do-centro", titulo: "Feira do centro", status: "publicado", tags: ["evento", "inverno"], publicadoEm: "2024-03-05" }
+])
+db.posts.find({}, { titulo: 1, status: 1, publicadoEm: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.posts.drop()
+db.posts.insertMany([
+  { _id: 1, slug: "colecao-inverno", titulo: "Coleção de inverno", status: "publicado", tags: ["inverno", "camiseta"], publicadoEm: "2024-03-02" },
+  { _id: 2, slug: "serigrafia",      titulo: "Como fazemos serigrafia", status: "publicado", tags: ["bastidores", "serigrafia"], publicadoEm: "2024-03-03" },
+  { _id: 3, slug: "nova-colecao",    titulo: "Ideias para o verão", status: "rascunho", tags: ["verao"] },
+  { _id: 4, slug: "feira-do-centro", titulo: "Feira do centro", status: "publicado", tags: ["evento", "inverno"], publicadoEm: "2024-03-05" }
+])
+db.posts.find({ status: "publicado" }, { titulo: 1, status: 1, publicadoEm: 1 }).sort({ publicadoEm: -1 })</pre>
+</div>
+
+<p>A missão confere duas coisas: que o filtro por <code>publicado</code> apareceu no comando e que a saída começa pelo post 4. Só ordenar não basta (o rascunho entraria na lista), e só filtrar também não (a ordem ficaria errada). É a combinação que a página precisa.</p>
+
+<hr>
+
+<h2>4. Versão 1 — o rascunho que vaza</h2>
+
+<p>Este não é um erro de sintaxe. É o erro que mais aparece em CMS feito em casa, e ele não gera mensagem nenhuma. Alguém escreve a consulta da página pública sem o filtro:</p>
+
+<pre class="file" data-file="errado.js">db.posts.find({}, { titulo: 1, status: 1 })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.posts.find({}, { titulo: 1, status: 1 })
+[
+  { _id: 1, titulo: 'Chegou a coleção de inverno', status: 'publicado' },
+  { _id: 2, titulo: 'Como fazemos serigrafia', status: 'publicado' },
+  { _id: 3, titulo: 'Estaremos na feira do centro', status: 'publicado' },
+  { _id: 4, titulo: 'Ideias para o verão', status: 'rascunho' },
+  { _id: 5, titulo: 'Adesivo do mês: o guarda-chuva', status: 'publicado' }
+]</pre>
+
+<p>O rascunho está ali, no meio, e o site o exibiria como qualquer outro. O que torna esse erro perigoso é a assimetria: no painel de administração, ver o rascunho é o <em>comportamento certo</em>; na página pública, é vazamento. A mesma consulta serve para os dois lugares, e é a sua aplicação que precisa saber a diferença. Duas defesas práticas:</p>
+
+<ul>
+  <li><strong>Nunca</strong> consulte <code>posts</code> sem filtro no código público. Se a página pública e o painel usam o mesmo módulo, o filtro tem de ser parâmetro obrigatório da função, não opcional.</li>
+  <li>Confira com <code>countDocuments()</code>. Se o banco diz 5 e a página mostra 5, alguma coisa está errada — porque o público só pode ver 4.</li>
+</ul>
+
+<pre class="term">loja> print("publicados: " + db.posts.countDocuments({ status: "publicado" }) + " | rascunhos: " + db.posts.countDocuments({ status: "rascunho" }))
+publicados: 4 | rascunhos: 1</pre>
+
+<p>A contagem separada é a sua rede de segurança: dois números que, somados, dão o total. Se algum dia não derem, apareceu um status novo que ninguém mapeou — <code>"em_revisao"</code>, por exemplo, que não casa com nenhuma das duas contas.</p>
+
+<hr>
+
+<h2>5. Versão 2 — publicar: puxar o pano e carimbar a data</h2>
+
+<p>Publicar é uma atualização de dois campos no mesmo comando: o status vira <code>"publicado"</code> e o <code>publicadoEm</code> recebe a hora de agora. Os dois juntos, sempre — se um fosse gravado e o outro não, o post apareceria no site sem data (ou com data e invisível), e a ordenação da lista ficaria com buracos.</p>
+
+<pre class="file" data-file="publicar.js">db.posts.findOneAndUpdate(
+  { slug: "rascunho-nova-colecao", status: "rascunho" },
+  { $set: { status: "publicado",
+            publicadoEm: ISODate("2024-03-07T09:00:00Z") } },
+  { returnDocument: "after" }
+)</pre>
+
+<p>O filtro tem duas condições, e a segunda não é enfeite: <code>status: "rascunho"</code> garante que a operação só acontece se o post ainda estiver guardado. É a mesma técnica do delivery — se o post já foi publicado, o comando não acha nada e devolve <code>null</code>, em vez de sobrescrever a data original de publicação.</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.posts.findOneAndUpdate(
+...   { slug: "rascunho-nova-colecao", status: "rascunho" },
+...   { $set: { status: "publicado", publicadoEm: ISODate("2024-03-07T09:00:00Z") } },
+...   { returnDocument: "after" }
+... )
+{
+  _id: 4,
+  slug: 'rascunho-nova-colecao',
+  titulo: 'Ideias para o verão',
+  status: 'publicado',
+  autor: 'Ana',
+  tags: [ 'verao' ],
+  criadoEm: ISODate('2024-03-06T09:00:00.000Z'),
+  resumo: 'Ainda não decidimos as cores.',
+  publicadoEm: ISODate('2024-03-07T09:00:00.000Z')
+}</pre>
+
+<p>O documento voltou inteiro, com o carimbo. Repare em dois detalhes que a Ana vai notar na prática. Primeiro: <code>criadoEm</code> (dia 6) e <code>publicadoEm</code> (dia 7) são diferentes — o texto foi escrito num dia e publicado no outro, e as duas informações são úteis ("quanto tempo esse post ficou parado?"). Segundo: o <code>slug</code> continua <code>rascunho-nova-colecao</code>, mesmo agora que é público. Idealmente você trocaria o slug ao publicar, para o endereço não dizer "rascunho" — mas aí o endereço muda e qualquer link antigo quebra. Em CMS, endereço publicado é compromisso: pense no slug antes de publicar.</p>
+
+<div class="trymongosh" data-goal="outre:publicadoEm: '2024-03-07'">
+<p class="try-task"><strong>Missão:</strong> o script abaixo publica o post, mas esquece de carimbar a data — o documento sai com <code>status: "publicado"</code> e sem <code>publicadoEm</code>. Grave a data <code>"2024-03-07"</code> junto com o status e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.posts.drop()
+db.posts.insertMany([
+  { _id: 1, slug: "colecao-inverno", titulo: "Coleção de inverno", status: "publicado", tags: ["inverno", "camiseta"], publicadoEm: "2024-03-02" },
+  { _id: 2, slug: "serigrafia",      titulo: "Como fazemos serigrafia", status: "publicado", tags: ["bastidores", "serigrafia"], publicadoEm: "2024-03-03" },
+  { _id: 3, slug: "nova-colecao",    titulo: "Ideias para o verão", status: "rascunho", tags: ["verao"] },
+  { _id: 4, slug: "feira-do-centro", titulo: "Feira do centro", status: "publicado", tags: ["evento", "inverno"], publicadoEm: "2024-03-05" }
+])
+db.posts.updateOne({ slug: "nova-colecao" }, { $set: { status: "publicado" } })
+db.posts.findOne({ slug: "nova-colecao" }, { titulo: 1, status: 1, publicadoEm: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.posts.drop()
+db.posts.insertMany([
+  { _id: 1, slug: "colecao-inverno", titulo: "Coleção de inverno", status: "publicado", tags: ["inverno", "camiseta"], publicadoEm: "2024-03-02" },
+  { _id: 2, slug: "serigrafia",      titulo: "Como fazemos serigrafia", status: "publicado", tags: ["bastidores", "serigrafia"], publicadoEm: "2024-03-03" },
+  { _id: 3, slug: "nova-colecao",    titulo: "Ideias para o verão", status: "rascunho", tags: ["verao"] },
+  { _id: 4, slug: "feira-do-centro", titulo: "Feira do centro", status: "publicado", tags: ["evento", "inverno"], publicadoEm: "2024-03-05" }
+])
+db.posts.updateOne({ slug: "nova-colecao", status: "rascunho" }, { $set: { status: "publicado", publicadoEm: "2024-03-07" } })
+db.posts.findOne({ slug: "nova-colecao" }, { titulo: 1, status: 1, publicadoEm: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>6. Versão 2 — o slug é a identidade do post</h2>
+
+<p>O site precisa que cada slug leve a um post. Se dois posts tiverem o mesmo slug, qual abre? A resposta honesta é "depende de qual o banco encontrar primeiro" — ou seja, um bug. E o jeito de não depender do acaso é pedir ao banco que <strong>recuse</strong> o segundo.</p>
+
+<pre class="file" data-file="slug-unico.js">db.posts.createIndex({ slug: 1 }, { unique: true })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.posts.createIndex({ slug: 1 }, { unique: true })
+slug_1</pre>
+
+<p>Daqui em diante, qualquer inserção ou atualização que tente repetir um slug existente recebe erro. É a diferença entre "combinado entre nós" e "regra do sistema": o combinado depende de todo mundo lembrar, a regra vale sozinha.</p>
+
+<div class="cenario">
+<strong>O slug repetido</strong>
+<p>A Ana publica "Feira do centro" em março. Em maio, sem lembrar, cria outro post com o mesmo endereço. O banco recusa na hora:</p>
+<pre class="file" data-file="duplicado.js">db.posts.insertOne({ slug: "feira-do-centro", titulo: "Duplicado", status: "rascunho" })</pre>
+<pre class="out">E11000 duplicate key error collection: loja.posts index: slug_1 dup key: { slug: "feira-do-centro" }</pre>
+<p>"duplicate key error" = erro de chave duplicada; <code>slug_1</code> é o nome do índice que recusou; e a chave está ali por extenso. O código da aplicação deve transformar esse erro em mensagem amigável — "já existe um post com esse endereço, escolha outro" — e não em tela branca. E note que o índice único protege também a <strong>atualização</strong>: mudar o slug de um post para um que já existe é recusado do mesmo jeito.</p>
+</div>
+
+<p>O custo do índice único é o de qualquer índice (espaço e escrita mais lenta) mais a obrigação de tratar o erro no código. Um sistema que ignora o <code>E11000</code> e mostra "erro inesperado" transforma uma regra útil em frustração. Tratar bem custa três linhas.</p>
+
+<hr>
+
+<h2>7. Versão 3 — as tags: abrir a lista antes de contar</h2>
+
+<p>"Quantos posts têm a tag inverno?" parece fácil até você olhar o dado: <code>tags</code> é uma <strong>lista</strong> dentro de cada post. Contar posts por tag exige, primeiro, transformar cada post em tantos documentos quantas tags ele tem. É o <code>$unwind</code>, o mesmo estágio do dashboard — só que lá ele abria os itens de uma venda e aqui abre as etiquetas de um texto.</p>
+
+<pre class="file" data-file="tags.js">db.posts.aggregate([
+  { $match: { status: "publicado" } },
+  { $unwind: "$tags" },
+  { $group: { _id: "$tags", posts: { $sum: 1 } } },
+  { $sort: { posts: -1, _id: 1 } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco em uso.</dd>
+  <dt>.posts</dt><dd>a coleção dos textos.</dd>
+  <dt>.aggregate([ … ])</dt><dd>o pipeline: a lista de etapas, executadas em ordem.</dd>
+  <dt>{ $match: { status: "publicado" } }</dt><dd>primeiro filtra o que o público pode ver. Se você deixar para filtrar depois, a tag do rascunho entra na contagem — e o site exibe uma tag que não leva a lugar nenhum.</dd>
+  <dt>$unwind: "$tags"</dt><dd>a etapa que <strong>explode a lista</strong>: um documento com duas tags vira dois documentos, cada um com um texto em <code>tags</code>. O valor é o caminho do campo, com cifrão e entre aspas.</dd>
+  <dt>_id: "$tags"</dt><dd>depois do <code>$unwind</code>, <code>tags</code> é um texto simples, e agrupar por ele conta posts por tag.</dd>
+  <dt>$sort: { posts: -1, _id: 1 }</dt><dd>mais usadas primeiro; empate resolvido em ordem alfabética. Sem o segundo critério, a ordem dos empates ficaria indefinida e a tela mudaria entre uma visita e outra.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.posts.aggregate([
+...   { $match: { status: "publicado" } },
+...   { $unwind: "$tags" },
+...   { $group: { _id: "$tags", posts: { $sum: 1 } } },
+...   { $sort: { posts: -1, _id: 1 } }
+... ])
+[
+  { _id: 'bastidores', posts: 2 },
+  { _id: 'inverno', posts: 2 },
+  { _id: 'adesivo', posts: 1 },
+  { _id: 'camiseta', posts: 1 },
+  { _id: 'evento', posts: 1 },
+  { _id: 'serigrafia', posts: 1 }
+]</pre>
+
+<p>Seis tags, com "bastidores" e "inverno" na frente. E veja o que acontece quando alguém esquece o <code>$unwind</code>:</p>
+
+<pre class="term">loja> db.posts.aggregate([
+...   { $group: { _id: "$tags", posts: { $sum: 1 } } }
+... ])
+[
+  { _id: [ 'inverno', 'camiseta' ], posts: 1 },
+  { _id: [ 'bastidores', 'serigrafia' ], posts: 1 },
+  { _id: [ 'verao' ], posts: 1 },
+  { _id: [ 'evento', 'inverno' ], posts: 1 }
+]</pre>
+
+<p>O <code>_id</code> virou a <strong>lista inteira</strong> e cada grupo tem 1 post: o agrupamento foi por combinação de tags, não por tag. Quatro linhas em vez de seis, e nenhuma delas responde "quantos posts têm inverno". O <code>posts: 1</code> em todas é a pista — sempre que todo grupo tem a mesma contagem, desconfie do agrupamento.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'inverno',\s*posts: 2">
+<p class="try-task"><strong>Missão:</strong> a contagem abaixo agrupa por <code>"$tags"</code> sem abrir a lista, e por isso o <code>_id</code> sai como a lista inteira (<code>[ 'inverno', 'camiseta' ]</code>) com 1 post cada. Abra a lista antes de agrupar, para "inverno" aparecer com 2 posts, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.posts.drop()
+db.posts.insertMany([
+  { _id: 1, slug: "colecao-inverno", titulo: "Coleção de inverno", status: "publicado", tags: ["inverno", "camiseta"], publicadoEm: "2024-03-02" },
+  { _id: 2, slug: "serigrafia",      titulo: "Como fazemos serigrafia", status: "publicado", tags: ["bastidores", "serigrafia"], publicadoEm: "2024-03-03" },
+  { _id: 3, slug: "nova-colecao",    titulo: "Ideias para o verão", status: "rascunho", tags: ["verao"] },
+  { _id: 4, slug: "feira-do-centro", titulo: "Feira do centro", status: "publicado", tags: ["evento", "inverno"], publicadoEm: "2024-03-05" }
+])
+db.posts.aggregate([
+  { $group: { _id: "$tags", posts: { $sum: 1 } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.posts.drop()
+db.posts.insertMany([
+  { _id: 1, slug: "colecao-inverno", titulo: "Coleção de inverno", status: "publicado", tags: ["inverno", "camiseta"], publicadoEm: "2024-03-02" },
+  { _id: 2, slug: "serigrafia",      titulo: "Como fazemos serigrafia", status: "publicado", tags: ["bastidores", "serigrafia"], publicadoEm: "2024-03-03" },
+  { _id: 3, slug: "nova-colecao",    titulo: "Ideias para o verão", status: "rascunho", tags: ["verao"] },
+  { _id: 4, slug: "feira-do-centro", titulo: "Feira do centro", status: "publicado", tags: ["evento", "inverno"], publicadoEm: "2024-03-05" }
+])
+db.posts.aggregate([
+  { $unwind: "$tags" },
+  { $group: { _id: "$tags", posts: { $sum: 1 } } },
+  { $sort: { posts: -1, _id: 1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>8. Versão 3 — buscar por tag e buscar no texto</h2>
+
+<p>A página "tudo sobre inverno" precisa listar os posts daquela tag. Como <code>tags</code> é lista, o operador certo é <code>$in</code> (dentro de): ele casa quando <em>algum</em> item da lista está entre os valores pedidos. Também serve para "inverno ou evento" de uma vez.</p>
+
+<pre class="file" data-file="por-tag.js">db.posts.find(
+  { status: "publicado", tags: { $in: ["inverno"] } },
+  { titulo: 1, tags: 1 }
+)</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.posts.find({ status: "publicado", tags: { $in: ["inverno"] } }, { titulo: 1, tags: 1 })
+[
+  {
+    _id: 1,
+    titulo: 'Chegou a coleção de inverno',
+    tags: [
+      'inverno',
+      'camiseta'
+    ]
+  },
+  {
+    _id: 3,
+    titulo: 'Estaremos na feira do centro',
+    tags: [
+      'evento',
+      'inverno'
+    ]
+  }
+]</pre>
+
+<p>Dois posts, e em ambos a tag aparece em posições diferentes da lista — o <code>$in</code> não se importa com a posição. Note também que <code>{ tags: "inverno" }</code> (sem <code>$in</code>) daria o mesmo resultado para um valor só; o <code>$in</code> começa a valer quando você quer dois ou mais valores, ou quando o valor vem de uma variável.</p>
+
+<p>Buscar <strong>dentro do texto</strong> é outra história. Para achar "serigrafia" no título ou no resumo, o caminho "natural" seria <code>$regex</code> — e ele funciona, mas varre todos os posts e não entende palavra: procura letra por letra. Para isso existe o <strong>índice de texto</strong>, que quebra o conteúdo em palavras e responde com uma pontuação de relevância.</p>
+
+<pre class="file" data-file="texto.js">db.posts.createIndex({ titulo: "text", resumo: "text" })
+
+db.posts.find(
+  { $text: { $search: "serigrafia" } },
+  { titulo: 1, score: { $meta: "textScore" } }
+).sort({ score: { $meta: "textScore" } })</pre>
+
+<dl class="anatomy">
+  <dt>db.posts</dt><dd>a coleção que tem o índice de texto. Só pode existir <strong>um</strong> índice de texto por coleção.</dd>
+  <dt>.createIndex</dt><dd>o método que constrói o índice. O valor <code>"text"</code> diz ao MongoDB para tratar o campo como texto pesquisável, e não como valor exato.</dd>
+  <dt>{ titulo: "text", resumo: "text" }</dt><dd>os campos que entram na busca. Cada um recebe <code>"text"</code>; você pode dar pesos diferentes, mas todos com o mesmo peso é o começo certo.</dd>
+  <dt>$text</dt><dd>o operador de busca textual. Ele <strong>exige</strong> o índice: sem ele, o comando falha (seção 10).</dd>
+  <dt>$search: "serigrafia"</dt><dd>o que procurar. Com mais de uma palavra, o MongoDB procura por qualquer uma e ordena por relevância; com aspas dentro do texto, procura a expressão exata.</dd>
+  <dt>$meta: "textScore"</dt><dd>a nota que o próprio índice calcula para cada resultado. Só existe durante essa consulta: não é um campo gravado no documento.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.posts.createIndex({ titulo: "text", resumo: "text" })
+titulo_text_resumo_text
+loja> db.posts.find({ $text: { $search: "serigrafia" } }, { titulo: 1, score: { $meta: "textScore" } }).sort({ score: { $meta: "textScore" } })
+[
+  {
+    _id: 2,
+    titulo: 'Como fazemos serigrafia',
+    score: 0.6666666666666666
+  }
+]</pre>
+
+<p>Um resultado, com nota 0,67. A nota importa quando há vários: ela reflete quantas vezes o termo aparece e onde. O custo do índice de texto: ocupa espaço, deixa a escrita mais lenta e <strong>não entende português</strong> por padrão — o analisador usa uma lista de palavras comuns em inglês, então "como", "para" e "de" não são ignorados como deveriam. Para busca séria em português, existem analisadores próprios (ou o Atlas Search, que é serviço de nuvem e não se testa num <code>mongod</code> local). Para o blog da Ana, o índice simples resolve.</p>
+
+<div class="note">
+<strong>O que o simulador não tem</strong>
+<p><code>$text</code> e o índice de texto não estão implementados no simulador das caixas deste guia — por isso não há missão sobre busca textual aqui. No seu computador, com o <code>mongod</code> instalado, os dois comandos acima rodam exatamente como nesta saída. Enquanto você estuda pelo navegador, use <code>$regex</code> para treinar busca por trecho (aula <a href="op-regex.html">$regex</a>), sabendo que ele é mais lento e não pontua relevância.</p>
+</div>
+
+<hr>
+
+<h2>9. Versão 3 — paginação e o índice que a lista precisa</h2>
+
+<p>O blog chega a vinte posts e a página inicial precisa mostrar dez. Aí entram <code>limit</code> (cortar) e <code>skip</code> (pular) — os mesmos da aula de leitura, com um agravante: o <code>skip</code> grande fica caro, porque o servidor precisa percorrer os documentos pulados antes de entregar os pedidos.</p>
+
+<pre class="file" data-file="paginacao.js">// página 1
+db.posts.find({ status: "publicado" }).sort({ publicadoEm: -1 }).limit(10)
+
+// página 2 (pula 10 — quanto maior o skip, mais caro)
+db.posts.find({ status: "publicado" }).sort({ publicadoEm: -1 }).skip(10).limit(10)
+
+// página 2 pela data do último post visto (escala melhor)
+db.posts.find({ status: "publicado", publicadoEm: { $lt: ISODate("2024-03-06T12:00:00Z") } })
+  .sort({ publicadoEm: -1 }).limit(10)</pre>
+
+<p>Para o blog de uma loja, <code>skip</code> é perfeitamente aceitável: dez ou vinte páginas, ninguém vai notar. Para um feed com milhares de itens, a terceira forma é a única que se mantém rápida — o índice vai direto ao ponto, e o custo da página não cresce com a profundidade.</p>
+
+<p>E o índice que sustenta as três: filtro por status, ordenação por data.</p>
+
+<pre class="term">loja> db.posts.createIndex({ status: 1, publicadoEm: -1 })
+status_1_publicadoEm_-1</pre>
+
+<p>Igualdade primeiro (<code>status</code>), ordenação depois (<code>publicadoEm</code>), com <code>-1</code> porque a lista é decrescente. Com esse índice, o MongoDB acha os publicados já na ordem certa e para de ler quando chega ao décimo. Sem ele, lê tudo, ordena e corta.</p>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>Três tropeços reais deste projeto. O primeiro tem mensagem; o segundo tem código de erro; o terceiro não tem nada — e é o pior.</p>
+
+<div class="cenario">
+<strong>Erro 1 — buscar em texto sem índice de texto</strong>
+<p>O <code>$text</code> não é um filtro comum: ele depende do índice. Rodar sem o índice criado é erro imediato.</p>
+<pre class="file" data-file="errado1.js">db.salas.find({ $text: { $search: "duvidas" } }).toArray()</pre>
+<pre class="out">text index required for $text query</pre>
+<p>"text index required for $text query" = índice de texto obrigatório para consulta <code>$text</code>. A correção é criar o índice na coleção certa, com os campos de texto desejados:</p>
+<pre class="file" data-file="certo1.js">db.salas.createIndex({ nome: "text" })
+db.salas.find({ $text: { $search: "novidades" } })</pre>
+<p>Cuidado com um detalhe: a consulta acima falhou na coleção <code>salas</code>, que não tem índice de texto — e não na <code>posts</code>, que tem. É comum criar o índice numa coleção e consultar em outra por engano.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — slug repetido</strong>
+<p>Já vimos a mensagem na seção 6, mas vale o diagnóstico completo, porque ela aparece em produção quando menos se espera:</p>
+<pre class="out">E11000 duplicate key error collection: loja.posts index: slug_1 dup key: { slug: "feira-do-centro" }</pre>
+<p>Leia da direita para a esquerda: a chave repetida (<code>slug: "feira-do-centro"</code>), o índice que recusou (<code>slug_1</code>), a coleção (<code>loja.posts</code>) e o código do erro (<code>E11000</code>). A aplicação deve capturar esse código e responder "endereço já em uso", nunca "erro interno". Uma alternativa comum é acrescentar um número ao slug (<code>feira-do-centro-2</code>), mas isso é decisão de produto: o ideal é a Ana escolher outro endereço.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o rascunho na página pública</strong>
+<p>Nenhuma mensagem, nenhum aviso: só uma consulta sem filtro publicando o que ainda não devia.</p>
+<pre class="file" data-file="errado3.js">db.posts.find({}, { titulo: 1, status: 1 })</pre>
+<pre class="out">[
+  { _id: 1, titulo: 'Chegou a coleção de inverno', status: 'publicado' },
+  { _id: 2, titulo: 'Como fazemos serigrafia', status: 'publicado' },
+  { _id: 3, titulo: 'Estaremos na feira do centro', status: 'publicado' },
+  { _id: 4, titulo: 'Ideias para o verão', status: 'rascunho' },
+  { _id: 5, titulo: 'Adesivo do mês: o guarda-chuva', status: 'publicado' }
+]</pre>
+<p>O rascunho está na lista, e o site o exibiria. A correção é o filtro — e o hábito de testar a página pública sem estar logado. Em CMS, os três defeitos mais comuns são: esquecer o filtro de status, ordenar pelo <code>_id</code> em vez da data de publicação e permitir dois posts com o mesmo slug. Todos os três passam nos testes que só olham "a página abriu".</p>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida do CMS</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo</th><th>Tipo</th><th>Por que assim</th></tr>
+<tr><td><code>slug</code></td><td>texto, único</td><td>vira o endereço da página; único por índice</td></tr>
+<tr><td><code>titulo</code></td><td>texto</td><td>aparece na lista e no <code>&lt;title&gt;</code> do site</td></tr>
+<tr><td><code>resumo</code></td><td>texto</td><td>o chamariz da lista; evita carregar o corpo inteiro</td></tr>
+<tr><td><code>tags</code></td><td>lista de textos</td><td>poucas, curtas, sempre lidas com o post</td></tr>
+<tr><td><code>status</code></td><td>texto</td><td>mais de dois estados possíveis no futuro</td></tr>
+<tr><td><code>criadoEm</code></td><td><code>Date</code></td><td>quando o texto nasceu</td></tr>
+<tr><td><code>publicadoEm</code></td><td><code>Date</code> ou ausente</td><td>ausente enquanto é rascunho; define a ordem da lista</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operação</th><th>Comando</th><th>Devolve</th></tr>
+<tr><td>criar rascunho</td><td><code>insertOne({ status: "rascunho", … })</code></td><td><code>insertedId</code></td></tr>
+<tr><td>listar publicados</td><td><code>find({ status: "publicado" }).sort({ publicadoEm: -1 })</code></td><td>lista de posts</td></tr>
+<tr><td>publicar</td><td><code>findOneAndUpdate({ slug, status: "rascunho" }, { $set: … })</code></td><td>o post atualizado ou <code>null</code></td></tr>
+<tr><td>posts de uma tag</td><td><code>find({ tags: { $in: ["inverno"] } })</code></td><td>lista de posts</td></tr>
+<tr><td>contagem por tag</td><td><code>$match</code> + <code>$unwind</code> + <code>$group</code></td><td>uma linha por tag</td></tr>
+<tr><td>busca no texto</td><td><code>find({ $text: { $search: "…" } })</code></td><td>posts com nota de relevância</td></tr>
+<tr><td>página 2</td><td><code>.skip(10).limit(10)</code></td><td>lista de posts</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Índice</th><th>Atende</th><th>Custo</th></tr>
+<tr><td><code>{ slug: 1 }</code> <strong>único</strong></td><td>abrir um post pelo endereço; impedir repetição</td><td>erro <code>E11000</code> a tratar no código</td></tr>
+<tr><td><code>{ status: 1, publicadoEm: -1 }</code></td><td>lista pública, já ordenada</td><td>espaço + escrita</td></tr>
+<tr><td><code>{ tags: 1 }</code></td><td>busca por tag com <code>$in</code></td><td>índice <em>multikey</em>: uma entrada por item da lista</td></tr>
+<tr><td><code>{ titulo: "text", resumo: "text" }</code></td><td>busca textual com pontuação</td><td>um por coleção; analisador em inglês por padrão</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="1"><p class="mc-q">1. Por que a página pública não pode usar <code>db.posts.find({})</code>?</p><label><input type="radio" name="q1"> porque devolve também os rascunhos, que ainda não devem aparecer</label><label><input type="radio" name="q1"> porque o <code>find({})</code> é mais lento que o filtrado</label><label><input type="radio" name="q1"> porque sem filtro o MongoDB dá erro</label><label><input type="radio" name="q1"> porque o <code>_id</code> fica escondido</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que o <code>$unwind: "$tags"</code> faz antes do <code>$group</code>?</p><label><input type="radio" name="q2"> ordena as tags em ordem alfabética</label><label><input type="radio" name="q2"> remove as tags repetidas</label><label><input type="radio" name="q2"> transforma cada item da lista num documento, para contar tag por tag</label><label><input type="radio" name="q2"> soma o número de tags de cada post</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. Você tentou gravar um post com um slug que já existe e recebeu <code>E11000</code>. O que fazer?</p><label><input type="radio" name="q3"> apagar o índice único para o erro parar</label><label><input type="radio" name="q3"> tratar o erro no código e pedir outro endereço (ou escolher um que não exista)</label><label><input type="radio" name="q3"> repetir a inserção até funcionar</label><label><input type="radio" name="q3"> trocar <code>$set</code> por <code>$push</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.posts.createIndex({ slug: 1 }, { <input data-answer="unique">: true })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>CMS é conteúdo no banco: <code>status</code> guarda o estado (rascunho, publicado) e o site filtra por ele.</li>
+  <li>Rascunho simplesmente não tem <code>publicadoEm</code> — campo ausente é informação, não falha.</li>
+  <li>Publicar é <code>$set</code> de status <strong>e</strong> data no mesmo comando, com o status antigo no filtro para não republicar por engano.</li>
+  <li>O slug é o endereço do post; índice <code>unique</code> é o que garante que dois posts não colidam.</li>
+  <li>Lista pública: <code>find({ status: "publicado" }).sort({ publicadoEm: -1 })</code> — filtro e ordem, sempre juntos.</li>
+  <li>Consultar sem filtro de status vaza o rascunho, e nenhuma mensagem avisa: teste a página pública deslogado.</li>
+  <li><code>$unwind</code> abre a lista de tags; sem ele, o <code>$group</code> agrupa pela combinação e todo grupo fica com 1.</li>
+  <li><code>$in</code> acha posts por tag; <code>$text</code> acha palavra no texto, com nota de relevância e exigência de índice.</li>
+  <li><code>skip</code> serve para blog pequeno; paginar por data escala em feed grande.</li>
+  <li>Índice composto de lista: <code>{ status: 1, publicadoEm: -1 }</code> — igualdade primeiro, ordenação depois.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -380,8 +380,8 @@ Proj: {}
 <tr><td><code>$search: "\"frase exata\""</code></td><td>as palavras juntas, nessa ordem</td></tr>
 <tr><td><code>$search: "termo -outro"</code></td><td>com o termo e sem o outro</td></tr>
 <tr><td><code>{ $meta: "textScore" }</code></td><td>a nota de relevância, na projeção</td></tr>
-<tr><td><code>sort({ nota: { $meta: "textScore" } })</code></td><td>ordena do mais relevante ao menos</td></tr>
-<tr><td><code>dropIndex("titulo_text_texto_text")</code></td><td>apaga o índice de texto pelo nome</td></tr>
+<tr><td><code>sort</code></td><td>com <code>{ nota: { $meta: "textScore" } }</code>: ordena do mais relevante ao menos</td></tr>
+<tr><td><code>dropIndex</code></td><td>apaga o índice pelo nome, por exemplo <code>dropIndex("titulo_text_texto_text")</code></td></tr>
 </table>
 </div>
 

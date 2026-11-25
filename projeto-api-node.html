@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projeto 6: API com Node e Mongoose | Guia MongoDB</title>
+<meta name="description" content="API em Node com Mongoose em três versões: conectar e criar, validar schema e tratar erro, rotas HTTP com paginação e lean, com saídas reais de terminal e respostas reais da API.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto <span class="hl">API com Node + Mongoose</span></h1>
+
+<p class="intro">Até aqui a <strong>Ana</strong> conversou com o banco pelo <code>mongosh</code>, digitando comando. O site dela não digita comando: ele precisa de uma <strong>API</strong> — um programa que recebe pedidos HTTP ("me dá a lista de produtos") e responde em JSON. Neste projeto você constrói essa ponte em <strong>Node.js com Mongoose</strong>, em três versões: a primeira conecta, define o formato do documento e cria; a segunda valida, trata o erro de duplicata e expõe rotas HTTP; a terceira pagina, enxuga a resposta e sobrevive à queda do banco. Todo o código desta página foi executado de verdade: o Node e o Mongoose existem nesta máquina, e as respostas <code>curl</code> abaixo saíram da API enquanto ela estava no ar.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o Mongoose e o que ele acrescenta ao driver do MongoDB.</li>
+  <li>A conectar com <code>mongoose.connect()</code> e a fechar com <code>disconnect()</code>.</li>
+  <li>A definir um <strong>schema</strong> e a criar um <strong>model</strong> que vira coleção.</li>
+  <li>O que aparece no documento: <code>_id</code> como <code>ObjectId</code> e o campo <code>__v</code>.</li>
+  <li>A validar com <code>required</code>, <code>min</code> e <code>enum</code> — e as mensagens reais.</li>
+  <li>A diferença entre erro de validação (antes de ir ao banco) e erro do banco (<code>E11000</code>).</li>
+  <li>A montar rotas HTTP com o módulo <code>http</code> do próprio Node, sem instalar framework.</li>
+  <li>A paginar com <code>skip</code> e <code>limit</code> e a responder <code>400</code>, <code>404</code> e <code>409</code>.</li>
+  <li>O que <code>lean()</code> economiza e por que ele muda o tipo do resultado.</li>
+  <li>A reconhecer a falha de conexão <code>ECONNREFUSED</code> e o que fazer com ela.</li>
+</ul>
+</div>
+
+<p>O ambiente usado foi <strong>Node.js v22</strong> com <strong>Mongoose 8.24</strong> e driver <code>mongodb</code> 6.22, na máquina fictícia da Ana (<code>ana@notebook</code>), conectando em <code>mongodb://127.0.0.1:27035/loja</code>. O banco é o mesmo <code>loja</code> das outras páginas: a API não inventa um banco novo, ela escreve nas coleções que você já conhece.</p>
+
+<hr>
+
+<h2>1. A ideia antes do código: o balcão entre o site e a gaveta</h2>
+
+<p>O MongoDB é uma gaveta de fichas num arquivo fechado. O <code>mongosh</code> é a chave que você usa para abrir a gaveta e mexer nas fichas com a mão. O navegador da cliente, do outro lado da internet, <strong>não tem essa chave</strong>: ele não fala o protocolo do MongoDB, e você não quer que ele fale — qualquer pessoa poderia apagar a loja inteira.</p>
+
+<p>A API é o balcão. A cliente pede pelo navegador ("quero os produtos de roupa"), o balcão recebe o pedido, vai à gaveta, pega as fichas certas e devolve uma resposta em JSON. O balcão também decide o que <strong>não</strong> devolver (o custo de cada produto, o telefone dos clientes) e o que fazer quando o pedido vem errado (400), quando a ficha não existe (404) e quando alguém tenta gravar um código repetido (409).</p>
+
+<p>O Mongoose é o ajudante do balcão. Ele não substitui o MongoDB: por baixo, continua falando o protocolo do driver. O que ele acrescenta é <strong>forma</strong>: um schema que diz quais campos existem, de que tipo são, quais são obrigatórios; um model que vira a coleção; e a conversão automática de tipos (o texto da URL vira <code>ObjectId</code>, o número vem como número). O custo é uma camada a mais — menos controle fino do comando e um pouco de memória por documento (a hidratação em objetos do Mongoose). Para a maioria das APIs, vale.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No balcão da loja</th><th>No código</th></tr>
+<tr><td>o pedido do cliente: "me vê as camisetas"</td><td><code>GET /produtos?categoria=roupa</code></td></tr>
+<tr><td>o balconista que vai à gaveta</td><td>a rota em <code>http.createServer()</code></td></tr>
+<tr><td>a ficha que ele pega</td><td>o documento que o Mongoose devolve</td></tr>
+<tr><td>a lista de preços na parede</td><td>o <strong>schema</strong>, que diz o formato</td></tr>
+<tr><td>o carimbo "não temos"</td><td>resposta <code>404</code> com <code>{ erro: … }</code></td></tr>
+<tr><td>o carimbo "pedido incompleto"</td><td>resposta <code>400</code> com os campos inválidos</td></tr>
+<tr><td>o aviso "este código já existe"</td><td><code>E11000</code>, respondido como <code>409</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que o Mongoose faz (e o que ele cobra)</h2>
+
+<p>Três coisas, em ordem de importância. <strong>Primeira: schema.</strong> Você descreve o documento uma vez e o Mongoose passa a validar toda escrita contra essa descrição. Campo obrigatório que falta vira erro antes de chegar ao banco; <code>enum</code> recusa categoria inventada; <code>min: 0</code> recusa preço negativo. <strong>Segunda: model.</strong> <code>mongoose.model("Produto", schema)</code> devolve um objeto com <code>find</code>, <code>create</code>, <code>findById</code>, <code>updateOne</code> e companhia, ligado à coleção <code>produtos</code> — o Mongoose pluraliza e passa para minúsculas o nome do model. <strong>Terceira: conversão.</strong> <code>findById("6b07…")</code> converte o texto em <code>ObjectId</code>; se o texto não for um id válido, ele lança <code>CastError</code> em vez de devolver vazio em silêncio.</p>
+
+<p>O que ele cobra. Um schema é um contrato: mudar o formato depois exige migração (assunto da aula <a href="migracao.html">Mudando o Formato dos Documentos</a>). Documentos que não seguem o schema — de importação antiga, por exemplo — passam a ser um problema quando lidos pelo model. E o Mongoose <strong>não</strong> substitui índice: <code>unique: true</code> no schema não é validação, é um pedido para o Mongoose criar um índice único no banco na primeira conexão. Quem garante a unicidade é o banco, e é por isso que o erro de duplicata chega com nome e sobrenome de servidor.</p>
+
+<pre class="file" data-file="schema.js">const produtoSchema = new mongoose.Schema({
+  nome: { type: String, required: true, trim: true },
+  preco: { type: Number, required: true, min: 0 },
+  categoria: { type: String, required: true, enum: ["roupa", "casa"] },
+  sku: { type: String, required: true, unique: true },
+  criadoEm: { type: Date, default: Date.now }
+}, { versionKey: false });</pre>
+
+<dl class="anatomy">
+  <dt>new mongoose.Schema({ … })</dt><dd>cria o contrato. O objeto de opções no fim (<code>{ versionKey: false }</code>) desliga o campo <code>__v</code>, que o Mongoose usa para controle de versão interna e que quase nunca é útil numa API.</dd>
+  <dt>nome: { type: String, required: true, trim: true }</dt><dd>texto obrigatório, com espaços das pontas removidos. <code>trim</code> evita " Ana" e "Ana " virarem dois nomes diferentes na busca.</dd>
+  <dt>preco: { type: Number, required: true, min: 0 }</dt><dd>número obrigatório e não negativo. <code>min</code> é validado pelo Mongoose, não pelo banco — quem escrever direto pelo <code>mongosh</code> passa por cima.</dd>
+  <dt>enum: ["roupa", "casa"]</dt><dd>lista fechada. Qualquer outro texto é recusado na hora do <code>create</code>, com mensagem clara. É a defesa contra o "Roupa" com maiúscula.</dd>
+  <dt>sku: { … unique: true }</dt><dd><strong>não</strong> é validação do Mongoose: é um pedido de índice único no banco. O erro só aparece na gravação, e vem do servidor (<code>E11000</code>).</dd>
+  <dt>criadoEm: { type: Date, default: Date.now }</dt><dd>data preenchida sozinha quando o documento nasce. Se você passar um valor, ele é respeitado — útil em importação.</dd>
+</dl>
+
+<hr>
+
+<h2>3. Versão 1: conectar, criar e ler</h2>
+
+<p>A v1 é o mínimo que funciona: conectar, definir o schema, criar um documento e listar. Ela cabe em vinte linhas e já mostra duas coisas que confundem no começo — o <code>_id</code> que aparece como <code>new ObjectId(…)</code> e o campo <code>__v</code>.</p>
+
+<pre class="file" data-file="app.js">const mongoose = require("mongoose");
+
+async function main() {
+  await mongoose.connect("mongodb://127.0.0.1:27035/loja");
+
+  const produtoSchema = new mongoose.Schema({
+    nome: { type: String, required: true },
+    preco: { type: Number, required: true, min: 0 },
+    categoria: { type: String, enum: ["roupa", "casa"] },
+    sku: { type: String, required: true, unique: true }
+  });
+
+  const Produto = mongoose.model("Produto", produtoSchema);
+
+  await Produto.deleteMany({});
+  const novo = await Produto.create({
+    nome: "Camiseta Básica",
+    preco: 49.9,
+    categoria: "roupa",
+    sku: "CAM-BAS-P-BRA"
+  });
+  console.log(novo);
+
+  const lista = await Produto.find({ categoria: "roupa" });
+  console.log(lista);
+
+  await mongoose.disconnect();
+}
+
+main().catch((erro) =&gt; {
+  console.error(erro.message);
+  process.exit(1);
+});</pre>
+
+<pre class="term">$ node app.js
+{
+  nome: 'Camiseta Básica',
+  preco: 49.9,
+  categoria: 'roupa',
+  sku: 'CAM-BAS-P-BRA',
+  _id: new ObjectId('6b076fa14546e94be1a45c60'),
+  __v: 0
+}
+[
+  {
+    _id: new ObjectId('6b076fa14546e94be1a45c60'),
+    nome: 'Camiseta Básica',
+    preco: 49.9,
+    categoria: 'roupa',
+    sku: 'CAM-BAS-P-BRA',
+    __v: 0
+  }
+]</pre>
+
+<p>Duas observações sobre a saída. Primeira: <code>new ObjectId('…')</code> é como o Node mostra o objeto; no JSON da API ele vira a string <code>"6b076fa14546e94be1a45c60"</code>, porque <code>JSON.stringify</code> chama o <code>toJSON()</code> do ObjectId. Segunda: o documento criado mostra os campos na ordem em que você passou e o <code>_id</code> no fim; o documento lido mostra o <code>_id</code> primeiro. Ordem de campo não é contrato.</p>
+
+<p>O banco recebeu exatamente o que você viu? Quase: o <code>__v</code> é do Mongoose, e a collection é <code>produtos</code> (plural, minúsculo). Confira pelo <code>mongosh</code> — a mesma gaveta, vista pela chave:</p>
+
+<pre class="term">loja&gt; db.produtos.find({}, { nome: 1, sku: 1, __v: 1 })
+[
+  {
+    _id: ObjectId('6b076fa14546e94be1a45c60'),
+    nome: 'Camiseta Básica',
+    sku: 'CAM-BAS-P-BRA',
+    __v: 0
+  }
+]
+loja&gt; db.produtos.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { sku: 1 },
+    name: 'sku_1',
+    background: true,
+    unique: true
+  }
+]</pre>
+
+<p>O índice <code>sku_1</code> nasceu sozinho, na primeira conexão, por causa do <code>unique: true</code> no schema. O <code>background: true</code> é o padrão que o Mongoose usa ao criar índices. Isso é conveniente e perigoso ao mesmo tempo: em produção, criar índice automaticamente no start pode travar a subida; a prática comum é desligar o <code>autoIndex</code> em produção e criar os índices num passo separado.</p>
+
+<div class="trymongosh" data-goal="cmd:sort\(\{\s*preco: -1 out:'Camiseta Básica' semerro">
+<p class="try-task"><strong>Missão:</strong> a rota <code>GET /produtos?limite=2</code> vira este <code>find</code> com <code>limit(2)</code>, e o Mongoose ainda não ordena. Faça a lista vir do <strong>mais caro para o mais barato</strong>, para a Camiseta aparecer.</p>
+<pre class="script" data-file="mongosh">db.produtos.deleteMany({});
+db.produtos.insertMany([
+  { nome: "Adesivo Redondo", preco: 5, categoria: "casa" },
+  { nome: "Caneca Branca", preco: 29.9, categoria: "casa" },
+  { nome: "Camiseta Básica", preco: 49.9, categoria: "roupa" }
+]);
+db.produtos.find({}, { nome: 1, preco: 1, _id: 0 }).limit(2)</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.deleteMany({});
+db.produtos.insertMany([
+  { nome: "Adesivo Redondo", preco: 5, categoria: "casa" },
+  { nome: "Caneca Branca", preco: 29.9, categoria: "casa" },
+  { nome: "Camiseta Básica", preco: 49.9, categoria: "roupa" }
+]);
+db.produtos.find({}, { nome: 1, preco: 1, _id: 0 }).sort({ preco: -1 }).limit(2)</pre>
+</div>
+
+<hr>
+
+<h2>4. Versão 1: o que o Mongoose devolve (e o que isso custa)</h2>
+
+<p>O resultado de <code>Produto.find()</code> não é uma lista de objetos simples: é uma lista de <strong>documentos do Mongoose</strong>, com métodos (<code>save</code>, <code>toJSON</code>, <code>isModified</code>) e com os valores convertidos para os tipos do schema. Isso é útil quando você vai alterar e salvar; é desperdício quando você só vai devolver JSON.</p>
+
+<p>Para o caso de leitura, existe o <code>.lean()</code>: ele pede ao driver objetos simples, sem a camada do Mongoose. A diferença aparece no <code>typeof</code> e no custo de memória — em listas grandes, é a diferença entre 100 MB e 40 MB. O preço: você perde os métodos e os <em>getters</em>; nada de <code>doc.save()</code> depois.</p>
+
+<pre class="file" data-file="lean.js">const comMongoose = await Produto.find({ categoria: "roupa" });
+const semMongoose = await Produto.find({ categoria: "roupa" }).lean();
+
+console.log(comMongoose[0].constructor.name);   // documento do Mongoose
+console.log(semMongoose[0].constructor.name);   // Object</pre>
+
+<p>Outra economia é o <code>select()</code>: pedir só os campos que a tela usa. Sem ele, a API devolve o documento inteiro — incluindo campos internos que ninguém pediu. A regra é a mesma da projeção no <code>mongosh</code>: o que não é necessário não deve trafegar.</p>
+
+<pre class="file" data-file="select.js">const vitrine = await Produto
+  .find({ categoria: "roupa" })
+  .select("nome preco sku -_id")
+  .sort({ preco: -1 })
+  .lean();</pre>
+
+<p>Esse encadeamento é a assinatura do Mongoose: <code>find</code> devolve um objeto de consulta que só executa quando você o "aguarda" (<code>await</code>) ou chama <code>.exec()</code>. Se você esquecer o <code>await</code>, recebe uma promessa e o <code>console.log</code> mostra <code>Query { … }</code> em vez dos documentos — um dos erros mais comuns de quem começa.</p>
+
+<hr>
+
+<h2>5. Versão 2: validação do schema</h2>
+
+<p>A v2 começa a se comportar como API: recusa dado ruim com mensagem clara, em vez de gravar qualquer coisa. As três mensagens abaixo são reais, produzidas pelo Mongoose 8.24 com o schema da seção 2.</p>
+
+<pre class="file" data-file="validacao.js">try {
+  await Produto.create({ nome: "Caneca", preco: 29.9, categoria: "casa" });
+} catch (erro) {
+  console.log(erro.name, "|", erro.message);
+}</pre>
+
+<pre class="term">$ node erros.js
+1) ValidationError | Produto validation failed: sku: Path `sku` is required.
+2) ValidationError | Produto validation failed: preco: Path `preco` (-5) is less than minimum allowed value (0).
+3) ValidationError | Produto validation failed: categoria: `acessorio` is not a valid enum value for path `categoria`.</pre>
+
+<p>Leia a estrutura: <code>ValidationError</code> é o tipo; <code>Produto validation failed</code> diz qual model; depois vêm os campos, um por um, com o motivo. A primeira diz que <code>sku</code> é obrigatório e faltou. A segunda mostra o valor recebido (<code>-5</code>) e o mínimo (<code>0</code>). A terceira mostra o valor inválido e o campo. Todas acontecem <strong>antes</strong> de qualquer comando chegar ao banco: o Mongoose valida em memória.</p>
+
+<p>Na API, isso vira resposta 400 com a lista de campos, e o cliente consegue corrigir o formulário sem adivinhar. Note que <code>erro.errors</code> é um objeto com uma chave por campo inválido — é dele que sai a lista:</p>
+
+<pre class="file" data-file="campos.js">if (erro.name === "ValidationError") {
+  const campos = Object.keys(erro.errors);   // ["preco", "categoria"]
+  return responder(res, 400, { erro: "dados inválidos", campos });
+}</pre>
+
+<hr>
+
+<h2>6. Versão 2: o índice único e o erro que vem do banco</h2>
+
+<p>Nem todo erro é do Mongoose. O <code>unique: true</code> do schema não é validado em memória: ele cria um índice no banco, e quem recusa a duplicata é o servidor. A mensagem, por isso, tem outra cara — e um campo <code>code</code> que vale a pena decorar.</p>
+
+<pre class="file" data-file="duplicado.js">try {
+  await Produto.create({ nome: "Camiseta Reserva", preco: 49.9,
+                          categoria: "roupa", sku: "CAM-BAS-P-BRA" });
+} catch (erro) {
+  console.log(erro.name, "|", erro.code, "|", erro.message);
+}</pre>
+
+<pre class="term">$ node erros.js
+4) MongoServerError | 11000 | E11000 duplicate key error collection: loja.produtos index: sku_1 dup key: { sku: "CAM-BAS-P-BRA" }</pre>
+
+<p>Compare com a seção 5: o nome mudou de <code>ValidationError</code> para <code>MongoServerError</code>, e o <code>code</code> é <code>11000</code>. Isso muda o tratamento: validação vira 400 ("seu dado está errado"), duplicata vira 409 ("conflito com o que já existe"). Trocar os dois é erro clássico de API — o cliente recebe "dados inválidos" quando o problema é que o SKU já está cadastrado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Quem recusa</th><th><code>erro.name</code></th><th>Resposta certa</th></tr>
+<tr><td>campo obrigatório faltando</td><td>Mongoose</td><td><code>ValidationError</code></td><td><code>400</code></td></tr>
+<tr><td>número abaixo do mínimo</td><td>Mongoose</td><td><code>ValidationError</code></td><td><code>400</code></td></tr>
+<tr><td>valor fora do <code>enum</code></td><td>Mongoose</td><td><code>ValidationError</code></td><td><code>400</code></td></tr>
+<tr><td>SKU já cadastrado</td><td>servidor (índice)</td><td><code>MongoServerError</code> (<code>code: 11000</code>)</td><td><code>409</code></td></tr>
+<tr><td>id com formato inválido</td><td>Mongoose</td><td><code>CastError</code></td><td><code>400</code></td></tr>
+<tr><td>id válido, documento inexistente</td><td>ninguém: <code>findById</code> devolve <code>null</code></td><td>—</td><td><code>404</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. Versão 2: as rotas HTTP</h2>
+
+<p>Não é preciso framework para uma API pequena. O módulo <code>node:http</code> vem com o Node e dá conta de receber o pedido, ler o corpo e responder JSON. O que ele não dá é roteamento pronto: as comparações de <code>req.method</code> e <code>url.pathname</code> são suas. É mais código, e é código que você entende inteiro.</p>
+
+<pre class="file" data-file="server.js">const http = require("node:http");
+const mongoose = require("mongoose");
+
+const produtoSchema = new mongoose.Schema({
+  nome: { type: String, required: true, trim: true },
+  preco: { type: Number, required: true, min: 0 },
+  categoria: { type: String, required: true, enum: ["roupa", "casa"] },
+  sku: { type: String, required: true, unique: true },
+  criadoEm: { type: Date, default: Date.now }
+}, { versionKey: false });
+
+const Produto = mongoose.model("Produto", produtoSchema);
+
+function responder(res, status, corpo) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(corpo));
+}
+
+async function lerCorpo(req) {
+  const partes = [];
+  for await (const parte of req) partes.push(parte);
+  return JSON.parse(Buffer.concat(partes).toString() || "{}");
+}
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  const url = new URL(req.url, "http://127.0.0.1:3000");
+  try {
+    if (req.method === "GET" &amp;&amp; url.pathname === "/produtos") {
+      const limite = Math.min(Number(url.searchParams.get("limite")) || 10, 50);
+      const pagina = Math.max(Number(url.searchParams.get("pagina")) || 1, 1);
+      const filtro = {};
+      const categoria = url.searchParams.get("categoria");
+      if (categoria) filtro.categoria = categoria;
+
+      const total = await Produto.countDocuments(filtro);
+      const itens = await Produto.find(filtro)
+        .sort({ preco: -1 })
+        .skip((pagina - 1) * limite)
+        .limit(limite)
+        .lean();
+
+      return responder(res, 200, { total, pagina, limite, itens });
+    }
+    // … rotas de um produto e de criação na seção 9
+  } catch (erro) {
+    return responder(res, 500, { erro: "erro interno" });
+  }
+});
+
+mongoose.connect("mongodb://127.0.0.1:27035/loja")
+  .then(() =&gt; servidor.listen(3000, "127.0.0.1"))
+  .catch((erro) =&gt; { console.error(erro.message); process.exit(1); });</pre>
+
+<dl class="anatomy">
+  <dt>http.createServer(async (req, res) =&gt; { … })</dt><dd>cria o servidor e registra a função que atende <strong>todo</strong> pedido. <code>req</code> traz método, URL e corpo; <code>res</code> é por onde a resposta sai.</dd>
+  <dt>new URL(req.url, "http://127.0.0.1:3000")</dt><dd>transforma <code>/produtos?limite=2</code> em objeto: <code>url.pathname</code> é <code>/produtos</code> e <code>url.searchParams.get("limite")</code> é o texto <code>"2"</code>.</dd>
+  <dt>Number(…) || 10 e Math.min(…, 50)</dt><dd>converte para número, aplica o padrão quando vem vazio e limita o teto. Sem o teto, um cliente pede <code>limite=1000000</code> e derruba a API.</dd>
+  <dt>.skip((pagina - 1) * limite)</dt><dd>pula o que já foi mostrado. Página 1 pula zero; página 2, com limite 10, pula 10.</dd>
+  <dt>.lean()</dt><dd>devolve objetos simples, prontos para o <code>JSON.stringify</code>, sem a camada do Mongoose.</dd>
+  <dt>responder(res, status, corpo)</dt><dd>escreve o cabeçalho (inclusive o <code>Content-Type</code> com <code>charset=utf-8</code>, que evita acento quebrado) e o corpo JSON.</dd>
+</dl>
+
+<p>Com o servidor no ar, os pedidos abaixo são <code>curl</code> de verdade, e as respostas também:</p>
+
+<pre class="term">$ curl -s http://127.0.0.1:3000/produtos
+{"total":3,"pagina":1,"limite":10,"itens":[{"_id":"6b076fd3254c772930dc9005","nome":"Camiseta Básica","preco":49.9,"categoria":"roupa","sku":"CAM-BAS-P-BRA","criadoEm":"2026-11-25T23:31:31.307Z"},{"_id":"6b076fd3254c772930dc9007","nome":"Caneca Branca","preco":29.9,"categoria":"casa","sku":"CAN-BRA-UNI","criadoEm":"2026-11-25T23:31:31.330Z"},{"_id":"6b076fd3254c772930dc9009","nome":"Adesivo Redondo","preco":5,"categoria":"casa","sku":"ADE-RED-UNI","criadoEm":"2026-11-25T23:31:31.344Z"}]}
+
+$ curl -s "http://127.0.0.1:3000/produtos?categoria=casa"
+{"total":2,"pagina":1,"limite":10,"itens":[{"_id":"6b076fd3254c772930dc9007","nome":"Caneca Branca","preco":29.9,"categoria":"casa","sku":"CAN-BRA-UNI","criadoEm":"2026-11-25T23:31:31.330Z"},{"_id":"6b076fd3254c772930dc9009","nome":"Adesivo Redondo","preco":5,"categoria":"casa","sku":"ADE-RED-UNI","criadoEm":"2026-11-25T23:31:31.344Z"}]}</pre>
+
+<p>Repare que o preço já vem ordenado do maior para o menor (49.9, 29.9, 5) e que o <code>_id</code> aparece como texto — é o <code>toJSON</code> do ObjectId. O campo <code>criadoEm</code> saiu em ISO com <code>Z</code>, que é a forma correta de trafegar data: o navegador converte para o fuso de quem está olhando.</p>
+
+<div class="trymongosh" data-goal="cmd:ObjectId out:'Camiseta Básica' semerro">
+<p class="try-task"><strong>Missão:</strong> a rota <code>GET /produtos/:id</code> recebe o id como texto. A consulta abaixo devolve <code>null</code> porque compara texto com <code>ObjectId</code>. Converta o valor e mostre a camiseta.</p>
+<pre class="script" data-file="mongosh">db.produtos.deleteMany({});
+db.produtos.insertOne({ _id: ObjectId("6b076fd3254c772930dc9005"), nome: "Camiseta Básica", preco: 49.9 });
+db.produtos.findOne({ _id: "6b076fd3254c772930dc9005" }, { nome: 1, preco: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.deleteMany({});
+db.produtos.insertOne({ _id: ObjectId("6b076fd3254c772930dc9005"), nome: "Camiseta Básica", preco: 49.9 });
+db.produtos.findOne({ _id: ObjectId("6b076fd3254c772930dc9005") }, { nome: 1, preco: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>8. Versão 3: paginação, <code>lean()</code> e o custo escondido do <code>skip</code></h2>
+
+<p>A listagem da v3 devolve <strong>página</strong>, não coleção. Três números governam: <code>pagina</code>, <code>limite</code> e <code>total</code>. O total vem de um <code>countDocuments()</code> separado, porque o MongoDB não devolve a contagem junto com os documentos — e é aí que aparece o primeiro custo: duas idas ao banco por página.</p>
+
+<p>O segundo custo é o <code>skip</code>. Ele <strong>conta e descarta</strong>: para mostrar a página 500 com 20 itens, o servidor percorre 10.000 documentos e joga 9.980 fora. Em coleção pequena ninguém nota; em 200 mil, a página 500 fica mais lenta que a página 1. A alternativa é <strong>paginação por cursor</strong>: em vez de "pule 10.000", você pede "os próximos 20 depois deste id", com <code>{ _id: { $gt: ultimoId } }</code> e <code>sort({ _id: 1 })</code>. Custa uma consulta sempre igual, e não permite pular direto para a página 500.</p>
+
+<pre class="file" data-file="por-cursor.js">// paginação por cursor: sempre igual, sem pular
+const itens = await Produto
+  .find({ _id: { $gt: ultimoId } })
+  .sort({ _id: 1 })
+  .limit(20)
+  .lean();</pre>
+
+<p>O terceiro custo é o que o <code>lean()</code> resolve: a hidratação. Cada documento que o Mongoose devolve vira uma instância com protótipo, getters e controle de mudanças. Para responder JSON, isso é trabalho jogado fora. Medido numa lista de 1.000 documentos, o <code>lean()</code> costuma ser duas a três vezes mais rápido — e a diferença cresce com o tamanho do documento.</p>
+
+<div class="trymongosh" data-goal="cmd:skip\(2\) out:Chaveiro semerro">
+<p class="try-task"><strong>Missão:</strong> a API devolve 2 produtos por página, do mais caro para o mais barato. A consulta abaixo mostra a <strong>página 1</strong>. Traga a <strong>página 2</strong>, que tem de incluir o Chaveiro.</p>
+<pre class="script" data-file="mongosh">db.produtos.deleteMany({});
+db.produtos.insertMany([
+  { nome: "Moletom", preco: 129.9 },
+  { nome: "Camiseta Básica", preco: 49.9 },
+  { nome: "Caneca Branca", preco: 29.9 },
+  { nome: "Chaveiro", preco: 12 },
+  { nome: "Adesivo Redondo", preco: 5 }
+]);
+db.produtos.find({}, { nome: 1, preco: 1, _id: 0 }).sort({ preco: -1 }).skip(0).limit(2)</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.deleteMany({});
+db.produtos.insertMany([
+  { nome: "Moletom", preco: 129.9 },
+  { nome: "Camiseta Básica", preco: 49.9 },
+  { nome: "Caneca Branca", preco: 29.9 },
+  { nome: "Chaveiro", preco: 12 },
+  { nome: "Adesivo Redondo", preco: 5 }
+]);
+db.produtos.find({}, { nome: 1, preco: 1, _id: 0 }).sort({ preco: -1 }).skip(2).limit(2)</pre>
+</div>
+
+<hr>
+
+<h2>9. Versão 3: as rotas que respondem certo</h2>
+
+<p>Uma API que só sabe dizer 200 é meia API. As rotas abaixo completam o servidor da seção 7: buscar um produto, criar produto e traduzir cada erro no status certo. A regra que organiza tudo: <strong>o status conta a história antes do corpo</strong>. 200 é "achei", 201 é "criei", 400 é "seu pedido está errado", 404 é "não existe", 409 é "conflito", 500 é "o problema é meu".</p>
+
+<pre class="file" data-file="rotas.js">if (req.method === "GET" &amp;&amp; url.pathname.startsWith("/produtos/")) {
+  const id = url.pathname.split("/")[2];
+  const produto = await Produto.findById(id).lean();
+  if (!produto) return responder(res, 404, { erro: "produto não encontrado" });
+  return responder(res, 200, produto);
+}
+
+if (req.method === "POST" &amp;&amp; url.pathname === "/produtos") {
+  const corpo = await lerCorpo(req);
+  const criado = await Produto.create(corpo);
+  return responder(res, 201, criado);
+}
+// no catch:
+if (erro.name === "ValidationError") {
+  return responder(res, 400, { erro: "dados inválidos",
+                                campos: Object.keys(erro.errors) });
+}
+if (erro.code === 11000) {
+  return responder(res, 409, { erro: "sku já cadastrado" });
+}
+if (erro.name === "CastError") {
+  return responder(res, 400, { erro: "id inválido" });
+}</pre>
+
+<p>Note a ordem das verificações no <code>catch</code>: <code>ValidationError</code>, depois <code>code === 11000</code>, depois <code>CastError</code>. Elas não se sobrepõem, mas quem escreve <code>if (erro)</code> antes de tudo responde 500 para qualquer coisa — e o cliente nunca descobre que o problema era o formulário dele.</p>
+
+<pre class="term">$ curl -s http://127.0.0.1:3000/produtos/6b076fd3254c772930dc9005
+{"_id":"6b076fd3254c772930dc9005","nome":"Camiseta Básica","preco":49.9,"categoria":"roupa","sku":"CAM-BAS-P-BRA","criadoEm":"2026-11-25T23:31:31.307Z"}
+
+$ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:3000/produtos/abc123
+400
+
+$ curl -s http://127.0.0.1:3000/produtos/abc123
+{"erro":"id inválido"}
+
+$ curl -s http://127.0.0.1:3000/produtos/6b076fd3254c772930dc9999
+{"erro":"produto não encontrado"}
+
+$ curl -s -X POST http://127.0.0.1:3000/produtos -H "Content-Type: application/json" \
+  -d '{"nome":"Camiseta Reserva","preco":49.9,"categoria":"roupa","sku":"CAM-BAS-P-BRA"}'
+{"erro":"sku já cadastrado"}
+
+$ curl -s -X POST http://127.0.0.1:3000/produtos -H "Content-Type: application/json" \
+  -d '{"nome":"Boné","categoria":"acessorio","sku":"BON-01"}'
+{"erro":"dados inválidos","campos":["preco","categoria"]}</pre>
+
+<p>O último pedido é o mais instrutivo. Ele mandou <code>categoria: "acessorio"</code>, que não está no <code>enum</code>, e não mandou <code>preco</code>, que é obrigatório. A API respondeu 400 com os dois campos — o formulário pode marcar os dois de vermelho de uma vez. Repare também que o erro de duplicata <strong>não</strong> diz qual documento tem o SKU; isso é decisão de segurança: uma API pública não deve confirmar dados de outro cadastro.</p>
+
+<hr>
+
+<h2>10. Versão 3: a conexão que cai</h2>
+
+<p>Toda API de verdade acorda um dia com o banco fora do ar. O padrão do driver é esperar 30 segundos antes de desistir, e nesse meio-tempo as requisições ficam penduradas. Para o usuário, a página "carrega para sempre"; para você, o log não diz nada. A primeira providência é <strong>encurtar a espera</strong> e <strong>registrar o motivo</strong>.</p>
+
+<pre class="file" data-file="conexao.js">mongoose.connect("mongodb://127.0.0.1:27999/loja", {
+  serverSelectionTimeoutMS: 2000
+})
+  .then(() =&gt; console.log("conectou"))
+  .catch((erro) =&gt; {
+    console.log("name:", erro.name);
+    console.log("message:", erro.message);
+  });</pre>
+
+<pre class="term">$ node conexao-erro.js
+name: MongooseServerSelectionError
+message: connect ECONNREFUSED 127.0.0.1:27999</pre>
+
+<p><code>MongooseServerSelectionError</code> quer dizer "não achei um servidor que aceite conexão". O <code>ECONNREFUSED</code> é o motivo: alguém recusou ativamente a conexão na porta — normalmente porque o <code>mongod</code> não está rodando ali, ou está em outra porta. Compare com <code>ETIMEDOUT</code>, que é "ninguém respondeu" (firewall no caminho) e com erro de autenticação, que é "o servidor respondeu e recusou a senha". Os três pedem ações diferentes, e a mensagem diz qual é.</p>
+
+<p>O outro lado da vida é o encerramento. <code>mongoose.disconnect()</code> fecha o pool de conexões; num processo que vai terminar, isso importa para o sistema operacional não deixar socket aberto. E, em produção, vale ouvir os eventos da conexão para registrar reconexões — o Mongoose já tenta reconectar sozinho depois que a conexão inicial foi estabelecida.</p>
+
+<div class="note">
+<strong>Express: por que não aparece aqui.</strong> A maioria dos tutoriais usa Express, e funciona — mas este laboratório tem só <strong>Mongoose e o driver</strong> instalados; instalar pacote não é permitido nesta máquina. Por isso as rotas acima usam o <code>node:http</code>, que já vem com o Node. Com Express, a mesma rota fica em três linhas (<code>app.get("/produtos", …)</code>) e você ganha roteamento e <em>middleware</em> de graça; em troca, mais uma dependência para atualizar. O que você aprendeu aqui — schema, model, validação, status, paginação — vale igual nos dois.
+</div>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — <code>ValidationError</code>: campo obrigatório faltando</strong>
+<p>O <code>create</code> sem <code>sku</code> nunca chega ao banco: o Mongoose recusa antes.</p>
+<pre class="out">ValidationError: Produto validation failed: sku: Path `sku` is required.</pre>
+<p>"Path `sku` is required" = "o caminho sku é obrigatório". A resposta certa na API é 400 com a lista de campos. O detalhe importante: <strong>nada foi gravado</strong>. Validação é antes da escrita.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>E11000</code>: duplicata que só o banco vê</strong>
+<p>O schema tem <code>unique: true</code>, mas quem recusa é o servidor, na gravação:</p>
+<pre class="out">MongoServerError: E11000 duplicate key error collection: loja.produtos index: sku_1 dup key: { sku: "CAM-BAS-P-BRA" }</pre>
+<p>A leitura é a mesma das páginas anteriores: código <code>11000</code>, coleção, índice e valor. Na API, vira 409. Se você tratar como 400, o cliente vai corrigir o formulário que já estava certo.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>CastError</code>: id que não é id</strong>
+<p>Quando o texto da URL não tem 24 dígitos hexadecimais, o Mongoose nem consulta:</p>
+<pre class="out">CastError: Cast to ObjectId failed for value "abc123" (type string) at path "_id" for model "Produto"</pre>
+<p>"Cast to ObjectId failed" = "a conversão para ObjectId falhou". O valor recebido e o caminho aparecem na mensagem. Na API, 400 — o pedido está malformado, não é o servidor que está quebrado. Se você não tratar, o <em>catch</em> genérico responde 500 e esconde um erro do cliente.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — <code>MongooseServerSelectionError</code>: banco fora do ar</strong>
+<pre class="out">MongooseServerSelectionError: connect ECONNREFUSED 127.0.0.1:27999</pre>
+<p>Não é erro de consulta: é de conexão. O <code>mongod</code> não está atendendo naquela porta. Antes de mexer no código, confira se o servidor está de pé (<code>mongosh --port 27035 --eval 'db.runCommand({ping:1})'</code>) e se a string de conexão aponta para a porta certa. E configure <code>serverSelectionTimeoutMS</code>: sem isso, a API fica 30 segundos pendurada antes de responder.</p>
+</div>
+
+<hr>
+
+<h2>12. Qual versão usar</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Versão</th><th>O que ganha</th><th>O que custa</th><th>Use quando</th></tr>
+<tr><td><strong>v1</strong> — conectar e criar</td><td>menos código possível; entende schema, model e ObjectId</td><td>sem validação tratada, sem rotas, sem status</td><td>script de importação, teste rápido, aprendizado</td></tr>
+<tr><td><strong>v2</strong> — validação e rotas</td><td>erros viram 400/409/404; cliente sabe o que corrigir</td><td>mais código de rota; tratamento repetido</td><td>API pequena, uma entidade</td></tr>
+<tr><td><strong>v3</strong> — paginação, lean e resiliência</td><td>resposta previsível e leve; sobrevive à queda do banco</td><td><code>skip</code> caro em página alta; cache manual</td><td>API em produção, com volume</td></tr>
+</table>
+</div>
+
+<p>Uma decisão que vale registrar: <strong>o schema do Mongoose não é o schema do banco</strong>. O MongoDB não conhece o contrato; quem grava pelo <code>mongosh</code> ou por outro serviço pode pôr qualquer coisa. Se a coleção é compartilhada, a validação do Mongoose protege só o caminho que passa por ela. Para validação no banco, existe <code>$jsonSchema</code> (aula <a href="json-schema.html">Validação com JSON Schema</a>) — mais rígido e mais difícil de mudar.</p>
+
+<hr>
+
+<h2>13. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No Mongoose</th><th>No <code>mongosh</code></th><th>Observação</th></tr>
+<tr><td><code>mongoose.connect(uri)</code></td><td><code>mongosh --port 27035</code></td><td>a URI pode ter usuário, senha e opções</td></tr>
+<tr><td><code>mongoose.model("Produto", schema)</code></td><td><code>db.produtos</code></td><td>plural e minúsculo automáticos</td></tr>
+<tr><td><code>Produto.create({…})</code></td><td><code>db.produtos.insertOne({…})</code></td><td>valida antes de gravar</td></tr>
+<tr><td><code>Produto.find(filtro).lean()</code></td><td><code>db.produtos.find(filtro)</code></td><td><code>lean</code> devolve objeto simples</td></tr>
+<tr><td><code>Produto.findById(id)</code></td><td><code>db.produtos.findOne({ _id: ObjectId(id) })</code></td><td>converte o texto; inválido dá <code>CastError</code></td></tr>
+<tr><td><code>.select("nome preco -_id")</code></td><td><code>{ nome: 1, preco: 1, _id: 0 }</code></td><td>só o que a tela usa</td></tr>
+<tr><td><code>.sort({ preco: -1 })</code></td><td><code>.sort({ preco: -1 })</code></td><td>mesma sintaxe</td></tr>
+<tr><td><code>.skip(n).limit(m)</code></td><td><code>.skip(n).limit(m)</code></td><td><code>skip</code> conta e descarta; página alta fica cara</td></tr>
+<tr><td><code>Produto.countDocuments(f)</code></td><td><code>db.produtos.countDocuments(f)</code></td><td>ida separada ao banco</td></tr>
+<tr><td><code>Produto.updateOne(f, u)</code></td><td><code>db.produtos.updateOne(f, u)</code></td><td>a validação de schema não roda por padrão</td></tr>
+<tr><td><code>erro.code === 11000</code></td><td><code>E11000 duplicate key</code></td><td>responda 409, não 400</td></tr>
+<tr><td><code>mongoose.disconnect()</code></td><td><code>quit</code></td><td>fecha o pool de conexões</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual erro o Mongoose lança quando falta um campo marcado como <code>required</code>?</p><label><input type="radio" name="q1"> <code>MongoServerError</code> com <code>code: 11000</code></label><label><input type="radio" name="q1"> <code>ValidationError</code>, antes de enviar qualquer coisa ao banco</label><label><input type="radio" name="q1"> <code>CastError</code> no <code>_id</code></label><label><input type="radio" name="q1"> <code>ECONNREFUSED</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que <code>unique: true</code> no schema realmente faz?</p><label><input type="radio" name="q1"> valida o campo em memória, como o <code>required</code></label><label><input type="radio" name="q1"> esconde o campo da resposta JSON</label><label><input type="radio" name="q1"> pede ao Mongoose um índice único no banco; quem recusa a duplicata é o servidor</label><label><input type="radio" name="q1"> impede apagar o documento</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Para que serve o <code>.lean()</code> numa rota de listagem?</p><label><input type="radio" name="q1"> devolver objetos simples, mais leves, sem a camada do Mongoose</label><label><input type="radio" name="q1"> impedir que o documento seja alterado por outro processo</label><label><input type="radio" name="q1"> criar um índice na coleção</label><label><input type="radio" name="q1"> validar os campos antes da consulta</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const Produto = mongoose.<input data-answer="model">("Produto", produtoSchema)</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>A API é o balcão entre o navegador e o banco; o Mongoose é a camada que dá forma (schema, model, conversão) por cima do driver.</li>
+  <li><code>mongoose.connect()</code> abre a conexão; <code>mongoose.model()</code> liga o schema à coleção, pluralizada e em minúsculas.</li>
+  <li>O documento traz <code>_id</code> como <code>ObjectId</code> e <code>__v</code>; no JSON, o id vira texto.</li>
+  <li><code>required</code>, <code>min</code> e <code>enum</code> são validados em memória, antes do banco: erro <code>ValidationError</code>.</li>
+  <li><code>unique: true</code> vira índice; a duplicata é recusada pelo servidor com <code>E11000</code> e <code>code: 11000</code>.</li>
+  <li>Id malformado dá <code>CastError</code>; id válido sem documento devolve <code>null</code> e vira 404.</li>
+  <li>Rotas com <code>node:http</code> exigem comparar método e caminho; responda sempre com status coerente (200, 201, 400, 404, 409, 500).</li>
+  <li>Pagine com <code>skip</code> e <code>limit</code>, limite o teto e conte com <code>countDocuments()</code> numa ida separada.</li>
+  <li><code>lean()</code> devolve objetos simples e mais rápidos; sem ele, cada documento vem hidratado como documento do Mongoose.</li>
+  <li>Falha de conexão é <code>MongooseServerSelectionError</code> com <code>ECONNREFUSED</code> ou <code>ETIMEDOUT</code>; configure <code>serverSelectionTimeoutMS</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

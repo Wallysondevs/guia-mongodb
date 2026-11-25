@@ -276,7 +276,7 @@ loja> db.mensagens.aggregate([
 ... ])
 [ { naoLidas: 4 } ]</pre>
 
-<p>O <code>$count</code> é o estágio preguiçoso e esperto: ele para de contar no momento em que sabe o número, e devolve um documento com o nome que você escolher. Note a diferença de estratégia: <code>$group</code> precisa percorrer tudo para separar por sala; <code>$count</code> só precisa do total.</p>
+<p>O <code>$count</code> troca a lista por um único documento com o número: ele não devolve os documentos, só o total — e devolve com o nome de campo que você escolher. Note a diferença de estratégia: <code>$group</code> precisa percorrer tudo para separar por sala; <code>$count</code> só precisa do total.</p>
 
 <div class="trymongosh" data-goal="outre:naoLidas: 2">
 <p class="try-task"><strong>Missão:</strong> o resumo abaixo conta <em>todas</em> as mensagens da sala de dúvidas e chama isso de "não lidas" (deu 4). Faça a conta certa — só as que têm <code>lida: false</code> — para dar 2, e clique em Rodar. Você precisa de <code>$cond</code> dentro do <code>$sum</code>.</p>

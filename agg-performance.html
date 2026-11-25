@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agregação rápida no MongoDB — ordem dos estágios e memória | Guia MongoDB</title>
+<meta name="description" content="Agregação rápida no MongoDB: $match na frente, $limit antes do $sort, índice no primeiro estágio, o teto de 100 MB e allowDiskUse, e o $lookup que precisa de índice — com tempos reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">agregação rápida</span></h1>
+
+<p class="intro">O <code>aggregate()</code> da <strong>Ana</strong> funciona: o relatório de vendas por cidade sai certinho. Só que ele demora quatro segundos, e a tela do painel atualiza a cada minuto — quatro segundos, sessenta vezes por hora, com o servidor inteiro esperando. A causa quase nunca é "agregação é lenta": é a <strong>ordem dos estágios</strong> e o <strong>tamanho do que passa por eles</strong>. Nesta aula você aprende as quatro regras que fazem um pipeline voar, com tempos e contagens medidos no MongoDB 8.0.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que o pipeline é uma esteira e o que significa "bloquear".</li>
+  <li>Regra 1: <code>$match</code> na frente, sempre — com a diferença medida.</li>
+  <li>Regra 2: <code>$limit</code> antes do <code>$sort</code> — e por que isso muda o resultado.</li>
+  <li>Regra 3: <code>$project</code> cedo — e o caso em que ele não ajuda em nada.</li>
+  <li>Regra 4: o índice que serve o primeiro estágio e mata o <code>SORT</code>.</li>
+  <li>O teto de 100 MB por estágio e a opção <code>allowDiskUse</code>.</li>
+  <li>O <code>$lookup</code> e o índice no campo estrangeiro (a diferença de 40 para 6.020).</li>
+  <li>Como medir de verdade: <code>db.col.explain().aggregate()</code> e aquecimento de cache.</li>
+  <li>Quando materializar o resultado com <code>$out</code> / <code>$merge</code> compensa.</li>
+  <li>Os erros reais de pipeline (estágio com nome errado, <code>$limit</code> com texto, memória estourada).</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0.4</strong> com o <code>mongosh</code> 2.5.6, banco <code>loja</code>: a coleção <code>pedidos</code> tem 2.000 documentos pequenos e a coleção <code>grandes</code> foi criada para medir memória, com <strong>30.000 documentos de 4 KB</strong> cada (120 MB no total). Tempos de relógio aparecem com aviso: são de uma execução, com o cache aquecido, e servem para comparar, não como promessa.</p>
+
+<hr>
+
+<h2>1. A ideia: a esteira da fábrica</h2>
+
+<p>Um pipeline de agregação é uma esteira de fábrica. Cada <code>$estágio</code> é uma estação: a primeira recebe a matéria-prima (os documentos da coleção), faz seu trabalho e entrega o resultado à seguinte. Nada anda para trás, e a esteira nunca para.</p>
+
+<p>Duas coisas determinam a velocidade da fábrica. A primeira é <strong>quanto material entra</strong>: se você pode filtrar na entrada, o resto da linha trabalha com muito menos. A segunda é se a estação <strong>precisa esperar a esteira inteira</strong> antes de entregar a primeira peça. Filtrar e projetar trabalham peça por peça (o resultado começa a sair imediatamente). Agrupar e ordenar precisam ver <em>tudo</em> antes de dar a resposta — são estações <strong>bloqueantes</strong>, e é nelas que o tempo e a memória vão embora.</p>
+
+<p>Guarde a distinção, porque ela explica todas as regras desta aula: <code>$match</code>, <code>$project</code>, <code>$limit</code>, <code>$skip</code>, <code>$unwind</code> trabalham em fluxo. <code>$group</code>, <code>$sort</code>, <code>$bucket</code> e <code>$facet</code> acumulam tudo antes de responder. Quanto menos material chega à estação bloqueante, mais rápido o pipeline inteiro.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na fábrica</th><th>No pipeline</th></tr>
+<tr><td>Filtrar a matéria-prima na entrada</td><td><code>$match</code> como primeiro estágio</td></tr>
+<tr><td>Embalar só o que vai ser vendido</td><td><code>$project</code> para tirar campos</td></tr>
+<tr><td>Parar a esteira para contar as peças</td><td><code>$group</code> (bloqueante)</td></tr>
+<tr><td>Ordenar a pilha inteira antes de entregar</td><td><code>$sort</code> (bloqueante)</td></tr>
+<tr><td>Pegar só as 5 primeiras da pilha</td><td><code>$limit</code> logo depois do <code>$sort</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Regra 1: <code>$match</code> na frente, sempre</h2>
+
+<p>Se o relatório só interessa aos pedidos entregues, o filtro tem de ser o primeiro estágio. Colocá-lo no fim é pedir que a fábrica conte, some e ordene tudo para depois jogar 75% no lixo.</p>
+
+<p>A demonstração usa a coleção <code>grandes</code> (30.000 documentos), com o cache já aquecido — cada pipeline foi executado uma vez para carregar o cache e medido na segunda:</p>
+
+<pre class="file" data-file="ordem.js">function medir(nome, pipeline) {
+  db.grandes.aggregate(pipeline).toArray();            // aquecimento
+  const t = Date.now();
+  const r = db.grandes.aggregate(pipeline).toArray();
+  print(nome + ": " + (Date.now() - t) + " ms, " + r.length + " documento(s)");
+}
+
+medir("match antes do group ", [ { $match: { n: 5 } }, { $group: { _id: "$n", total: { $sum: 1 } } } ]);
+medir("match depois do group", [ { $group: { _id: "$n", total: { $sum: 1 } } }, { $match: { _id: 5 } } ]);</pre>
+
+<pre class="term">loja> medir("match antes do group ", [ { $match: { n: 5 } }, { $group: { _id: "$n", total: { $sum: 1 } } } ]);
+match antes do group : 13 ms, 1 documento(s)
+loja> medir("match depois do group", [ { $group: { _id: "$n", total: { $sum: 1 } } }, { $match: { _id: 5 } } ]);
+match depois do group: 22 ms, 1 documento(s)</pre>
+
+<p>O mesmo resultado, <strong>13 ms contra 22 ms</strong> — quase o dobro. E a diferença cresce com a coleção: o primeiro pipeline filtra 30 documentos e agrupa 30; o segundo agrupa 30.000 (montando mil grupos na memória) para depois descartar 999.</p>
+
+<p>A versão correta, com o filtro de verdade da loja:</p>
+
+<pre class="file" data-file="pendentes.js">db.pedidos.aggregate([
+  { $match: { status: "pendente" } },
+  { $group: { _id: "$cidade", pedidos: { $sum: 1 }, total: { $sum: "$total" } } },
+  { $sort: { total: -1 } }
+]).toArray()</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $match: { status: "pendente" } },
+...   { $group: { _id: "$cidade", pedidos: { $sum: 1 }, total: { $sum: "$total" } } },
+...   { $sort: { total: -1 } }
+... ]).toArray()
+[
+  { _id: 'São Paulo', pedidos: 100, total: 10739.000000000002 },
+  { _id: 'Recife', pedidos: 100, total: 10539 },
+  { _id: 'Rio de Janeiro', pedidos: 100, total: 10339 },
+  { _id: 'Curitiba', pedidos: 100, total: 10239 },
+  { _id: 'Belo Horizonte', pedidos: 100, total: 9340.000000000002 }
+]</pre>
+
+<p>Repare no <code>total</code> com <code>000000000002</code> no fim: é a aritmética de ponto flutuante de sempre (<code>double</code>), não um erro do banco. Para dinheiro, o tipo certo é <code>Decimal128</code> — assunto da aula <a href="tipos-bson.html">Tipos BSON</a>.</p>
+
+<div class="trymongosh" data-goal="outre:_id: null,\s*n: 1\b">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo conta <strong>todos</strong> os pedidos e devolve 2. Faça ele contar só os <code>pendente</code>, colocando o <code>$match</code> <em>antes</em> do <code>$group</code>.</p>
+<pre class="script" data-file="mongosh">db.pedidos.aggregate([ { $group: { _id: null, n: { $sum: 1 } } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.aggregate([ { $match: { status: "pendente" } }, { $group: { _id: null, n: { $sum: 1 } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>3. Regra 2: <code>$limit</code> antes do <code>$sort</code> — com cuidado</h2>
+
+<p>Se você só precisa de dez linhas, por que ordenar trinta mil? A tentação é colocar o <code>$limit</code> antes do <code>$sort</code>. Funciona, é muito mais rápido — e muda o resultado.</p>
+
+<pre class="file" data-file="limit-sort.js">medir("sort antes do limit  ", [ { $sort: { n: 1 } }, { $limit: 10 } ]);
+medir("limit antes do sort  ", [ { $limit: 10 }, { $sort: { n: 1 } } ]);</pre>
+
+<pre class="term">loja> medir("sort antes do limit  ", [ { $sort: { n: 1 } }, { $limit: 10 } ]);
+sort antes do limit  : 55 ms, 10 documento(s)
+loja> medir("limit antes do sort  ", [ { $limit: 10 }, { $sort: { n: 1 } } ]);
+limit antes do sort  : 3 ms, 10 documento(s)</pre>
+
+<p><strong>55 ms contra 3 ms.</strong> Mas os dois pipelines não respondem à mesma pergunta:</p>
+
+<ul>
+  <li><code>{{ $sort }}, {{ $limit: 10 }}</code> — ordena <em>tudo</em> e devolve os dez menores de verdade. É "os dez mais baratos da loja".</li>
+  <li><code>{{ $limit: 10 }}, {{ $sort }}</code> — pega dez documentos <em>quaisquer</em> (os primeiros da coleção) e ordena esses dez. É "os dez mais baratos <em>entre os dez primeiros que eu achei</em>".</li>
+</ul>
+
+<p>Na prática, o segundo pipeline só é correto quando você não liga para <em>quais</em> documentos entram — por exemplo, uma amostra para conferir o formato dos dados. Para "os dez melhores", o <code>$sort</code> tem de vir antes. E existe o jeito certo de fazer "os dez melhores" rápido: <code>$sort</code> seguido de <code>$limit</code> <strong>com um índice que já esteja naquela ordem</strong> (regra 4, mais adiante).</p>
+
+<div class="note">
+<strong>O MongoDB já sabe otimizar</strong>
+<p>Quando o <code>$sort</code> vem imediatamente antes do <code>$limit</code>, o próprio planejador combina os dois e para de ordenar assim que tem os dez primeiros — é o <code>limitAmount: 5</code> que aparece dentro do estágio <code>SORT</code> no plano. Você não precisa (e não deve) inverter a ordem para "ajudar".</p>
+</div>
+
+<hr>
+
+<h2>4. Regra 3: <code>$project</code> cedo — e quando ele não ajuda</h2>
+
+<p>Documento menor atravessa a esteira mais rápido e usa menos memória nas estações bloqueantes. Tirar campos que ninguém vai ler, logo no começo, parece a otimização óbvia. E nem sempre é: o MongoDB só carrega do disco os campos que o pipeline usa.</p>
+
+<pre class="file" data-file="project.js">medir("project antes do group", [ { $project: { n: 1 } }, { $group: { _id: "$n", total: { $sum: 1 } } } ]);
+medir("group sem project     ", [ { $group: { _id: "$n", total: { $sum: 1 } } } ]);</pre>
+
+<pre class="term">loja> medir("project antes do group", [ { $project: { n: 1 } }, { $group: { _id: "$n", total: { $sum: 1 } } } ]);
+project antes do group: 35 ms, 1000 documento(s)
+loja> medir("group sem project     ", [ { $group: { _id: "$n", total: { $sum: 1 } } } ]);
+group sem project     : 36 ms, 1000 documento(s)</pre>
+
+<p>35 contra 36 milissegundos: <strong>nenhum ganho</strong>. Neste caso o <code>$project</code> foi trabalho extra, porque o <code>$group</code> só precisava de <code>n</code> e já lia só esse campo. A lição é a mais importante da aula: <em>otimização que não foi medida não é otimização</em>.</p>
+
+<p>O <code>$project</code> compensa quando o documento é <strong>grande</strong> e o estágio seguinte precisa de muitos documentos na memória. Nesta mesma coleção, com o campo <code>texto</code> de 4 KB, projetar antes de um <code>$sort</code> reduz o volume ordenado de 120 MB para alguns kilobytes:</p>
+
+<pre class="file" data-file="project-sort.js">db.grandes.aggregate([
+  { $match: { n: { $lt: 10 } } },
+  { $project: { n: 1 } },
+  { $sort: { n: -1 } }
+]).toArray()</pre>
+
+<p>Diga o que você quer <strong>manter</strong> (<code>{{ n: 1 }}</code>) e o resto desaparece — inclusive o <code>_id</code> fica, a menos que você escreva <code>{{ _id: 0 }}</code>. É a mesma projeção do <code>find()</code>, com a mesma armadilha: misturar "manter" com "tirar" no mesmo objeto é erro de sintaxe (o MongoDB só aceita um dos dois estilos).</p>
+
+<hr>
+
+<h2>5. Regra 4: o índice que serve o primeiro estágio</h2>
+
+<p>Aqui está o maior ganho de todos, e ele não está no pipeline: está no índice. Quando o primeiro <code>$match</code> usa um campo indexado, a coleção nem é varrida. E quando o <code>$sort</code> seguinte está na ordem do mesmo índice, o MongoDB não ordena nada — só percorre o índice na ordem certa e para no <code>$limit</code>.</p>
+
+<pre class="file" data-file="indexado.js">db.pedidos.explain("executionStats").aggregate([
+  { $match: { status: "entregue" } },
+  { $sort: { data: -1 } },
+  { $limit: 5 }
+]).executionStats</pre>
+
+<pre class="term">loja> db.pedidos.explain("executionStats").aggregate([
+...   { $match: { status: "entregue" } },
+...   { $sort: { data: -1 } },
+...   { $limit: 5 }
+... ]).executionStats
+{
+  executionSuccess: true,
+  nReturned: 5,
+  executionTimeMillis: 0,
+  totalKeysExamined: 5,
+  totalDocsExamined: 5,
+  executionStages: {
+    isCached: false,
+    stage: 'LIMIT',
+    nReturned: 5,
+    works: 6,
+    advanced: 5,
+    ...
+    limitAmount: 5,
+    inputStage: {
+      stage: 'FETCH',
+      nReturned: 5,
+      docsExamined: 5,
+      inputStage: {
+        stage: 'IXSCAN',
+        ...</pre>
+
+<p><strong>5 chaves e 5 documentos</strong> para devolver 5 linhas. O índice <code>status_1_data_-1_total_1</code> resolveu o <code>$match</code> e a ordenação ao mesmo tempo, e o <code>$limit</code> interrompeu a leitura. Nenhum <code>SORT</code>, nenhum <code>COLLSCAN</code>: três estágios (LIMIT, FETCH, IXSCAN) e trabalho proporcional ao resultado.</p>
+
+<p>Agora o mesmo tipo de consulta sem esse índice, ordenando por um campo que não está na frente de nenhum índice:</p>
+
+<pre class="term">loja> db.pedidos.explain("executionStats").aggregate([ { $sort: { total: 1 } }, { $limit: 5 } ]).executionStats.executionStages
+{
+  isCached: false,
+  stage: 'SORT',
+  nReturned: 5,
+  executionTimeMillisEstimate: 3,
+  works: 2007,
+  advanced: 5,
+  needTime: 2001,
+  ...
+  sortPattern: { total: 1 },
+  memLimit: 104857600,
+  limitAmount: 5,
+  type: 'simple',
+  totalDataSizeSorted: 713,
+  usedDisk: false,
+  spills: 0,
+  spilledDataStorageSize: 0,
+  inputStage: {
+    stage: 'COLLSCAN',
+    nReturned: 2000,
+    ...
+    docsExamined: 2000
+  }
+}</pre>
+
+<p>Cinco resultados, mas <code>2.000 documentos</code> lidos e <code>needTime: 2001</code> de trabalho: a esteira passou pela coleção inteira para entregar cinco linhas. O <code>limitAmount: 5</code> dentro do <code>SORT</code> mostra que o MongoDB manteve só os cinco menores na memória — esperto, mas ainda precisou ver os 2.000.</p>
+
+<div class="trymongosh" data-goal="outre:^\s*\[\s*\{\s*_id: 2,">
+<p class="try-task"><strong>Missão:</strong> a consulta abaixo devolve os três usuários. Use <code>aggregate()</code> com <code>$sort</code> por <code>idade</code> (decrescente) e <code>$limit: 1</code> para devolver <strong>só o mais velho</strong>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $sort: { idade: -1 } }, { $limit: 1 } ])</pre>
+</div>
+
+<hr>
+
+<h2>6. O teto de 100 MB e o <code>allowDiskUse</code></h2>
+
+<p>As estações bloqueantes (<code>$sort</code>, <code>$group</code>) acumulam dados na memória, e a memória do servidor é de todos. Por isso existe um teto: <strong>100 MB por estágio</strong>. Passou disso, o MongoDB 8.0 usa o disco sozinho — desde a versão 6.0, o parâmetro <code>allowDiskUseByDefault</code> vem ligado e vale <code>true</code>:</p>
+
+<pre class="term">loja> db.adminCommand({ getParameter: 1, allowDiskUseByDefault: 1 })
+{ allowDiskUseByDefault: true, ok: 1 }</pre>
+
+<p>Para você ver a mensagem clássica de erro, o parâmetro foi desligado no laboratório. É assim que uma ordenação grande falha:</p>
+
+<pre class="file" data-file="estoura.js">db.grandes.aggregate([ { $sort: { n: 1 } } ]).toArray()</pre>
+
+<pre class="term">loja> db.grandes.aggregate([ { $sort: { n: 1 } } ]).toArray()
+MongoServerError: PlanExecutor error during aggregation :: caused by :: Sort exceeded memory limit of 104857600 bytes, but did not opt in to external sorting.</pre>
+
+<p>Leia a mensagem por partes: <code>PlanExecutor error during aggregation</code> — o erro aconteceu durante a execução da agregação (não no planejamento); <code>Sort exceeded memory limit of 104857600 bytes</code> — a ordenação passou dos 100 MB; <code>but did not opt in to external sorting</code> — e você não autorizou ordenar usando o disco ("external sorting", ordenação externa).</p>
+
+<p>O conserto é uma opção no segundo argumento do <code>aggregate()</code>:</p>
+
+<pre class="file" data-file="disco.js">db.grandes.aggregate([ { $sort: { n: 1 } } ], { allowDiskUse: true }).toArray().length</pre>
+
+<pre class="term">loja> db.grandes.aggregate([ { $sort: { n: 1 } } ], { allowDiskUse: true }).toArray().length
+30000</pre>
+
+<p>Funcionou: 30.000 documentos ordenados com ajuda do disco. O mesmo vale para o <code>find().sort()</code>, onde o método do cursor é <code>allowDiskUse()</code>:</p>
+
+<pre class="term">loja> db.grandes.find().sort({ n: 1 }).toArray().length
+MongoServerError: Executor error during find command: loja.grandes :: caused by :: Sort exceeded memory limit of 104857600 bytes, but did not opt in to external sorting.
+loja> db.grandes.find().sort({ n: 1 }).allowDiskUse().toArray().length
+30000</pre>
+
+<p>Duas observações que valem mais que o comando. Primeira: <code>allowDiskUse</code> é <strong>remédio, não cura</strong> — ordenar 120 MB no disco é lento por definição. Se uma agregação estoura sempre, o caminho é outro: filtrar antes (regra 1), projetar antes (regra 3) ou ter o índice (regra 4). Segunda: <code>allowDiskUse</code> no <code>aggregate</code> é o <strong>segundo argumento</strong>, não um estágio dentro do pipeline. Colocar <code>{{ $allowDiskUse: true }}</code> dentro da lista dá erro de estágio desconhecido.</p>
+
+<pre class="term">loja> db.grandes.aggregate([ { $allowDiskUse: true } ]).toArray()
+MongoServerError: Unrecognized pipeline stage name: '$allowDiskUse'</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estágio</th><th>Bloqueante?</th><th>Usa memória?</th><th>Dá para evitar</th></tr>
+<tr><td><code>$match</code></td><td>não</td><td>não</td><td>— (é a solução)</td></tr>
+<tr><td><code>$project</code></td><td>não</td><td>não</td><td>—</td></tr>
+<tr><td><code>$limit</code> / <code>$skip</code></td><td>não</td><td>não</td><td>—</td></tr>
+<tr><td><code>$sort</code></td><td>sim</td><td>até 100 MB (ou disco)</td><td>índice na mesma ordem</td></tr>
+<tr><td><code>$group</code></td><td>sim</td><td>até 100 MB (ou disco)</td><td>filtrar antes, menos grupos</td></tr>
+<tr><td><code>$unwind</code></td><td>não</td><td>multiplica documentos</td><td>filtrar antes do <code>$unwind</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. <code>$lookup</code>: o join e o índice do outro lado</h2>
+
+<p>O <code>$lookup</code> junta documentos de outra coleção — o equivalente ao <code>JOIN</code> do SQL. Ele funciona assim: para <strong>cada</strong> documento que chega, o MongoDB vai à outra coleção buscar os que casam. "Para cada" é a palavra perigosa: sem índice na outra coleção, é uma varredura por documento.</p>
+
+<p>A Ana tem 300 clientes cadastrados em <code>clientes</code> (o <code>_id</code> é o código do cliente). Juntando 20 pedidos com seus clientes:</p>
+
+<pre class="file" data-file="lookup.js">db.pedidos.explain("executionStats").aggregate([
+  { $match: { _id: { $lte: 20 } } },
+  { $lookup: { from: "clientes", localField: "cliente", foreignField: "_id", as: "cli" } }
+]).executionStats</pre>
+
+<pre class="term">loja> db.pedidos.explain("executionStats").aggregate([
+...   { $match: { _id: { $lte: 20 } } },
+...   { $lookup: { from: "clientes", localField: "cliente", foreignField: "_id", as: "cli" } }
+... ]).executionStats
+{
+  executionSuccess: true,
+  nReturned: 20,
+  executionTimeMillis: 3,
+  totalKeysExamined: 40,
+  totalDocsExamined: 40,
+  executionStages: {
+    stage: 'mkbson',
+    ...
+    inputStage: {
+      stage: 'nlj',
+      nReturned: 20,
+      totalDocsExamined: 40,
+      totalKeysExamined: 40,
+      collectionScans: 0,
+      collectionSeeks: 40,
+      indexScans: 0,
+      indexSeeks: 21,
+      ...</pre>
+
+<p><code>nlj</code> é o <em>nested loop join</em>: laço aninhado, "para cada pedido, procure o cliente". <code>collectionScans: 0</code> — nenhuma varredura, porque o campo <code>_id</code> tem índice. <code>indexSeeks: 21</code>: vinte e uma buscas no índice (vinte pedidos e uma para o cache do join). Total: 40 documentos, 3 ms.</p>
+
+<p>Agora a mesma junção numa coleção <strong>sem índice</strong> no campo estrangeiro (<code>clientes_sem_indice.codigo</code>):</p>
+
+<pre class="term">loja> db.pedidos.explain("executionStats").aggregate([
+...   { $match: { _id: { $lte: 20 } } },
+...   { $lookup: { from: "clientes_sem_indice", localField: "cliente", foreignField: "codigo", as: "cli" } }
+... ]).executionStats.totalDocsExamined
+6020</pre>
+
+<p><strong>6.020 documentos</strong> para devolver 20 linhas. A conta é 20 pedidos × 300 clientes = 6.000 varreduras, mais os 20 pedidos. É o <code>collectionScans</code> aparecendo: uma varredura da coleção inteira por documento. Com 100 mil clientes, a mesma consulta abriria dois milhões de documentos — e é aqui que a página do painel da Ana fica inutilizável.</p>
+
+<p>O conserto é uma linha: índice no campo estrangeiro.</p>
+
+<pre class="term">loja> db.clientes_sem_indice.createIndex({ codigo: 1 })
+codigo_1</pre>
+
+<p>Depois disso, o <code>$lookup</code> deixa de varrer e passa a buscar por índice. A regra geral: <strong>todo campo que aparece como <code>foreignField</code> precisa de índice</strong>. Vale também para <code>$graphLookup</code> e para qualquer junção futura.</p>
+
+<hr>
+
+<h2>8. <code>$group</code>: menos grupos, menos memória</h2>
+
+<p>O <code>$group</code> mantém um registro por grupo enquanto trabalha. O que pesa não é o número de documentos de entrada, e sim o número de <strong>grupos distintos</strong> e o tamanho do que você guarda em cada um.</p>
+
+<table class="ref">
+<thead><tr><th>Padrão</th><th>Custo</th><th>Alternativa</th></tr></thead>
+<tbody>
+<tr><td><code>{{ _id: null, n: {{ $sum: 1 }} }}</code></td><td>um grupo, memória mínima</td><td>—</td></tr>
+<tr><td><code>{{ _id: "$cidade" }}</code></td><td>um grupo por cidade</td><td>filtrar antes, se possível</td></tr>
+<tr><td><code>{{ _id: "$cliente" }}</code></td><td>300 grupos nesta coleção</td><td>ok</td></tr>
+<tr><td><code>$push: "$$ROOT"</code></td><td>guarda o documento inteiro em cada grupo</td><td><code>$push</code> só dos campos usados</td></tr>
+<tr><td><code>$addToSet</code> de objeto grande</td><td>deduplica com comparação custosa</td><td>agrupar por chave já única</td></tr>
+</tbody>
+</table>
+
+<p>A tentação de guardar tudo com <code>$push: "$$ROOT"</code> é grande e cara: cada grupo passa a segurar documentos inteiros, e a memória estoura muito antes. Guarde só o necessário — <code>$push: "$_id"</code>, ou dois campos. Se você precisa do documento inteiro depois, o problema provavelmente é de modelagem, não de pipeline (aula <a href="modelagem.html">Modelagem</a>).</p>
+
+<hr>
+
+<h2>9. Materializar: <code>$out</code> e <code>$merge</code></h2>
+
+<p>Se o mesmo relatório é pedido a cada minuto, calcular do zero a cada minuto é desperdício. O pipeline tem duas estações que <strong>gravam</strong> o resultado numa coleção: <code>$out</code> (substitui a coleção de destino) e <code>$merge</code> (atualiza/insere documento por documento).</p>
+
+<pre class="file" data-file="materializar.js">db.pedidos.aggregate([
+  { $match: { status: "entregue" } },
+  { $group: { _id: "$cidade", pedidos: { $sum: 1 }, total: { $sum: "$total" } } },
+  { $out: "resumo_por_cidade" }
+])</pre>
+
+<p>Depois disso, a tela lê <code>db.resumo_por_cidade.find()</code> — cinco documentos, instantâneo — e um processo agendado refaz o resumo a cada hora. O custo é ter um dado <strong>com atraso</strong>: o resumo mostra o estado da última execução. Para painel de vendas do dia anterior, é a troca certa. Para saldo de estoque em tempo real, é a troca errada.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Saída</th><th>O que faz</th><th>Quando usar</th></tr>
+<tr><td><code>{{ $out: "resumo" }}</code></td><td>substitui a coleção inteira</td><td>relatório cujo destino é descartável</td></tr>
+<tr><td><code>{{ $merge: {{ into: "resumo", on: "_id" }} }}</code></td><td>atualiza/insere por chave</td><td>resumo incremental</td></tr>
+<tr><td><code>.toArray()</code></td><td>devolve para a aplicação</td><td>tela que mostra na hora</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Como medir sem se enganar</h2>
+
+<p>Três cuidados, e você evita 90% das conclusões erradas:</p>
+
+<p><strong>1. Aqueça o cache.</strong> A primeira execução lê do disco; a segunda lê da memória. Comparar a primeira de um pipeline com a segunda de outro não mede nada. Rode uma vez, descarte, e meça a segunda — foi o que fizemos na seção 2.</p>
+
+<p><strong>2. Prefira contadores a milissegundos.</strong> <code>totalDocsExamined</code> e <code>totalKeysExamined</code> não dependem do humor do disco. Se o número de documentos lidos caiu de 2.000 para 5, o pipeline melhorou — mesmo que o relógio, naquele segundo, tenha dado o mesmo.</p>
+
+<p><strong>3. Meça o pipeline inteiro, não o estágio.</strong> O <code>explain()</code> do <code>aggregate()</code> mostra a árvore de estágios; o tempo de cada um é uma <em>estimativa</em> arredondada. O total (<code>executionTimeMillis</code>) é o número que a aplicação sente.</p>
+
+<div class="tip">
+<strong>Um pipeline, três perguntas</strong>
+<p>(1) O primeiro estágio é <code>$match</code> com índice? (2) Existe <code>$sort</code> sem índice antes dele? (3) Algum estágio guarda documento inteiro na memória? Se as três respostas forem "sim, sim, sim", você achou os quatro segundos da Ana.</p>
+</div>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Mensagens copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4, em inglês, como o MongoDB fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — nome de estágio com uma letra a mais</strong>
+<p>O <code>$matchh</code> parece inofensivo e derruba o pipeline inteiro:</p>
+<pre class="file" data-file="errado.js">db.pedidos.aggregate([ { $matchh: { status: "entregue" } } ]).toArray()</pre>
+<pre class="out">MongoServerError: Unrecognized pipeline stage name: '$matchh'</pre>
+<p>"Unrecognized pipeline stage name" quer dizer: nome de estágio não reconhecido. O MongoDB não ignora estágios desconhecidos — ele para, o que é bom: um erro de digitação não vira um relatório errado em silêncio.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — número entre aspas no <code>$limit</code></strong>
+<p><code>$limit</code> espera um número, não texto:</p>
+<pre class="file" data-file="errado2.js">db.pedidos.aggregate([ { $limit: "5" } ]).toArray()</pre>
+<pre class="out">MongoServerError: invalid argument to $limit stage: Expected a number in: $limit: "5"</pre>
+<p>"Expected a number" é literal: esperava um número. Note que a mensagem repete o valor recebido (<code>$limit: "5"</code>) — daí a dica de sempre: leia a mensagem até o fim, ela costuma dizer exatamente onde está o problema.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — ordenar mais do que a memória permite</strong>
+<p>Sem autorização para usar o disco, uma ordenação grande falha no meio da execução:</p>
+<pre class="file" data-file="errado3.js">db.grandes.aggregate([ { $sort: { n: 1 } } ]).toArray()</pre>
+<pre class="out">MongoServerError: PlanExecutor error during aggregation :: caused by :: Sort exceeded memory limit of 104857600 bytes, but did not opt in to external sorting.</pre>
+<p>O conserto é o segundo argumento: <code>aggregate([ … ], {{ allowDiskUse: true }})</code>. Mas lembre: no MongoDB 8.0 o padrão <em>já permite</em> o disco. Esta mensagem só apareceu porque o parâmetro <code>allowDiskUseByDefault</code> foi desligado de propósito para a demonstração. Se você a vir no seu servidor, alguém desligou esse parâmetro — ou está numa versão antiga (antes da 6.0), onde o padrão era não permitir.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — pedir as estatísticas sem a verbosidade</strong>
+<p>O <code>explain()</code> do <code>aggregate()</code> aceita a verbosidade, mas não é obrigatório. Sem ela, a resposta não tem <code>executionStats</code>:</p>
+<pre class="file" data-file="errado4.js">db.pedidos.explain().aggregate([ { $match: { status: "entregue" } } ]).executionStats.totalDocsExamined</pre>
+<pre class="out">TypeError: Cannot read properties of undefined (reading 'totalDocsExamined')</pre>
+<p>A tradução: não é possível ler <code>totalDocsExamined</code> de <code>undefined</code>. Use <code>explain("executionStats")</code> — sem o texto, você recebe só o plano.</p>
+</div>
+
+<hr>
+
+<h2>12. Formas diferentes de chegar ao mesmo resultado</h2>
+
+<p>Quase todo pipeline simples tem um equivalente com <code>find()</code>. Saber os dois evita surpresa ao ler código dos outros — e o <code>find()</code> costuma ser mais rápido quando só precisa filtrar, ordenar e cortar.</p>
+
+<pre class="file" data-file="formas.js">// com find(): filtro, ordenação e limite
+db.pedidos.find({ status: "entregue" }).sort({ data: -1 }).limit(5)
+
+// com aggregate(): os mesmos três estágios
+db.pedidos.aggregate([
+  { $match: { status: "entregue" } },
+  { $sort: { data: -1 } },
+  { $limit: 5 }
+])</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Objetivo</th><th>Use</th><th>Por quê</th></tr>
+<tr><td>filtrar, ordenar, cortar</td><td><code>find()</code> + <code>sort()</code> + <code>limit()</code></td><td>mais curto e o otimizador já cobre</td></tr>
+<tr><td>agrupar e somar</td><td><code>aggregate()</code> + <code>$group</code></td><td>o <code>find()</code> não agrupa</td></tr>
+<tr><td>juntar coleções</td><td><code>aggregate()</code> + <code>$lookup</code></td><td>o <code>find()</code> não junta</td></tr>
+<tr><td>contar</td><td><code>countDocuments()</code></td><td>pode usar <code>COUNT_SCAN</code>, sem abrir documento</td></tr>
+<tr><td>relatório repetido</td><td><code>$out</code> / <code>$merge</code></td><td>calcula uma vez, lê muitas</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>13. Referência rápida da agregação rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Item</th><th>O que faz</th><th>Regra prática</th></tr>
+<tr><td><code>$match</code></td><td>filtra documentos</td><td>sempre o primeiro estágio possível</td></tr>
+<tr><td><code>$project</code></td><td>escolhe campos</td><td>antes de estágio bloqueante com documento grande</td></tr>
+<tr><td><code>$limit</code></td><td>corta a lista</td><td>depois do <code>$sort</code>, quase sempre</td></tr>
+<tr><td><code>$sort</code></td><td>ordena</td><td>índice na mesma ordem elimina o estágio</td></tr>
+<tr><td><code>$group</code></td><td>agrupa e acumula</td><td>menos grupos e menos campos por grupo</td></tr>
+<tr><td><code>$lookup</code></td><td>junta com outra coleção</td><td><code>foreignField</code> precisa de índice</td></tr>
+<tr><td><code>$unwind</code></td><td>abre arrays em documentos</td><td>filtrar antes, para multiplicar menos</td></tr>
+<tr><td><code>{{ allowDiskUse: true }}</code></td><td>permite usar disco</td><td>segundo argumento do <code>aggregate()</code></td></tr>
+<tr><td><code>explain("executionStats")</code></td><td>plano + números do pipeline</td><td>antes e depois de mexer</td></tr>
+<tr><td><code>memLimit</code></td><td>teto de memória do estágio</td><td>100 MB (104.857.600 bytes)</td></tr>
+<tr><td><code>usedDisk</code> / <code>spills</code></td><td>transbordou para o disco</td><td>sinal de pipeline mal ordenado</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="1"><p class="mc-q">1. Qual destes estágios <strong>não</strong> bloqueia o pipeline?</p><label><input type="radio" name="q1"> <code>$match</code></label><label><input type="radio" name="q1"> <code>$group</code></label><label><input type="radio" name="q1"> <code>$sort</code></label><label><input type="radio" name="q1"> <code>$facet</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O <code>$lookup</code> abriu 6.020 documentos para devolver 20 linhas. Qual é a causa provável?</p><label><input type="radio" name="q2"> falta de memória no servidor</label><label><input type="radio" name="q2"> o <code>$group</code> está antes do <code>$lookup</code></label><label><input type="radio" name="q2"> o <code>foreignField</code> não tem índice</label><label><input type="radio" name="q2"> a coleção de destino está vazia</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. Para que serve o <code>allowDiskUse: true</code> no <code>aggregate()</code>?</p><label><input type="radio" name="q3"> para gravar o resultado numa coleção</label><label><input type="radio" name="q3"> para permitir que estágios bloqueantes usem o disco ao passar de 100 MB</label><label><input type="radio" name="q3"> para aumentar o cache do WiredTiger</label><label><input type="radio" name="q3"> para desligar o <code>$sort</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos.aggregate([ <input data-answer="$match">: { status: "entregue" } }, { $group: { _id: "$cidade" } } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O pipeline é uma esteira: o que entra no começo define o custo de tudo o que vem depois.</li>
+  <li><code>$match</code> primeiro: 13 ms contra 22 ms no mesmo resultado, e a diferença cresce com a coleção.</li>
+  <li><code>$limit</code> antes do <code>$sort</code> é rápido (3 ms contra 55 ms) mas muda o resultado — só use quando não importa quais documentos entram.</li>
+  <li><code>$project</code> cedo ajuda com documentos grandes e não ajuda quando o estágio seguinte já lê só um campo (35 ms contra 36 ms).</li>
+  <li>Índice no primeiro estágio é o maior ganho: 5 chaves e 5 documentos para devolver 5 linhas.</li>
+  <li>Estações bloqueantes têm teto de 100 MB; <code>allowDiskUse</code> é o segundo argumento do <code>aggregate()</code>.</li>
+  <li><code>$lookup</code> faz uma busca por documento: sem índice no <code>foreignField</code>, 20 linhas abriram 6.020 documentos.</li>
+  <li><code>$group</code> custa por número de grupos e por tamanho do que você guarda (<code>$push: "$$ROOT"</code> é caro).</li>
+  <li><code>$out</code> e <code>$merge</code> trocam cálculo repetido por dado com atraso.</li>
+  <li>Meça com cache aquecido e prefira <code>totalDocsExamined</code> ao relógio.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
