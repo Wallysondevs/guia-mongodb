@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sistema Escolar no MongoDB — projeto de turmas, alunos e notas | Guia MongoDB</title>
+<meta name="description" content="Projeto de sistema escolar no MongoDB: turmas, alunos e notas em coleções separadas, média com $avg, situação com $cond e boletim com $lookup, com saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto: <span class="hl">Sistema Escolar</span></h1>
+
+<p class="intro">A <strong>Ana</strong> começou a dar aula de serigrafia no fundo da lojinha — e a coisa cresceu. Duas turmas de manhã, uma à noite, gente de fora querendo entrar. As notas ficam numa planilha que ela manda por mensagem para cada aluno, uma por uma, e no fim do bimestre alguém sempre pergunta "quanto eu preciso na próxima prova?". Neste projeto você monta o <strong>sistema escolar</strong> da Ana em três versões. A v1 guarda turmas, alunos e notas em coleções separadas e mostra o boletim de um aluno. A v2 calcula média, maior e menor nota com os acumuladores do MongoDB e decide a situação de cada um — aprovado, recuperação ou reprovado — com uma regra escrita no próprio banco. A v3 junta nota com nome do aluno, monta o ranking da turma e mostra um resumo por turma que desmonta uma armadilha clássica: a média de um único lançamento.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <strong>três coleções</strong> — turmas, alunos e notas — em vez de uma ficha gigante por aluno.</li>
+  <li><code>$avg</code>, <code>$max</code> e <code>$min</code>: os acumuladores que fazem o boletim.</li>
+  <li>Por que a média do Bruno saiu <code>8.166666666666666</code> e o que o <code>$round</code> resolve.</li>
+  <li>Decidir situação com <code>$cond</code> e <code>$gte</code>, inclusive com um <code>$cond</code> dentro de outro.</li>
+  <li>Trazer o nome do aluno com <code>$lookup</code> e pegar o primeiro item de uma lista com <code>$arrayElemAt</code>.</li>
+  <li>Montar ranking com <code>$sort</code> e entender por que a média da turma isolada engana.</li>
+  <li>Impedir nota repetida com <strong>índice único</strong> e o que a mensagem <code>E11000</code> está dizendo.</li>
+  <li>O que acontece quando uma nota é gravada como <strong>texto</strong>: o <code>$avg</code> a ignora em silêncio.</li>
+  <li>Por que <code>$round</code> dentro do <code>$group</code> não funciona, e onde ele deve ficar.</li>
+  <li>Guardar data de matrícula como <code>Date</code> e usá-la para filtrar período.</li>
+</ul>
+</div>
+
+<p>As saídas desta página foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no <code>mongosh</code> da máquina <code>ana@notebook</code>, banco <code>loja</code>, com três turmas, quatro alunos e dez notas. As caixas <strong>Experimente</strong> rodam o simulador no navegador com a mesma turma e as mesmas médias (uma turma de três alunos, para a tela caber); os valores batem com os do laboratório.</p>
+
+<hr>
+
+<h2>1. A ideia: o diário de classe e o boletim</h2>
+
+<p>Professora tem dois objetos de papel. O primeiro é o <strong>diário de classe</strong>: um caderno em que cada linha é um lançamento — "Bruno, 1º bimestre, prova, 7,5" — na ordem em que aconteceu. O segundo é o <strong>boletim</strong>: uma folha por aluno, com as notas reunidas, a média e o resultado. Repare que o boletim não tem informação nova: ele é o diário lido de outro jeito. A nota 7,5 está nos dois lugares.</p>
+
+<p>Por isso o seu banco não precisa de uma coleção "boletim". Precisa das notas — o diário — e das consultas que montam o boletim na hora. Essa é a diferença de mentalidade entre a planilha e o banco: na planilha, você cria colunas e preenche; no banco, você guarda o fato uma vez e calcula quantas vezes precisar. Se a média estiver gravada, ela vira mentira no dia em que alguém corrigir uma nota e esquecer de recalcular.</p>
+
+<p>A terceira peça do sistema é o <strong>cadastro</strong>: quem é o aluno (nome, turma, desde quando) e o que é a turma (nome, professora, vagas). Isso não é nota, e é consultado por conta própria — "quem está matriculado na turma da manhã?". São informações de naturezas diferentes, e é por isso que ficam em coleções diferentes. Guardar o nome do aluno dentro de cada nota funcionaria (e o simulador das caixas faz assim, para caber na tela), mas no sistema de verdade o nome apareceria milhares de vezes e mudaria de valor se a aluna se casasse e trocasse o sobrenome.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No colégio</th><th>No MongoDB</th><th>Comando</th></tr>
+<tr><td>a linha do diário de classe</td><td>um documento em <code>notas</code></td><td><code>insertOne()</code> / <code>insertMany()</code></td></tr>
+<tr><td>o boletim de um aluno</td><td>as notas dele, ordenadas</td><td><code>find()</code> + <code>sort()</code></td></tr>
+<tr><td>média, maior e menor nota</td><td>acumuladores do grupo</td><td><code>$avg</code>, <code>$max</code>, <code>$min</code></td></tr>
+<tr><td>aprovado / recuperação / reprovado</td><td>regra condicional no pipeline</td><td><code>$cond</code> + <code>$gte</code></td></tr>
+<tr><td>boletim com nome do aluno</td><td>juntar nota com cadastro</td><td><code>$lookup</code></td></tr>
+<tr><td>o quadro de honra</td><td>ordenar do maior para o menor</td><td><code>$sort</code></td></tr>
+<tr><td>proibir nota lançada duas vezes</td><td>índice único</td><td><code>createIndex({ … }, { unique: true })</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O desenho: turma, aluno e nota em coleções separadas</h2>
+
+<p>Comece pela turma. O <code>_id</code> é um texto curto (<code>"silk-manha"</code>), o <code>nome</code> é o que aparece na tela, e <code>vagas</code> é o limite. Depois o aluno, apontando para a turma pelo campo <code>turma</code> — referência, como no chat e no estoque. Por último a nota, apontando para o aluno por <code>aluno_id</code> e repetindo a turma e o bimestre.</p>
+
+<pre class="file" data-file="turmas.js">db.turmas.insertMany([
+  { _id: "silk-manha", nome: "Serigrafia — manhã", professora: "Ana",   vagas: 12 },
+  { _id: "silk-noite", nome: "Serigrafia — noite", professora: "Ana",   vagas: 12 },
+  { _id: "bordado",    nome: "Bordado livre",      professora: "Carla", vagas: 8  }
+])</pre>
+
+<p>Por que a nota repete <code>turma</code> se já existe o <code>aluno_id</code>? Porque a pergunta mais comum é "as notas da turma da manhã no 1º bimestre", e sem o campo <code>turma</code> na nota essa consulta precisaria juntar as três coleções. Repetir o dado aqui é uma escolha consciente: ocupa alguns bytes, economiza uma junção em toda consulta de relatório. O custo aparece se o aluno mudar de turma no meio do bimestre — aí você precisa decidir se a nota antiga mantém a turma antiga (normalmente sim, porque ela foi dada naquela turma).</p>
+
+<pre class="file" data-file="notas.js">db.notas.insertMany([
+  { _id: 1, aluno_id: 1, turma: "silk-manha", bimestre: 1, avaliacao: "prova",        nota: 7.5 },
+  { _id: 2, aluno_id: 1, turma: "silk-manha", bimestre: 1, avaliacao: "trabalho",     nota: 9.0 },
+  { _id: 3, aluno_id: 1, turma: "silk-manha", bimestre: 1, avaliacao: "participacao", nota: 8.0 },
+  { _id: 4, aluno_id: 2, turma: "silk-manha", bimestre: 1, avaliacao: "prova",        nota: 9.5 },
+  { _id: 5, aluno_id: 2, turma: "silk-manha", bimestre: 1, avaliacao: "trabalho",     nota: 10.0 },
+  { _id: 6, aluno_id: 2, turma: "silk-manha", bimestre: 1, avaliacao: "participacao", nota: 9.0 },
+  { _id: 7, aluno_id: 3, turma: "silk-manha", bimestre: 1, avaliacao: "prova",        nota: 4.0 },
+  { _id: 8, aluno_id: 3, turma: "silk-manha", bimestre: 1, avaliacao: "trabalho",     nota: 5.5 },
+  { _id: 9, aluno_id: 3, turma: "silk-manha", bimestre: 1, avaliacao: "participacao", nota: 6.0 }
+])</pre>
+
+<p>Nove notas na turma da manhã (três alunos, três avaliações), mais uma na turma da noite. <code>nota</code> é número, não texto: <code>7.5</code> sem aspas. Esse detalhe vale ouro e volta na seção 9 — com <code>"7,5"</code> entre aspas, a média ignora o valor e ninguém vê.</p>
+
+<hr>
+
+<h2>3. Versão 1 — o boletim de um aluno</h2>
+
+<p>A primeira consulta é a que a Ana mais faz: abrir o boletim de alguém. Filtro pelo aluno e pelo bimestre, ordeno pela avaliação para a folha ficar sempre igual, e mostro só o que interessa.</p>
+
+<pre class="file" data-file="boletim.js">db.notas.find(
+  { aluno_id: 1, bimestre: 1 },
+  { nota: 1, avaliacao: 1 }
+).sort({ avaliacao: 1 })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.notas.find({ aluno_id: 1, bimestre: 1 }, { nota: 1, avaliacao: 1 }).sort({ avaliacao: 1 })
+[
+  { _id: 3, avaliacao: 'participacao', nota: 8 },
+  { _id: 1, avaliacao: 'prova', nota: 7.5 },
+  { _id: 2, avaliacao: 'trabalho', nota: 9 }
+]</pre>
+
+<p>Três notas do Bruno. A ordem saiu alfabética (<code>participacao</code>, <code>prova</code>, <code>trabalho</code>) porque o <code>sort</code> foi feito sobre um campo de texto. Se a Ana quisesse a ordem cronológica, precisaria de um campo de data — texto ordena alfabeticamente, não historicamente. E note que <code>8</code> aparece sem o <code>.0</code>: é o mesmo número, o MongoDB não guarda zeros à direita.</p>
+
+<p>Falta o principal: a média. Ela não está em lugar nenhum, e é isso que a v2 constrói.</p>
+
+<hr>
+
+<h2>4. Versão 2 — a média, o maior e o menor</h2>
+
+<p>Média é soma dividida pela quantidade — e é justamente a conta em que a gente erra ao programar, porque o número de notas muda. O MongoDB tem um acumulador que resolve isso: <code>$avg</code> (média). Ele soma os valores numéricos do grupo e divide por quantos <em>valores numéricos</em> encontrou.</p>
+
+<pre class="file" data-file="media.js">db.notas.aggregate([
+  { $match: { turma: "silk-manha", bimestre: 1 } },
+  { $group: { _id: "$aluno_id",
+      media: { $avg: "$nota" },
+      maior: { $max: "$nota" },
+      menor: { $min: "$nota" },
+      avaliacoes: { $sum: 1 } } },
+  { $sort: { media: -1 } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$match</dt><dd>filtra a turma e o bimestre <strong>antes</strong> de agrupar. Filtrar cedo é o que deixa o trabalho do grupo menor — e, se o campo tiver índice, é o que faz a consulta ser rápida.</dd>
+  <dt>$group</dt><dd>a etapa que junta as notas de cada aluno numa pilha.</dd>
+  <dt>_id: "$aluno_id"</dt><dd>a chave da pilha: um grupo por aluno. Sem o cifrão, todos os alunos cairiam num grupo chamado "aluno_id".</dd>
+  <dt>$avg: "$nota"</dt><dd>o acumulador da média. Ignora valores que não são números (texto, <code>null</code>) — e não avisa que ignorou.</dd>
+  <dt>$max: "$nota"</dt><dd>a maior nota do grupo. Funciona também com texto e data (maior alfabético, data mais recente).</dd>
+  <dt>$min: "$nota"</dt><dd>a menor nota do grupo.</dd>
+  <dt>avaliacoes: { $sum: 1 }</dt><dd>conta quantos lançamentos entraram na pilha. Somar <code>1</code> por documento é o mesmo que contar documentos.</dd>
+  <dt>$sort: { media: -1 }</dt><dd>do maior para o menor. O campo vem sem cifrão — dentro do <code>$sort</code>, cifrão é erro.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.notas.aggregate([
+...   { $match: { turma: "silk-manha", bimestre: 1 } },
+...   { $group: { _id: "$aluno_id",
+...       media: { $avg: "$nota" },
+...       maior: { $max: "$nota" },
+...       menor: { $min: "$nota" },
+...       avaliacoes: { $sum: 1 } } },
+...   { $sort: { media: -1 } }
+... ])
+[
+  { _id: 2, media: 9.5, maior: 10, menor: 9, avaliacoes: 3 },
+  { _id: 1, media: 8.166666666666666, maior: 9, menor: 7.5, avaliacoes: 3 },
+  { _id: 3, media: 5.166666666666667, maior: 6, menor: 4, avaliacoes: 3 }
+]</pre>
+
+<p>De novo o ponto flutuante, e de novo é a mesma história do dashboard: 7,5 + 9 + 8 = 24,5, e 24,5 ÷ 3 = 8,16666…, que em binário não tem representação exata. O valor está certo; o que está "errado" é a expectativa de ver duas casas. Arredondar é decisão de <strong>exibição</strong>, e por isso mora num <code>$project</code> no fim, não dentro do acumulador:</p>
+
+<pre class="term">loja> db.notas.aggregate([
+...   { $match: { turma: "silk-manha", bimestre: 1 } },
+...   { $group: { _id: "$aluno_id", media: { $avg: "$nota" } } },
+...   { $project: { media: { $round: ["$media", 1] } } },
+...   { $sort: { media: -1 } }
+... ])</pre>
+
+<p>Só que esse <code>$project</code> tem um problema: ele apaga o resto. Se você quiser média arredondada <em>e</em> o número de avaliações, escreva cada campo que deve sobreviver. É o comportamento do <code>$project</code> de agregação: ele monta a saída do zero, ao contrário do <code>$addFields</code>, que acrescenta sem apagar.</p>
+
+<div class="trymongosh" data-goal="outre:media: 8">
+<p class="try-task"><strong>Missão:</strong> o resumo abaixo soma as notas de cada aluno e chama isso de média — o Bruno aparece com 16, que é 7 + 9. Troque pela média de verdade e clique em Rodar. O campo tem de continuar se chamando <code>media</code>.</p>
+<pre class="script" data-file="mongosh">db.notas.drop()
+db.notas.insertMany([
+  { _id: 1, aluno: "Bruno", turma: "silk-manha", nota: 7 },
+  { _id: 2, aluno: "Bruno", turma: "silk-manha", nota: 9 },
+  { _id: 3, aluno: "Carla", turma: "silk-manha", nota: 10 },
+  { _id: 4, aluno: "Carla", turma: "silk-manha", nota: 8 },
+  { _id: 5, aluno: "Diego", turma: "silk-manha", nota: 4 },
+  { _id: 6, aluno: "Diego", turma: "silk-manha", nota: 6 }
+])
+db.notas.aggregate([
+  { $group: { _id: "$aluno", media: { $sum: "$nota" } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.notas.drop()
+db.notas.insertMany([
+  { _id: 1, aluno: "Bruno", turma: "silk-manha", nota: 7 },
+  { _id: 2, aluno: "Bruno", turma: "silk-manha", nota: 9 },
+  { _id: 3, aluno: "Carla", turma: "silk-manha", nota: 10 },
+  { _id: 4, aluno: "Carla", turma: "silk-manha", nota: 8 },
+  { _id: 5, aluno: "Diego", turma: "silk-manha", nota: 4 },
+  { _id: 6, aluno: "Diego", turma: "silk-manha", nota: 6 }
+])
+db.notas.aggregate([
+  { $group: { _id: "$aluno", media: { $avg: "$nota" } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>5. Versão 2 — aprovado, recuperação ou reprovado</h2>
+
+<p>A regra da escola da Ana é simples e cabe numa frase: média 7 ou mais aprova; entre 5 e 7 vai para recuperação; abaixo de 5 reprova. No MongoDB, "se … então … senão" é <code>$cond</code>, e como são três resultados (e não dois), você aninha um <code>$cond</code> dentro do outro.</p>
+
+<pre class="file" data-file="situacao.js">db.notas.aggregate([
+  { $match: { turma: "silk-manha", bimestre: 1 } },
+  { $group: { _id: "$aluno_id", media: { $avg: "$nota" } } },
+  { $addFields: { situacao: { $cond: [
+      { $gte: ["$media", 7] }, "aprovado",
+      { $cond: [ { $gte: ["$media", 5] }, "recuperacao", "reprovado" ] } ] } } },
+  { $sort: { media: -1 } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$cond</dt><dd>a expressão condicional. Recebe uma lista de três posições: a <strong>condição</strong>, o valor se verdadeira e o valor se falsa. Não existe <code>elseif</code>: o encadeamento é um <code>$cond</code> dentro do terceiro valor.</dd>
+  <dt>{ $gte: ["$media", 7] }</dt><dd>a condição: "média maior ou igual a 7". <code>$gte</code> é um operador de <strong>expressão</strong> (lista de dois valores), e não o <code>$gte</code> de filtro que você já viu — a grafia é a mesma, o contexto é que muda.</dd>
+  <dt>"aprovado"</dt><dd>o texto devolvido quando a condição é verdadeira. Texto literal entre aspas, sem cifrão.</dd>
+  <dt>{ $cond: [ … ] }</dt><dd>o segundo teste, que só é avaliado quando o primeiro falhou. Aqui: média 5 ou mais vai para recuperação.</dd>
+  <dt>"reprovado"</dt><dd>o resto. Quem não passou nos dois testes fica aqui — inclusive média <code>null</code>, que não é maior nem menor que nada.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.notas.aggregate([
+...   { $match: { turma: "silk-manha", bimestre: 1 } },
+...   { $group: { _id: "$aluno_id", media: { $avg: "$nota" } } },
+...   { $addFields: { situacao: { $cond: [
+...       { $gte: ["$media", 7] }, "aprovado",
+...       { $cond: [ { $gte: ["$media", 5] }, "recuperacao", "reprovado" ] } ] } } },
+...   { $sort: { media: -1 } }
+... ])
+[
+  { _id: 2, media: 9.5, situacao: 'aprovado' },
+  { _id: 1, media: 8.166666666666666, situacao: 'aprovado' },
+  { _id: 3, media: 5.166666666666667, situacao: 'recuperacao' }
+]</pre>
+
+<p>A regra agora mora no banco, não na cabeça de quem faz o relatório. Isso é bom (todo mundo usa a mesma conta) e perigoso (mudar o critério exige mudar a consulta em todos os lugares que a copiaram). A alternativa é guardar o critério como <strong>dado</strong> — uma coleção <code>config</code> com <code>{ notaAprovacao: 7, notaRecuperacao: 5 }</code> — e fazer o <code>$cond</code> ler dali com <code>$lookup</code>. Custa uma junção por consulta e ganha a possibilidade de a Ana mudar a régua sem pedir para um programador. Para uma escola, compensa.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'Diego',\s*media: 5,\s*situacao: 'recuperacao'">
+<p class="try-task"><strong>Missão:</strong> o boletim abaixo só sabe dizer aprovado ou reprovado, com corte em 6 — e por isso manda o Diego (média 5) direto para reprovado. Implante a regra da escola: 7 ou mais aprova, de 5 a 7 é recuperação, abaixo de 5 reprova. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.notas.drop()
+db.notas.insertMany([
+  { _id: 1, aluno: "Bruno", turma: "silk-manha", nota: 7 },
+  { _id: 2, aluno: "Bruno", turma: "silk-manha", nota: 9 },
+  { _id: 3, aluno: "Carla", turma: "silk-manha", nota: 10 },
+  { _id: 4, aluno: "Carla", turma: "silk-manha", nota: 8 },
+  { _id: 5, aluno: "Diego", turma: "silk-manha", nota: 4 },
+  { _id: 6, aluno: "Diego", turma: "silk-manha", nota: 6 }
+])
+db.notas.aggregate([
+  { $group: { _id: "$aluno", media: { $avg: "$nota" } } },
+  { $addFields: { situacao: { $cond: [ { $gte: ["$media", 6] }, "aprovado", "reprovado" ] } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.notas.drop()
+db.notas.insertMany([
+  { _id: 1, aluno: "Bruno", turma: "silk-manha", nota: 7 },
+  { _id: 2, aluno: "Bruno", turma: "silk-manha", nota: 9 },
+  { _id: 3, aluno: "Carla", turma: "silk-manha", nota: 10 },
+  { _id: 4, aluno: "Carla", turma: "silk-manha", nota: 8 },
+  { _id: 5, aluno: "Diego", turma: "silk-manha", nota: 4 },
+  { _id: 6, aluno: "Diego", turma: "silk-manha", nota: 6 }
+])
+db.notas.aggregate([
+  { $group: { _id: "$aluno", media: { $avg: "$nota" } } },
+  { $addFields: { situacao: { $cond: [ { $gte: ["$media", 7] }, "aprovado",
+      { $cond: [ { $gte: ["$media", 5] }, "recuperacao", "reprovado" ] } ] } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>6. Versão 3 — o boletim com nome: <code>$lookup</code> e <code>$arrayElemAt</code></h2>
+
+<p>A consulta anterior mostra <code>_id: 2</code>. A Ana quer o nome. O nome está em <code>alunos</code>, ligado pelo <code>aluno_id</code> que virou o <code>_id</code> do grupo — então o <code>$lookup</code> casa os dois diretamente.</p>
+
+<pre class="file" data-file="boletim-final.js">db.notas.aggregate([
+  { $match: { turma: "silk-manha", bimestre: 1 } },
+  { $group: { _id: "$aluno_id", media: { $avg: "$nota" } } },
+  { $lookup: { from: "alunos", localField: "_id", foreignField: "_id", as: "aluno" } },
+  { $addFields: {
+      nome: { $arrayElemAt: ["$aluno.nome", 0] },
+      media: { $round: ["$media", 1] } } },
+  { $addFields: { situacao: { $cond: [
+      { $gte: ["$media", 7] }, "aprovado",
+      { $cond: [ { $gte: ["$media", 5] }, "recuperacao", "reprovado" ] } ] } } },
+  { $project: { _id: 0, nome: 1, media: 1, situacao: 1 } },
+  { $sort: { media: -1 } }
+])</pre>
+
+<p>O <code>$lookup</code> sempre devolve uma <strong>lista</strong>, mesmo quando o casamento é único — daí o <code>aluno[0]</code> disfarçado de <code>$arrayElemAt: ["$aluno.nome", 0]</code>, que pega o primeiro elemento. E note a ordem das etapas: arredondei a média <strong>antes</strong> de calcular a situação, para a régua valer sobre o mesmo número que aparece na tela. Se você arredondasse depois, uma média 6,96 poderia aparecer como "7,0" e "recuperação" ao mesmo tempo.</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.notas.aggregate([
+...   { $match: { turma: "silk-manha", bimestre: 1 } },
+...   { $group: { _id: "$aluno_id", media: { $avg: "$nota" } } },
+...   { $lookup: { from: "alunos", localField: "_id", foreignField: "_id", as: "aluno" } },
+...   { $addFields: {
+...       nome: { $arrayElemAt: ["$aluno.nome", 0] },
+...       media: { $round: ["$media", 1] } } },
+...   { $addFields: { situacao: { $cond: [
+...       { $gte: ["$media", 7] }, "aprovado",
+...       { $cond: [ { $gte: ["$media", 5] }, "recuperacao", "reprovado" ] } ] } } },
+...   { $project: { _id: 0, nome: 1, media: 1, situacao: 1 } },
+...   { $sort: { media: -1 } }
+... ])
+[
+  { media: 9.5, nome: 'Carla', situacao: 'aprovado' },
+  { media: 8.2, nome: 'Bruno', situacao: 'aprovado' },
+  { media: 5.2, nome: 'Diego', situacao: 'recuperacao' }
+]</pre>
+
+<p>Agora sim, um boletim de verdade — desses que dá para imprimir. Três alunos, três situações calculadas a partir de dez documentos, em três coleções. O custo do <code>$lookup</code> aqui é três buscas (uma por aluno), o que é irrelevante para uma turma e aceitável para uma escola inteira. Se fosse um relatório de dez mil alunos, a conversa mudaria: você provavelmente guardaria o nome do aluno junto da nota e aceitaria o risco de o nome ficar desatualizado.</p>
+
+<hr>
+
+<h2>7. Versão 3 — o resumo por turma e a armadilha da média solitária</h2>
+
+<p>A última versão é o painel da direção: por turma, quantos alunos, quantos lançamentos e qual a média. Três acumuladores, um por pergunta — com um truque já visto no dashboard para contar alunos distintos: <code>$addToSet</code> e <code>$size</code>.</p>
+
+<pre class="file" data-file="turmas-resumo.js">db.notas.aggregate([
+  { $group: { _id: "$turma",
+      mediaTurma: { $avg: "$nota" },
+      alunos: { $addToSet: "$aluno_id" },
+      lancamentos: { $sum: 1 } } },
+  { $project: {
+      mediaTurma: { $round: ["$mediaTurma", 2] },
+      alunos: { $size: "$alunos" },
+      lancamentos: 1 } },
+  { $sort: { mediaTurma: -1 } }
+])</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.notas.aggregate([
+...   { $group: { _id: "$turma",
+...       mediaTurma: { $avg: "$nota" },
+...       alunos: { $addToSet: "$aluno_id" },
+...       lancamentos: { $sum: 1 } } },
+...   { $project: {
+...       mediaTurma: { $round: ["$mediaTurma", 2] },
+...       alunos: { $size: "$alunos" },
+...       lancamentos: 1 } },
+...   { $sort: { mediaTurma: -1 } }
+... ])
+[
+  { _id: 'silk-noite', lancamentos: 1, mediaTurma: 8, alunos: 1 },
+  { _id: 'silk-manha', lancamentos: 9, mediaTurma: 7.61, alunos: 3 }
+]</pre>
+
+<p>Olhe o topo da lista e desconfie. A turma da <strong>noite</strong> lidera com média 8, contra 7,61 da manhã — mas ela tem <strong>um</strong> lançamento e <strong>um</strong> aluno. A média de uma nota só é aquela nota; ela não diz nada sobre a turma. Se o painel mostrar as duas lado a lado sem o número de lançamentos, a Ana vai concluir que a turma da noite é melhor e talvez remaneje a professora. Toda média precisa vir acompanhada da quantidade — por isso a consulta traz <code>lancamentos</code> e <code>alunos</code> mesmo sem ninguém ter pedido.</p>
+
+<div class="trymongosh" data-goal="outre:\[\s*\{ _id: 'Carla'">
+<p class="try-task"><strong>Missão:</strong> o resumo abaixo calcula a média de cada aluno, mas sai na ordem em que os alunos apareceram (Bruno, Carla, Diego). Faça sair do melhor para o pior — Carla primeiro — e clique em Rodar. Uma etapa resolve.</p>
+<pre class="script" data-file="mongosh">db.notas.drop()
+db.notas.insertMany([
+  { _id: 1, aluno: "Bruno", turma: "silk-manha", nota: 7 },
+  { _id: 2, aluno: "Bruno", turma: "silk-manha", nota: 9 },
+  { _id: 3, aluno: "Carla", turma: "silk-manha", nota: 10 },
+  { _id: 4, aluno: "Carla", turma: "silk-manha", nota: 8 },
+  { _id: 5, aluno: "Diego", turma: "silk-manha", nota: 4 },
+  { _id: 6, aluno: "Diego", turma: "silk-manha", nota: 6 }
+])
+db.notas.aggregate([
+  { $group: { _id: "$aluno", media: { $avg: "$nota" } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.notas.drop()
+db.notas.insertMany([
+  { _id: 1, aluno: "Bruno", turma: "silk-manha", nota: 7 },
+  { _id: 2, aluno: "Bruno", turma: "silk-manha", nota: 9 },
+  { _id: 3, aluno: "Carla", turma: "silk-manha", nota: 10 },
+  { _id: 4, aluno: "Carla", turma: "silk-manha", nota: 8 },
+  { _id: 5, aluno: "Diego", turma: "silk-manha", nota: 4 },
+  { _id: 6, aluno: "Diego", turma: "silk-manha", nota: 6 }
+])
+db.notas.aggregate([
+  { $group: { _id: "$aluno", media: { $avg: "$nota" } } },
+  { $sort: { media: -1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>8. Deixando a consulta rápida: os dois índices que importam</h2>
+
+<p>Duas consultas sustentam o sistema: o boletim de um aluno e o relatório de uma turma. Cada uma pede um índice, e cada índice cobra espaço e um pouco de escrita.</p>
+
+<pre class="file" data-file="indices.js">db.notas.createIndex({ aluno_id: 1, bimestre: 1, avaliacao: 1 })
+db.notas.createIndex({ turma: 1, bimestre: 1 })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.notas.createIndex({ aluno_id: 1, bimestre: 1, avaliacao: 1 })
+aluno_id_1_bimestre_1_avaliacao_1
+loja> db.notas.createIndex({ turma: 1, bimestre: 1 })
+turma_1_bimestre_1</pre>
+
+<p>A ordem dos campos no índice não é enfeite: primeiro o que você <strong>filtra com igualdade</strong>, depois o que ordena ou filtra por faixa. O primeiro índice serve exatamente à consulta da seção 3 (<code>find({ aluno_id, bimestre }).sort({ avaliacao })</code>): o MongoDB acha as três notas no índice e já as encontra na ordem. O segundo serve ao <code>$match</code> das seções 4 e 5.</p>
+
+<p>E o índice único, que este projeto precisa e ainda não tem: o mesmo aluno não pode ter duas notas na mesma avaliação do mesmo bimestre. Isso não é estilo, é regra de negócio — e o banco sabe impor regra com índice único. A seção seguinte mostra o que acontece quando alguém tenta burlar.</p>
+
+<pre class="file" data-file="unico.js">db.notas.createIndex(
+  { aluno_id: 1, turma: 1, bimestre: 1, avaliacao: 1 },
+  { unique: true }
+)</pre>
+
+<pre class="term">loja> db.notas.createIndex({ aluno_id: 1, turma: 1, bimestre: 1, avaliacao: 1 }, { unique: true })
+aluno_id_1_turma_1_bimestre_1_avaliacao_1</pre>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três tropeços reais, com a mensagem como o MongoDB 8.0.4 devolveu.</p>
+
+<div class="cenario">
+<strong>Erro 1 — a nota lançada duas vezes</strong>
+<p>Com o índice único no lugar, tentar gravar de novo a prova da Carla no 1º bimestre é recusado. O erro é longo e cheio de informação útil: coleção, nome do índice e a chave que repetiu.</p>
+<pre class="file" data-file="errado1.js">db.notas.insertOne({
+  aluno_id: 2, turma: "silk-manha", bimestre: 1, avaliacao: "prova", nota: 10
+})</pre>
+<pre class="out">E11000 duplicate key error collection: loja.notas index: aluno_id_1_turma_1_bimestre_1_avaliacao_1 dup key: { aluno_id: 2, turma: "silk-manha", bimestre: 1, avaliacao: "prova" }</pre>
+<p>"duplicate key error" = erro de chave duplicada. A chave que já existia está ali, por extenso — dá para conferir se o problema é realmente o que você pensa. Neste caso o certo não é "forçar a gravação", é <strong>corrigir</strong> a nota que já existe com <code>updateOne()</code> e <code>$set</code>. Correção de nota é atualização, não inserção nova.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — a nota gravada como texto</strong>
+<p>Alguém digita <code>"8,5"</code> com aspas e com vírgula. O documento é aceito (o MongoDB não valida tipo por conta própria), e o <code>$avg</code> passa a ignorar esse valor — sem erro, sem aviso.</p>
+<pre class="file" data-file="errado2.js">db.notas.insertOne({ aluno_id: 4, turma: "silk-noite", bimestre: 1, avaliacao: "trabalho", nota: "8,5" })
+
+db.notas.aggregate([
+  { $match: { aluno_id: 4 } },
+  { $group: { _id: "$aluno_id", media: { $avg: "$nota" }, n: { $sum: 1 } } }
+])</pre>
+<pre class="out">[ { _id: 4, media: 8, n: 2 } ]</pre>
+<p>Note a contradição: <code>n: 2</code> diz que dois documentos entraram no grupo, mas a <code>media: 8</code> é exatamente a única nota numérica (8). O <code>$avg</code> contou um e o <code>$sum: 1</code> contou dois. A causa é o tipo: <code>"8,5"</code> é texto, e o MongoDB não converte texto em número para somar. A defesa é o <strong>JSON Schema</strong> na coleção (aula <a href="json-schema.html">Validação com JSON Schema</a>), que recusa o documento na porta, ou validar na aplicação. Só assim você descobre o problema na hora e não no boletim.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$round</code> dentro do <code>$group</code></strong>
+<p>Arredondar a média parece coisa de acumulador, mas não é: <code>$round</code> é uma <strong>expressão</strong>, e expressões não são acumuladores. O servidor recusa.</p>
+<pre class="file" data-file="errado3.js">db.notas.aggregate([
+  { $group: { _id: "$aluno_id", media: { $round: [ { $avg: "$nota" }, 1 ] } } }
+])</pre>
+<pre class="out">MongoServerError: The $round accumulator is a unary operator</pre>
+<p>"The $round accumulator is a unary operator" = o <code>$round</code> usado como acumulador é um operador unário (de um valor só). A regra é: dentro do <code>$group</code>, cada campo é um acumulador (<code>$avg</code>, <code>$sum</code>, <code>$max</code>…). Arredondar é etapa seguinte, num <code>$project</code> ou <code>$addFields</code>:</p>
+<pre class="file" data-file="certo3.js">db.notas.aggregate([
+  { $group: { _id: "$aluno_id", media: { $avg: "$nota" } } },
+  { $project: { media: { $round: ["$media", 1] } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida do sistema escolar</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Acumulador</th><th>Serve para</th><th>Com valor não numérico</th></tr>
+<tr><td><code>$avg</code></td><td>média dos valores numéricos</td><td>ignora o documento (e não avisa)</td></tr>
+<tr><td><code>$sum</code></td><td>soma (ou contagem, com <code>1</code>)</td><td>entra como zero</td></tr>
+<tr><td><code>$max</code> / <code>$min</code></td><td>maior / menor nota</td><td>compara texto e data também</td></tr>
+<tr><td><code>$addToSet</code></td><td>lista sem repetir</td><td>combina com <code>$size</code> para contar alunos</td></tr>
+<tr><td><code>$count</code></td><td>contagem por grupo</td><td>conta todos os documentos</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Coleção</th><th>Campos</th><th>Por que assim</th></tr>
+<tr><td><code>turmas</code></td><td><code>_id</code> texto, <code>nome</code>, <code>professora</code>, <code>vagas</code></td><td>poucas, lidas junto do relatório; <code>_id</code> curto facilita a leitura dos comandos</td></tr>
+<tr><td><code>alunos</code></td><td><code>_id</code>, <code>nome</code>, <code>turma</code>, <code>desde</code></td><td>o nome muda raramente e é lido em todo boletim</td></tr>
+<tr><td><code>notas</code></td><td><code>aluno_id</code>, <code>turma</code>, <code>bimestre</code>, <code>avaliacao</code>, <code>nota</code></td><td>cresce todo bimestre; <code>turma</code> repetida evita junção no relatório</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Índice</th><th>Para a consulta</th><th>Custo</th></tr>
+<tr><td><code>{ aluno_id: 1, bimestre: 1, avaliacao: 1 }</code></td><td>boletim de um aluno, em ordem de avaliação</td><td>espaço + escrita mais lenta</td></tr>
+<tr><td><code>{ turma: 1, bimestre: 1 }</code></td><td>relatório e situação da turma</td><td>idem</td></tr>
+<tr><td><code>{ aluno_id: 1, turma: 1, bimestre: 1, avaliacao: 1 }</code> <strong>único</strong></td><td>impedir nota repetida</td><td>recusa inserções duplicadas — proposital</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. A média de um aluno veio <code>8.166666666666666</code>. Qual é a atitude certa?</p><label><input type="radio" name="q1"> trocar <code>$avg</code> por <code>$sum</code> e dividir por 3 na mão</label><label><input type="radio" name="q1"> arredondar com <code>$round</code> numa etapa de <code>$project</code>, na hora de exibir</label><label><input type="radio" name="q1"> gravar a média já arredondada dentro da nota</label><label><input type="radio" name="q1"> criar um índice para a média ficar exata</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Um aluno tem média 5,0. Com a regra "7 ou mais aprova, de 5 a 7 recuperação, abaixo disso reprova", qual é a situação?</p><label><input type="radio" name="q2"> aprovado</label><label><input type="radio" name="q2"> reprovado</label><label><input type="radio" name="q2"> recuperação, porque 5 é maior ou igual a 5</label><label><input type="radio" name="q2"> dá erro, porque média não pode ser 5</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Por que a consulta de resumo por turma mostra <code>lancamentos</code> e <code>alunos</code> junto da média?</p><label><input type="radio" name="q3"> porque uma média calculada sobre um único lançamento não representa a turma</label><label><input type="radio" name="q3"> porque o <code>$avg</code> só funciona com esses campos presentes</label><label><input type="radio" name="q3"> porque o MongoDB exige três acumuladores por grupo</label><label><input type="radio" name="q3"> para ocupar menos espaço no índice</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.notas.aggregate([ { $group: { _id: "$aluno_id", media: { <input data-answer="$avg">: "$nota" } } } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Turma, aluno e nota são coleções separadas: cada uma tem o seu ritmo de leitura e de escrita.</li>
+  <li>A nota repete o campo <code>turma</code> de propósito — troca espaço por uma junção a menos em todo relatório.</li>
+  <li><code>$avg</code>, <code>$max</code> e <code>$min</code> montam o boletim sem nenhuma média gravada.</li>
+  <li>Média com ponto flutuante sobra casa decimal; arredondar é trabalho de <code>$project</code>, não de acumulador.</li>
+  <li><code>$cond</code> encadeado dá três resultados: aprovado, recuperação, reprovado — regra no banco, não na cabeça de quem relata.</li>
+  <li><code>$lookup</code> traz o nome do aluno; como ele sempre devolve lista, <code>$arrayElemAt: [lista, 0]</code> pega o primeiro.</li>
+  <li>Toda média precisa do número de lançamentos ao lado: a média de uma nota só é enganosa.</li>
+  <li>Índice composto começa pelo campo que você filtra com igualdade; o único impede nota repetida e devolve <code>E11000</code>.</li>
+  <li>Nota gravada como texto é aceita e silenciosamente ignorada pelo <code>$avg</code> — tipo é regra de negócio, não detalhe.</li>
+  <li>Acumulador dentro de <code>$group</code>, expressão fora dele: <code>$round</code> no lugar errado dá <code>The $round accumulator is a unary operator</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

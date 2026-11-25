@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delivery no MongoDB — projeto de fila, entregadores e prazos | Guia MongoDB</title>
+<meta name="description" content="Projeto de delivery no MongoDB em três versões: fila de pedidos, aceite atômico com findOneAndUpdate, tempo médio de entrega com $subtract e taxa de cancelamento.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto: <span class="hl">Delivery</span></h1>
+
+<p class="intro">A <strong>Ana</strong> começou a entregar camiseta de bicicleta. Hoje são três entregadores, um grupo de WhatsApp e um caderno. Quando chega pedido novo, ela escreve no caderno e manda mensagem no grupo: "alguém pega o do Centro?". Dois respondem "eu". O pedido sai com um, o outro fica achando que saiu com ele, e o cliente recebe duas ligações. À noite, a Ana tenta lembrar quantos pedidos foram cancelados e quanto tempo levou cada entrega — e o caderno não sabe responder. Neste projeto você constrói o delivery em três versões. A v1 tem a <strong>fila</strong> de pedidos e o histórico de cada mudança de estado. A v2 resolve o "alguém pega?" com uma operação atômica que garante um entregador só por pedido. A v3 calcula tempo médio de entrega, taxa de cancelamento e desempenho por entregador — os números que a Ana olha no fim do dia.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que o <strong>histórico de status</strong> fica embutido no pedido, e não numa coleção separada.</li>
+  <li>Montar a fila com <code>find()</code> + <code>sort()</code> e por que FIFO importa no delivery.</li>
+  <li>Mudar o estado do pedido com <code>$set</code> e registrar a passagem com <code>$push</code> na mesma escrita.</li>
+  <li><code>findOneAndUpdate()</code>: alterar <strong>e</strong> receber o documento na mesma ida ao banco.</li>
+  <li>Como o filtro com o status atual impede que dois entregadores peguem o mesmo pedido.</li>
+  <li>O que significa receber <code>null</code> em vez do documento — e por que isso é uma boa notícia.</li>
+  <li>Subtrair datas com <code>$subtract</code>, converter em minutos com <code>$divide</code> e tirar média com <code>$avg</code>.</li>
+  <li>Calcular taxa de cancelamento com <code>$cond</code>, <code>$divide</code> e <code>$multiply</code>.</li>
+  <li>A diferença entre "entregas atribuídas" e "entregas concluídas" e como ela engana um relatório.</li>
+  <li>O índice que a fila precisa e os erros reais de <code>$push</code> e de subtração invertida.</li>
+</ul>
+</div>
+
+<p>As saídas desta página foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no <code>mongosh</code> da máquina <code>ana@notebook</code>, banco <code>loja</code>, com seis pedidos em estados diferentes. As caixas <strong>Experimente</strong> rodam o simulador do <code>mongosh</code> no navegador com quatro pedidos e a hora em texto (<code>"10:30"</code>), porque o simulador não traz todas as funções de data; a ordem e as contas são as mesmas do laboratório.</p>
+
+<hr>
+
+<h2>1. A ideia: o quadro de ímãs na parede</h2>
+
+<p>Muita cozinha de restaurante trabalha com um quadro magnético dividido em colunas: <em>chegou</em>, <em>aceito</em>, <em>em rota</em>, <em>entregue</em>. Cada pedido é um ímã que anda de coluna em coluna. O quadro não guarda só "onde o pedido está": guarda a <strong>posição</strong> de todos ao mesmo tempo, e qualquer pessoa que chega enxerga a situação inteira num olhar. É a ferramenta mais antiga de gestão de fluxo que existe, e o delivery da Ana precisa exatamente dela.</p>
+
+<p>O detalhe que o quadro resolve sozinho, sem ninguém perceber: quando o ímã sai de uma coluna e vai para outra, ele <strong>deixa de estar</strong> na primeira. Não existe ímã em duas colunas. É por isso que dois entregadores não pegam o mesmo pedido — a ação de pegar é, fisicamente, retirar o ímã da coluna "chegou". No banco de dados, essa operação precisa ser reproduzida com um comando que só tenha efeito se o pedido ainda estiver na coluna certa. É o assunto da seção 5, e é a parte do projeto que mais gente erra.</p>
+
+<p>A quarta coluna, <em>entregue</em>, é onde os números nascem. A diferença entre a hora em que o pedido chegou e a hora em que foi entregue é o tempo de entrega; a proporção de ímãs na coluna <em>cancelado</em> é a taxa de cancelamento. Nada disso precisa ser digitado: se as datas estiverem gravadas, o banco calcula. É o mesmo raciocínio do dashboard, aplicado a um fluxo com horários.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No quadro de ímãs</th><th>No MongoDB</th><th>Comando</th></tr>
+<tr><td>prender um pedido novo na coluna "chegou"</td><td>inserir com <code>status: "novo"</code></td><td><code>insertOne()</code></td></tr>
+<tr><td>ler a coluna "chegou" de cima para baixo</td><td>filtrar por status e ordenar por hora</td><td><code>find().sort()</code></td></tr>
+<tr><td>mover o ímã para outra coluna</td><td>trocar o <code>status</code></td><td><code>$set</code></td></tr>
+<tr><td>anotar no verso do ímã a hora da mudança</td><td>empurrar item no histórico</td><td><code>$push</code></td></tr>
+<tr><td>pegar o ímã só se ainda estiver lá</td><td>atualizar com o status no filtro</td><td><code>findOneAndUpdate()</code></td></tr>
+<tr><td>tempo que o ímã levou</td><td>subtrair duas datas</td><td><code>$subtract</code></td></tr>
+<tr><td>quantos ímãs caíram no chão</td><td>contar por condição</td><td><code>$sum</code> + <code>$cond</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O desenho: o pedido carrega a própria linha do tempo</h2>
+
+<p>Uma coleção, <code>entregas</code>. Cada documento tem o cliente, o bairro, o total, o <code>status</code> atual e — aqui está a decisão de modelagem — um campo <code>historico</code> que é uma <strong>lista de objetos</strong>, um por mudança de estado, com o status e a hora. Isso é <em>embutir</em>: o histórico mora dentro do pedido. No chat fizemos o contrário (mensagem aponta para a sala), então vale entender por que aqui é diferente.</p>
+
+<p>Três razões. Primeira: o histórico de um pedido tem tamanho pequeno e previsível (quatro, cinco etapas). Segunda: ele é <strong>sempre lido junto</strong> com o pedido — a tela de detalhe mostra o pedido e a linha do tempo na mesma página. Terceira: ele nunca é consultado sozinho ("todos os históricos do dia" não é uma pergunta que alguém faz). No chat, ao contrário, as mensagens são muitas, chegam sem parar e são consultadas por conta própria. A regra prática: se o filho só existe para o pai e é pequeno, embuta; se cresce sem limite e é consultado sozinho, referencie.</p>
+
+<pre class="file" data-file="entregas.js">db.entregas.insertMany([
+  { _id: 1, cliente: "Carla", bairro: "Centro", total: 99.8, status: "novo",
+    criadoEm: ISODate("2024-03-05T11:00:00Z"),
+    historico: [ { status: "novo", em: ISODate("2024-03-05T11:00:00Z") } ] },
+  { _id: 2, cliente: "Diego", bairro: "Boa Vista", total: 54.9, status: "novo",
+    criadoEm: ISODate("2024-03-05T10:30:00Z"),
+    historico: [ { status: "novo", em: ISODate("2024-03-05T10:30:00Z") } ] },
+  { _id: 4, cliente: "Bruno", bairro: "Centro", total: 149.7, status: "entregue",
+    entregador: "Carla",
+    criadoEm: ISODate("2024-03-05T08:00:00Z"),
+    aceitoEm: ISODate("2024-03-05T08:05:00Z"),
+    entregueEm: ISODate("2024-03-05T08:35:00Z") }
+])</pre>
+
+<p>Repare que o status aparece em dois lugares: no campo <code>status</code> (o ímã, que serve para filtrar) e no fim do <code>historico</code> (a trilha, que serve para explicar). Isso é redundância <strong>proposital</strong>: filtrar por <code>status</code> é rápido e indexável; ler o último item de uma lista a cada consulta da fila, não. O custo é que as duas cópias podem divergir se alguém atualizar só uma — e é por isso que as duas andam no mesmo comando, como você vai ver.</p>
+
+<p>Os horários também se repetem: <code>criadoEm</code> no documento e no primeiro item do histórico; <code>aceitoEm</code> e <code>entregueEm</code> em campos próprios, além de aparecerem no histórico. Campos de data "achatados" assim existem porque as contas de tempo (seção 7) ficam muito mais simples: <code>$subtract: ["$entregueEm", "$criadoEm"]</code> em vez de garimpar dentro de uma lista.</p>
+
+<hr>
+
+<h2>3. Versão 1 — o pedido nasce e entra na fila</h2>
+
+<p>A fila é a coluna "chegou" do quadro, e a ordem dela é a ordem de chegada: primeiro que pediu, primeiro que é atendido (FIFO, <em>first in, first out</em>). Sem essa ordem, o pedido mais novo pode ser pego antes e o cliente antigo espera — reclamação garantida.</p>
+
+<pre class="file" data-file="fila.js">db.entregas.find(
+  { status: "novo" },
+  { cliente: 1, criadoEm: 1 }
+).sort({ criadoEm: 1 })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.entregas.find({ status: "novo" }, { cliente: 1, criadoEm: 1 }).sort({ criadoEm: 1 })
+[
+  {
+    _id: 2,
+    cliente: 'Diego',
+    criadoEm: ISODate('2024-03-05T10:30:00.000Z')
+  },
+  {
+    _id: 1,
+    cliente: 'Carla',
+    criadoEm: ISODate('2024-03-05T11:00:00.000Z')
+  }
+]</pre>
+
+<p>Dois pedidos esperando: o do Diego (10:30) na frente, o da Carla (11:00) atrás. É o oposto da lista de conversas do chat, que mostrava o mais recente primeiro — aqui o mais antigo tem prioridade. O mesmo <code>sort</code>, direções diferentes, porque o significado do tempo é outro. Esse é o tipo de decisão que não se copia de um projeto para outro sem pensar.</p>
+
+<div class="trymongosh" data-goal="outre:\[\s*\{ _id: 2">
+<p class="try-task"><strong>Missão:</strong> a consulta abaixo devolve <em>todos</em> os pedidos, inclusive os já entregues e os cancelados. Mostre só os que estão na fila (<code>status: "novo"</code>), <strong>do mais antigo para o mais novo</strong>, e clique em Rodar. O primeiro da lista tem de ser o pedido 2.</p>
+<pre class="script" data-file="mongosh">db.entregas.drop()
+db.entregas.insertMany([
+  { _id: 1, cliente: "Carla", status: "novo",      hora: "11:00", total: 99.8 },
+  { _id: 2, cliente: "Diego", status: "novo",      hora: "10:30", total: 54.9 },
+  { _id: 3, cliente: "Elisa", status: "entregue",  hora: "09:00", total: 29.9 },
+  { _id: 4, cliente: "Bruno", status: "cancelado", hora: "09:30", total: 54.9 }
+])
+db.entregas.find({}, { cliente: 1, status: 1, hora: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.entregas.drop()
+db.entregas.insertMany([
+  { _id: 1, cliente: "Carla", status: "novo",      hora: "11:00", total: 99.8 },
+  { _id: 2, cliente: "Diego", status: "novo",      hora: "10:30", total: 54.9 },
+  { _id: 3, cliente: "Elisa", status: "entregue",  hora: "09:00", total: 29.9 },
+  { _id: 4, cliente: "Bruno", status: "cancelado", hora: "09:30", total: 54.9 }
+])
+db.entregas.find({ status: "novo" }, { cliente: 1, status: 1, hora: 1 }).sort({ hora: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>4. Versão 1 — o ímã muda de coluna e o histórico registra</h2>
+
+<p>Mudar o estado é <code>$set</code> no <code>status</code> — e, no mesmo comando, <code>$push</code> de um item no <code>historico</code>. Duas alterações num comando só: ou as duas acontecem, ou nenhuma. Isso resolve metade do problema da redundância que comentamos na seção 2.</p>
+
+<pre class="file" data-file="aceitar.js">db.entregas.updateOne(
+  { _id: 2 },
+  { $set: { status: "aceito", entregador: "Bruno",
+            aceitoEm: ISODate("2024-03-05T12:00:00Z") },
+    $push: { historico: { status: "aceito",
+                          em: ISODate("2024-03-05T12:00:00Z") } } }
+)</pre>
+
+<p>Aqui cada chave do objeto de atualização é um <strong>operador</strong>, não um campo: <code>$set</code> grava valores, <code>$push</code> acrescenta à lista. Se você escrevesse <code>{ status: "aceito" }</code> sem operador, o MongoDB recusaria — atualização sem operador é substituição, e substituir apagaria o resto do documento.</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.entregas.updateOne(
+...   { _id: 2 },
+...   { $set: { status: "aceito", entregador: "Bruno",
+...             aceitoEm: ISODate("2024-03-05T12:00:00Z") },
+...     $push: { historico: { status: "aceito",
+...                           em: ISODate("2024-03-05T12:00:00Z") } } }
+... )
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}</pre>
+
+<p>O comando funcionou, mas a resposta não diz <em>qual</em> documento mudou nem como ficou. Para a tela do entregador, isso é pouco: ele precisa ver o pedido com o endereço depois de aceitar. A solução é o comando da próxima seção.</p>
+
+<hr>
+
+<h2>5. Versão 2 — um pedido, um entregador</h2>
+
+<p>O problema do grupo de WhatsApp tem nome técnico: <strong>condição de corrida</strong> (<em>race condition</em>). Dois entregadores leem "pedido 2 está novo" ao mesmo tempo, os dois decidem aceitar, os dois gravam. O último a gravar vence e o primeiro fica achando que ganhou. A solução não é "avisar no grupo": é fazer a leitura e a escrita serem uma coisa só, e condicionar a escrita ao estado que você viu.</p>
+
+<p>O comando é <code>findOneAndUpdate()</code> (achar um e atualizar): ele procura o primeiro documento que casa com o filtro, aplica a atualização e <strong>devolve o documento</strong> — antes ou depois da mudança, conforme a opção. O ponto crucial está no filtro: <code>{ _id: 2, status: "novo" }</code> só casa enquanto o pedido estiver novo. Se outro entregador já aceitou, o <code>status</code> virou <code>"aceito"</code> e o filtro não acha mais nada.</p>
+
+<pre class="file" data-file="pegar.js">db.entregas.findOneAndUpdate(
+  { _id: 2, status: "novo" },
+  { $set: { status: "aceito", entregador: "Bruno",
+            aceitoEm: ISODate("2024-03-05T12:00:00Z") },
+    $push: { historico: { status: "aceito",
+                          em: ISODate("2024-03-05T12:00:00Z") } } },
+  { returnDocument: "after" }
+)</pre>
+
+<dl class="anatomy">
+  <dt>findOneAndUpdate</dt><dd>o método que junta busca + atualização + devolução do documento numa única operação atômica.</dd>
+  <dt>{ _id: 2, status: "novo" }</dt><dd>o filtro com <strong>duas condições</strong>. O <code>_id</code> diz qual pedido; o <code>status</code> diz em que estado ele precisa estar. É essa segunda condição que impede o aceite duplo.</dd>
+  <dt>{ $set: … }</dt><dd>a atualização. Aqui entram o novo estado, o entregador e a hora do aceite.</dd>
+  <dt>$push</dt><dd>acrescenta um item à lista <code>historico</code>. Vem no mesmo objeto de atualização do <code>$set</code>, e por isso as duas mudanças são indivisíveis.</dd>
+  <dt>{ returnDocument: "after" }</dt><dd>a opção que decide o que volta: <code>"after"</code> devolve o documento <strong>depois</strong> da mudança; <code>"before"</code> (o padrão) devolve como era antes. Sem essa opção você recebe o documento velho e acha que nada aconteceu.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.entregas.findOneAndUpdate(
+...   { _id: 2, status: "novo" },
+...   { $set: { status: "aceito", entregador: "Bruno",
+...             aceitoEm: ISODate("2024-03-05T12:00:00Z") },
+...     $push: { historico: { status: "aceito",
+...                           em: ISODate("2024-03-05T12:00:00Z") } } },
+...   { returnDocument: "after" }
+... )
+{
+  _id: 2,
+  cliente: 'Diego',
+  bairro: 'Boa Vista',
+  total: 54.9,
+  status: 'aceito',
+  criadoEm: ISODate('2024-03-05T10:30:00.000Z'),
+  historico: [
+    {
+      status: 'novo',
+      em: ISODate('2024-03-05T10:30:00.000Z')
+    },
+    {
+      status: 'aceito',
+      em: ISODate('2024-03-05T12:00:00.000Z')
+    }
+  ],
+  aceitoEm: ISODate('2024-03-05T12:00:00.000Z'),
+  entregador: 'Bruno'
+}</pre>
+
+<p>O documento voltou inteiro, com o histórico de duas entradas e o entregador gravado. Agora a parte que faz a mágica: o segundo entregador, tentando o mesmo pedido, recebe outra coisa.</p>
+
+<pre class="term">loja> db.entregas.findOneAndUpdate({ _id: 2, status: "novo" }, { $set: { entregador: "Carla" } }, { returnDocument: "after" })
+null</pre>
+
+<p><code>null</code>. O filtro não encontrou nenhum documento com <code>_id: 2</code> <strong>e</strong> <code>status: "novo"</code>, então nada foi alterado e nada voltou. Na prática: a Carla tentou pegar um pedido que já era do Bruno e o sistema disse "não". O <code>null</code> não é erro — é a resposta correta. Seu código de aplicação deve tratar <code>null</code> como "alguém chegou antes, tente outro pedido", e não como falha.</p>
+
+<div class="trymongosh" data-goal="outre:entregador: 'Bruno'">
+<p class="try-task"><strong>Missão:</strong> o script abaixo usa <code>updateOne()</code> para aceitar o pedido 1, e por isso não recebe o documento de volta — só um resumo de contadores. Troque por <code>findOneAndUpdate()</code> com <code>returnDocument: "after"</code> para ver o pedido com o entregador e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.entregas.drop()
+db.entregas.insertMany([
+  { _id: 1, cliente: "Carla", status: "novo",      hora: "11:00", total: 99.8 },
+  { _id: 2, cliente: "Diego", status: "novo",      hora: "10:30", total: 54.9 },
+  { _id: 3, cliente: "Elisa", status: "entregue",  hora: "09:00", total: 29.9 },
+  { _id: 4, cliente: "Bruno", status: "cancelado", hora: "09:30", total: 54.9 }
+])
+db.entregas.updateOne(
+  { _id: 1, status: "novo" },
+  { $set: { status: "aceito", entregador: "Bruno" } }
+)</pre>
+<pre class="solucao" data-file="mongosh">db.entregas.drop()
+db.entregas.insertMany([
+  { _id: 1, cliente: "Carla", status: "novo",      hora: "11:00", total: 99.8 },
+  { _id: 2, cliente: "Diego", status: "novo",      hora: "10:30", total: 54.9 },
+  { _id: 3, cliente: "Elisa", status: "entregue",  hora: "09:00", total: 29.9 },
+  { _id: 4, cliente: "Bruno", status: "cancelado", hora: "09:30", total: 54.9 }
+])
+db.entregas.findOneAndUpdate(
+  { _id: 1, status: "novo" },
+  { $set: { status: "aceito", entregador: "Bruno" } },
+  { returnDocument: "after" }
+)</pre>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Devolve</th><th>Impede aceite duplo?</th></tr>
+<tr><td><code>updateOne()</code></td><td>contadores (<code>matchedCount</code>, <code>modifiedCount</code>)</td><td>só se o filtro incluir o status atual</td></tr>
+<tr><td><code>updateMany()</code></td><td>contadores</td><td>não serve para pegar um pedido: toca vários</td></tr>
+<tr><td><code>findOneAndUpdate()</code> com <code>returnDocument: "after"</code></td><td>o documento atualizado, ou <code>null</code></td><td>sim, com o status no filtro</td></tr>
+<tr><td>ler com <code>findOne()</code> e depois gravar com <code>updateOne()</code></td><td>nada útil</td><td><strong>não</strong>: é a corrida que perde pedido</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. Versão 2 — o índice da fila</h2>
+
+<p>A fila é consultada dezenas de vezes por dia, sempre do mesmo jeito: filtrar por <code>status</code> e ordenar por <code>criadoEm</code>. Um índice composto nessa ordem transforma "ler tudo e ordenar" em "ir direto nas fichas certas, já ordenadas".</p>
+
+<pre class="file" data-file="indice.js">db.entregas.createIndex({ status: 1, criadoEm: 1 })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.entregas.createIndex({ status: 1, criadoEm: 1 })
+status_1_criadoEm_1</pre>
+
+<p>Ordem dos campos outra vez: primeiro o que você compara com igualdade (<code>status: "novo"</code>), depois o que ordena (<code>criadoEm</code>). Invertido, o índice ainda ajuda, mas o servidor precisa ordenar uma parte em memória. O custo é o de sempre — espaço e escrita mais lenta —, e num delivery que recebe centenas de pedidos por hora isso conta.</p>
+
+<hr>
+
+<h2>7. Versão 3 — quanto tempo levou: contas com datas</h2>
+
+<p>Datas no MongoDB são números (milissegundos desde 1º de janeiro de 1970). Então dá para subtrair duas datas, e o resultado vem em milissegundos. Dividir por 60.000 converte em minutos.</p>
+
+<pre class="file" data-file="tempo.js">db.entregas.aggregate([
+  { $match: { status: "entregue" } },
+  { $project: { cliente: 1,
+      minutos: { $divide: [ { $subtract: ["$entregueEm", "$criadoEm"] }, 60000 ] } } },
+  { $group: { _id: null, entregas: { $sum: 1 }, tempoMedio: { $avg: "$minutos" } } },
+  { $project: { _id: 0, entregas: 1, tempoMedio: { $round: ["$tempoMedio", 1] } } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$project: { cliente: 1, minutos: … }</dt><dd>cria o campo calculado <code>minutos</code> e <strong>mantém</strong> o <code>cliente</code> e o <code>_id</code>. Tudo o que não estiver listado some — no <code>$project</code>, o resultado é montado do zero.</dd>
+  <dt>$subtract: [a, b]</dt><dd>subtrai <code>b</code> de <code>a</code>. Com datas, devolve a diferença em milissegundos. A ordem importa: invertida, o resultado é negativo (seção 9).</dd>
+  <dt>60000</dt><dd>milissegundos em um minuto. Número literal, sem aspas: se virar texto, a divisão falha.</dd>
+  <dt>$group com _id: null</dt><dd>junta todos os documentos numa pilha só. É o padrão para "total geral" e "média geral".</dd>
+  <dt>$avg: "$minutos"</dt><dd>média dos valores calculados na etapa anterior. Como o <code>minutos</code> já existe no documento naquele ponto, o caminho é <code>$minutos</code>.</dd>
+  <dt>$round: ["$tempoMedio", 1]</dt><dd>uma casa decimal, só na saída. O valor original continua com todas as casas.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.entregas.aggregate([
+...   { $match: { status: "entregue" } },
+...   { $project: { cliente: 1, minutos: { $divide: [ { $subtract: ["$entregueEm", "$criadoEm"] }, 60000 ] } } },
+...   { $group: { _id: null, entregas: { $sum: 1 }, tempoMedio: { $avg: "$minutos" } } },
+...   { $project: { _id: 0, entregas: 1, tempoMedio: { $round: ["$tempoMedio", 1] } } }
+... ])
+[ { entregas: 2, tempoMedio: 40 } ]</pre>
+
+<p>Quarenta minutos de média, sobre duas entregas concluídas: 35 minutos (pedido 4, das 8h00 às 8h35) e 45 minutos (pedido 5, das 8h20 às 9h05). Média de 40 — e de novo o número vem acompanhado de <code>entregas: 2</code>, porque média sobre duas amostras não é a mesma coisa que média sobre duzentas. O pedido 3, que está <em>em rota</em>, ficou de fora do <code>$match</code> — e tem de ficar, porque <code>entregueEm</code> nele é <code>null</code>.</p>
+
+<p>E se você não filtrasse por <code>entregue</code>? <code>$subtract</code> com <code>null</code> devolve <code>null</code>, o <code>$avg</code> ignora <code>null</code> e a média sairia igual — mas o campo <code>entregas</code> contaria pedidos que ainda não foram entregues. Filtrar é mais honesto do que confiar na tolerância do acumulador.</p>
+
+<hr>
+
+<h2>8. Versão 3 — cancelamento e desempenho por entregador</h2>
+
+<p>A taxa de cancelamento é uma proporção: quantos cancelados sobre o total. Com <code>$cond</code> dentro de <code>$sum</code> você conta só os cancelados; <code>$divide</code> e <code>$multiply</code> transformam em porcentagem.</p>
+
+<pre class="file" data-file="cancelamento.js">db.entregas.aggregate([
+  { $group: { _id: null, total: { $sum: 1 },
+      cancelados: { $sum: { $cond: [ { $eq: ["$status", "cancelado"] }, 1, 0 ] } } } },
+  { $project: { _id: 0, total: 1, cancelados: 1,
+      taxa: { $round: [ { $multiply: [ { $divide: ["$cancelados", "$total"] }, 100 ] }, 1 ] } } }
+])</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.entregas.aggregate([
+...   { $group: { _id: null, total: { $sum: 1 },
+...       cancelados: { $sum: { $cond: [ { $eq: ["$status", "cancelado"] }, 1, 0 ] } } } },
+...   { $project: { _id: 0, total: 1, cancelados: 1,
+...       taxa: { $round: [ { $multiply: [ { $divide: ["$cancelados", "$total"] }, 100 ] }, 1 ] } } }
+... ])
+[ { total: 6, cancelados: 1, taxa: 16.7 } ]</pre>
+
+<p>Um em cada seis pedidos cancelados: 16,7%. Agora o desempenho por entregador, onde mora a armadilha da seção:</p>
+
+<pre class="file" data-file="por-entregador.js">db.entregas.aggregate([
+  { $match: { entregador: { $exists: true } } },
+  { $group: { _id: "$entregador", entregas: { $sum: 1 }, receita: { $sum: "$total" } } },
+  { $sort: { receita: -1 } }
+])</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.entregas.aggregate([
+...   { $match: { entregador: { $exists: true } } },
+...   { $group: { _id: "$entregador", entregas: { $sum: 1 }, receita: { $sum: "$total" } } },
+...   { $sort: { receita: -1 } }
+... ])
+[
+  { _id: 'Carla', entregas: 1, receita: 149.7 },
+  { _id: 'Bruno', entregas: 3, receita: 129.8 }
+]</pre>
+
+<p>O Bruno aparece com <strong>três</strong> entregas e 129,80. Mas ele só entregou uma: o pedido 3 ainda está em rota e entrou na conta porque também tem o campo <code>entregador</code>. O <code>$match</code> perguntou "tem entregador?", não "terminou a entrega?". Um relatório assim paga comissão a quem ainda está na rua. A correção é estreitar o filtro:</p>
+
+<pre class="term">loja> db.entregas.aggregate([
+...   { $match: { status: "entregue" } },
+...   { $group: { _id: "$entregador", entregas: { $sum: 1 }, receita: { $sum: "$total" } } },
+...   { $sort: { receita: -1 } }
+... ])
+[
+  { _id: 'Carla', entregas: 1, receita: 149.7 },
+  { _id: 'Bruno', entregas: 1, receita: 45 }
+]</pre>
+
+<p>Agora sim: uma entrega cada um. A diferença entre 129,80 e 45 é o tamanho do erro que um <code>$match</code> mal escolhido provoca — e ele não aparece como erro em lugar nenhum, só como número errado no relatório do fim do mês. Regra prática: sempre que agrupar por desempenho, a primeira pergunta é "que estado exatamente conta como feito?".</p>
+
+<div class="trymongosh" data-goal="outre:taxa: 25">
+<p class="try-task"><strong>Missão:</strong> a consulta abaixo conta <em>todos</em> os pedidos como cancelados e por isso a taxa dá 100%. Faça a conta certa — só os que têm <code>status: "cancelado"</code> — para dar 25 e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.entregas.drop()
+db.entregas.insertMany([
+  { _id: 1, cliente: "Carla", status: "novo",      hora: "11:00", total: 99.8 },
+  { _id: 2, cliente: "Diego", status: "novo",      hora: "10:30", total: 54.9 },
+  { _id: 3, cliente: "Elisa", status: "entregue",  hora: "09:00", total: 29.9 },
+  { _id: 4, cliente: "Bruno", status: "cancelado", hora: "09:30", total: 54.9 }
+])
+db.entregas.aggregate([
+  { $group: { _id: null, total: { $sum: 1 }, cancelados: { $sum: 1 } } },
+  { $project: { total: 1, cancelados: 1, taxa: { $multiply: [ { $divide: ["$cancelados", "$total"] }, 100 ] } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.entregas.drop()
+db.entregas.insertMany([
+  { _id: 1, cliente: "Carla", status: "novo",      hora: "11:00", total: 99.8 },
+  { _id: 2, cliente: "Diego", status: "novo",      hora: "10:30", total: 54.9 },
+  { _id: 3, cliente: "Elisa", status: "entregue",  hora: "09:00", total: 29.9 },
+  { _id: 4, cliente: "Bruno", status: "cancelado", hora: "09:30", total: 54.9 }
+])
+db.entregas.aggregate([
+  { $group: { _id: null, total: { $sum: 1 },
+      cancelados: { $sum: { $cond: [ { $eq: ["$status", "cancelado"] }, 1, 0 ] } } } },
+  { $project: { total: 1, cancelados: 1, taxa: { $multiply: [ { $divide: ["$cancelados", "$total"] }, 100 ] } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$push</code> num campo que não é lista</strong>
+<p>O histórico nasceu como lista. Se alguém, num ajuste manual, gravar um texto ali, o próximo <code>$push</code> quebra. A mensagem diz o campo, o tipo encontrado e o documento.</p>
+<pre class="file" data-file="errado1.js">db.entregas.updateOne({ _id: 6 }, { $set: { historico: "cancelado pelo cliente" } })
+db.entregas.updateOne({ _id: 6 }, { $push: { historico: { status: "cancelado" } } })</pre>
+<pre class="out">The field 'historico' must be an array but is of type string in document {_id: 6}</pre>
+<p>Traduzindo: "o campo <code>historico</code> precisa ser uma lista, mas é do tipo texto no documento <code>{_id: 6}</code>". Repare que o primeiro comando passou sem reclamar: o MongoDB não valida tipo na escrita, a menos que você mande (JSON Schema). A correção é devolver o campo ao formato certo — <code>{ $set: { historico: [ … ] } }</code> — ou remover com <code>$unset</code> e recomeçar a lista.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — subtrair as datas ao contrário</strong>
+<p>A conta parece certa porque não dá erro. O tempo de entrega sai negativo.</p>
+<pre class="file" data-file="errado2.js">db.entregas.aggregate([
+  { $match: { _id: 4 } },
+  { $project: { minutos: { $divide: [ { $subtract: ["$criadoEm", "$entregueEm"] }, 60000 ] } } }
+])</pre>
+<pre class="out">[ { _id: 4, minutos: -35 } ]</pre>
+<p><code>-35</code>: o pedido levou menos trinta e cinco minutos. Na média de várias entregas, esse negativo puxa o resultado para baixo sem avisar — e o relatório do dia fica com um número que ninguém entende. A ordem correta é <strong>fim menos início</strong>: <code>$subtract: ["$entregueEm", "$criadoEm"]</code>. Se você quiser uma rede de segurança, use <code>$abs</code> no resultado: ele não conserta a lógica, mas evita o número negativo absurdo enquanto você investiga.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — dois entregadores aceitarem com <code>updateOne</code></strong>
+<p>Sem o status no filtro, os dois comandos funcionam. O segundo apaga o primeiro, e a tela do Bruno continua mostrando o pedido como dele.</p>
+<pre class="file" data-file="errado3.js">db.entregas.updateOne({ _id: 1 }, { $set: { status: "aceito", entregador: "Bruno" } })
+db.entregas.updateOne({ _id: 1 }, { $set: { status: "aceito", entregador: "Carla" } })</pre>
+<pre class="out">{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}</pre>
+<p>Duas respostas de sucesso. O documento final tem <code>entregador: "Carla"</code>, e o Bruno — que rodou primeiro — não tem como saber que perdeu. Nenhuma das duas operações deu erro. A correção é o filtro condicional da seção 5: <code>{ _id: 1, status: "novo" }</code> com <code>findOneAndUpdate()</code>. Aí a segunda chamada devolve <code>null</code>, e a aplicação mostra "esse pedido já foi pego".</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida do delivery</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Status</th><th>Significa</th><th>Quem muda</th></tr>
+<tr><td><code>"novo"</code></td><td>pedido na fila, sem entregador</td><td>o sistema, ao criar</td></tr>
+<tr><td><code>"aceito"</code></td><td>um entregador pegou</td><td>o entregador, com <code>findOneAndUpdate</code></td></tr>
+<tr><td><code>"em_rota"</code></td><td>saiu para entrega</td><td>o entregador, ao sair</td></tr>
+<tr><td><code>"entregue"</code></td><td>cliente recebeu; <code>entregueEm</code> preenchido</td><td>o entregador, no local</td></tr>
+<tr><td><code>"cancelado"</code></td><td>não vai acontecer</td><td>cliente ou a Ana</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>Para que serve aqui</th><th>Exemplo</th></tr>
+<tr><td><code>$set</code></td><td>gravar status, entregador, hora do aceite</td><td><code>{ $set: { status: "aceito" } }</code></td></tr>
+<tr><td><code>$push</code></td><td>registrar a mudança no histórico</td><td><code>{ $push: { historico: { … } } }</code></td></tr>
+<tr><td><code>$unset</code></td><td>limpar campo de teste</td><td><code>{ $unset: { historico: "" } }</code></td></tr>
+<tr><td><code>$subtract</code></td><td>diferença entre duas datas (ms)</td><td><code>{ $subtract: ["$entregueEm", "$criadoEm"] }</code></td></tr>
+<tr><td><code>$divide</code></td><td>converter ms em minutos; razão</td><td><code>{ $divide: ["$ms", 60000] }</code></td></tr>
+<tr><td><code>$multiply</code></td><td>transformar razão em porcentagem</td><td><code>{ $multiply: ["$taxa", 100] }</code></td></tr>
+<tr><td><code>$cond</code></td><td>contar só um estado</td><td><code>{ $cond: [ { $eq: ["$status","cancelado"] }, 1, 0 ] }</code></td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Índice</th><th>Consulta que atende</th><th>Observação</th></tr>
+<tr><td><code>{ status: 1, criadoEm: 1 }</code></td><td>fila: filtro por status e ordem de chegada</td><td>filtro primeiro, ordenação depois</td></tr>
+<tr><td><code>{ entregador: 1, entregueEm: -1 }</code></td><td>histórico de um entregador</td><td>útil para a tela de desempenho individual</td></tr>
+<tr><td><code>{ bairro: 1 }</code></td><td>pedidos por região</td><td>baixa seletividade: só vale se houver muitos bairros</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual comando garante que só <strong>um</strong> entregador pegue o pedido?</p><label><input type="radio" name="q1"> <code>findOne()</code> seguido de <code>updateOne()</code></label><label><input type="radio" name="q1"> <code>findOneAndUpdate()</code> com o status atual dentro do filtro</label><label><input type="radio" name="q1"> <code>updateMany()</code> com o <code>_id</code> do pedido</label><label><input type="radio" name="q1"> <code>insertOne()</code> com o mesmo <code>_id</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O segundo entregador recebeu <code>null</code> ao tentar aceitar o pedido. O que isso significa?</p><label><input type="radio" name="q2"> o banco caiu</label><label><input type="radio" name="q2"> o pedido não existe mais</label><label><input type="radio" name="q2"> ninguém casou com o filtro: o pedido já não estava mais "novo"</label><label><input type="radio" name="q2"> faltou um índice na coleção</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O relatório por entregador mostrou o Bruno com 3 entregas, mas ele concluiu 1. Por quê?</p><label><input type="radio" name="q3"> o <code>$match</code> só exigiu que o campo <code>entregador</code> existisse, contando também pedidos em rota</label><label><input type="radio" name="q3"> o <code>$sum</code> soma duas vezes quando há histórico</label><label><input type="radio" name="q3"> o <code>$sort</code> duplicou as linhas</label><label><input type="radio" name="q3"> o índice está sem o campo <code>status</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.entregas.<input data-answer="findOneAndUpdate">({ _id: 2, status: "novo" }, { $set: { status: "aceito" } }, { returnDocument: "after" })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O histórico de status é pequeno e só existe para o pedido: embutir é a escolha certa — o oposto das mensagens do chat.</li>
+  <li>Status e histórico são duas cópias propositais do mesmo fato: <code>$set</code> e <code>$push</code> andam no mesmo comando.</li>
+  <li>A fila é <code>find({ status: "novo" }).sort({ criadoEm: 1 })</code>: FIFO, porque o cliente mais antigo espera há mais tempo.</li>
+  <li><code>findOneAndUpdate()</code> atualiza e devolve o documento; <code>returnDocument: "after"</code> é o que faz a tela ver o resultado.</li>
+  <li>O status dentro do filtro é a trava contra aceite duplo; o <code>null</code> é a resposta "alguém chegou antes".</li>
+  <li>Datas se subtraem em milissegundos; dividir por 60.000 dá minutos. Fim menos início, sempre.</li>
+  <li><code>$cond</code> dentro de <code>$sum</code> conta um estado específico; <code>$divide</code> + <code>$multiply</code> viram porcentagem.</li>
+  <li>Relatório de desempenho precisa do estado <em>concluído</em> no filtro, não só do campo preenchido.</li>
+  <li>Índice <code>{ status: 1, criadoEm: 1 }</code> serve a fila: igualdade primeiro, ordenação depois.</li>
+  <li><code>$push</code> só funciona em lista — e o banco não impede que o campo vire texto se ninguém validar.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
