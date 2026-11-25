@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB createIndex() — criando um índice passo a passo | Guia MongoDB</title>
+<meta name="description" content="createIndex() no MongoDB explicado do zero: o objeto { campo: 1 }, a ordem crescente e decrescente, o nome do índice, a opção name, createIndexes e dropIndexes, com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">createIndex()</span></h1>
+
+<p class="intro">Na aula anterior a <strong>Ana</strong> viu o que é um índice e quanto ele economiza: a busca do evento 1500 caiu de 2.000 documentos lidos para 1. Agora ela quer criar os dela — na cidade do cliente, no status do pedido, no código do evento. É para isso que existe o <code>createIndex()</code> ("criar índice"). Nesta aula você encomenda a lista, escolhe a ordem, dá nome próprio ao índice, cria vários de uma vez, apaga pelo nome e entende o que o servidor faz por baixo — inclusive o que ele faz de errado quando você erra.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que o argumento do <code>createIndex()</code> é um objeto <code>{ campo: 1 }</code> e não um nome solto.</li>
+  <li>A anatomia completa da chamada e o que volta como resposta.</li>
+  <li>O que <code>1</code> e <code>-1</code> mudam de verdade (e o que não mudam).</li>
+  <li>Como o MongoDB inventa o nome do índice: <code>cidade_1</code>, <code>cidade_1_idade_-1</code>.</li>
+  <li>A opção <code>name</code>: quando vale dar nome próprio ao índice.</li>
+  <li>Que rodar o mesmo <code>createIndex</code> duas vezes não dá erro — e quando dá conflito.</li>
+  <li><code>createIndexes()</code> para vários de uma vez e <code>dropIndexes()</code> para limpar.</li>
+  <li>Que criar índice numa coleção que não existe <strong>cria a coleção</strong>, vazia.</li>
+  <li>O custo da construção: ela lê a coleção inteira, e <code>background: true</code> hoje é ignorado.</li>
+  <li>Os erros reais: chave vazia, valor <code>0</code>, nome repetido e opção escrita errada.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (<code>ana@notebook</code>), com o banco <code>loja</code>. As caixas "Experimente" rodam um simulador do <code>mongosh</code> no navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: o pedido escrito na tampa da gaveta</h2>
+
+<p>Volte ao fichário. A lista de nomes na tampa da gaveta não nasceu sozinha: alguém teve de <strong>encomendar</strong> a lista, dizendo duas coisas — "por <em>qual campo</em>" e "em <em>que ordem</em>". "Quero uma lista por nome de leitor, em ordem alfabética." Sem essas duas informações, o cartório não sabe o que fazer: por nome? por rua? por data de empréstimo? E em ordem crescente ou decrescente?</p>
+
+<p>O <code>createIndex()</code> é esse pedido. O primeiro argumento é um <strong>objeto</strong> justamente porque ele carrega o campo <em>e</em> a ordem no mesmo lugar: a chave é o nome do campo, o valor é <code>1</code> (crescente) ou <code>-1</code> (decrescente). É a mesma forma do filtro do <code>find()</code> — um objeto com pares <code>campo: valor</code> (aula <a href="find.html">find()</a>) —, só que aqui o valor não é o que você procura: é a <strong>direção</strong> da lista.</p>
+
+<p>E por que não simplesmente <code>createIndex("cidade")</code>? Porque um índice pode ter vários campos, e a ordem de cada um importa. Com um objeto, o MongoDB aceita um campo ou cinco, sempre na mesma sintaxe. Guarde isso: <strong>o pedido é sempre um objeto; o valor é sempre uma direção</strong>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>"faça uma lista por nome de leitor"</td><td><code>createIndex({ nome: 1 })</code></td></tr>
+<tr><td>"em ordem alfabética"</td><td>o <code>1</code> (crescente)</td></tr>
+<tr><td>"de Z para A"</td><td>o <code>-1</code> (decrescente)</td></tr>
+<tr><td>"e também por data, do mais novo"</td><td><code>createIndex({ nome: 1, data: -1 })</code></td></tr>
+<tr><td>O nome que o cartório dá à lista</td><td>o nome do índice: <code>nome_1_data_-1</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do <code>createIndex()</code></h2>
+
+<p>Este é o comando que você vai escrever mais vezes neste nível. Vamos abrir cada pedaço:</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco de dados atual</strong> da sessão. Aqui, <code>loja</code>. Índice pertence a uma coleção dentro de um banco; se você trocar de banco com <code>use</code>, o comando passa a valer para a coleção de mesmo nome no outro banco.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> que vai ganhar o índice. Diferente do <code>getIndexes()</code>, aqui a coleção <em>não precisa existir</em>: o MongoDB cria uma vazia (seção 9).</dd>
+  <dt>.createIndex</dt><dd>o <strong>método</strong> que encomenda a lista. Ele altera a coleção: cria uma estrutura nova no disco. Não é leitura.</dd>
+  <dt>( )</dt><dd>os <strong>parênteses</strong> que executam. Vazios, dão erro na hora: falta dizer qual campo (seção 11).</dd>
+  <dt>{ cidade: 1 }</dt><dd>o <strong>padrão de chave</strong> (<em>key pattern</em>): o campo <code>cidade</code> e a direção <code>1</code>. É o único argumento obrigatório. Várias chaves cabem no mesmo objeto — a ordem em que você escreve importa (seção 5).</dd>
+  <dt>{ name: … }</dt><dd>o <strong>segundo argumento, opcional</strong>: as opções. <code>name</code> dá nome ao índice; <code>unique</code> proíbe repetição (aula <a href="indice-unico.html">Índice Único</a>); <code>expireAfterSeconds</code> apaga com o tempo (aula <a href="ttl.html">Índice TTL</a>). Sem ele, tudo fica no padrão.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+loja> db.usuarios.createIndex({ cidade: 1 })
+cidade_1</pre>
+
+<p>A resposta é <strong>uma linha de texto</strong>: o nome do índice. Não é um objeto com estatísticas, não é <code>true</code>, não é o número de documentos. É o nome — e é a primeira coisa a conferir, porque ele diz o que o servidor entendeu do seu pedido.</p>
+
+<div class="note">
+<strong>Uma promessa por índice</strong>
+<p><code>createIndex</code> cria <em>um</em> índice. Se você chamar de novo com o mesmo padrão de chave, ele não cria outro: devolve o mesmo nome e não faz nada. Isso é proposital (seção 7) e permite rodar o mesmo script de instalação quantas vezes quiser.</p>
+</div>
+
+<hr>
+
+<h2>3. O primeiro índice, do começo ao fim</h2>
+
+<p>Vamos do zero, com o banco padrão do guia: três usuários, nenhum índice além do <code>_id_</code>. A Ana quer buscar por cidade, então o pedido é <code>{ cidade: 1 }</code>. Depois de criar, ela confere a lista com <code>getIndexes()</code> (aula <a href="indices.html">O que é um Índice</a>):</p>
+
+<pre class="file" data-file="primeiro-indice.js">db.usuarios.createIndex({ cidade: 1 })
+db.usuarios.getIndexes()</pre>
+
+<pre class="term">loja> db.usuarios.createIndex({ cidade: 1 })
+cidade_1
+loja> db.usuarios.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { cidade: 1 }, name: 'cidade_1' }
+]</pre>
+
+<p>Três informações na saída contam a história toda. <code>key: { cidade: 1 }</code> é <strong>exatamente o que você pediu</strong>, devolvido pelo servidor — a prova de que ele entendeu. <code>name: 'cidade_1'</code> é o nome que ele inventou: o campo, um sublinhado, a direção. E <code>v: 2</code> é a versão do formato, igual à do <code>_id_</code>.</p>
+
+<p>Repare no que <strong>não</strong> aparece: nenhuma informação sobre quantos documentos foram lidos, nenhum "pronto". O <code>createIndex</code> só diz o nome; se você quiser saber se está sendo usado, o caminho é o <code>explain()</code> numa consulta de verdade (aula <a href="indices.html">O que é um Índice</a>, seção 5).</p>
+
+<p>Um detalhe importante para quem vem de planilha: o índice não muda os documentos. Se você rodar <code>db.usuarios.find()</code> depois de criar o índice, verá os mesmos três documentos, na mesma ordem em que foram inseridos. Índice é estrutura de apoio, não conteúdo.</p>
+
+<div class="trymongosh" data-goal="out:idx_cidade semerro">
+<p class="try-task"><strong>Missão:</strong> crie o índice em <code>cidade</code>, mas com o nome <strong>idx_cidade</strong> — use a opção <code>name</code> e confira o que a resposta mostra.</p>
+<pre class="script" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 }, { name: "idx_cidade" })</pre>
+</div>
+
+<hr>
+
+<h2>4. <code>1</code> e <code>-1</code>: a ordem que você encomenda</h2>
+
+<p>O <code>1</code> e o <code>-1</code> confundem muita gente no começo, porque parece que um deles vai "estragar" a busca. Não vai. Para <strong>igualdade</strong> — <code>{ cidade: "São Paulo" }</code> — os dois funcionam igualmente bem: a lista está ordenada de um jeito ou do outro, e a busca binária funciona nas duas direções.</p>
+
+<p>A diferença aparece em dois lugares. Primeiro, na <strong>ordenação</strong>: um índice <code>{ idade: 1 }</code> serve <code>sort({ idade: 1 })</code> percorrendo a lista para a frente e <code>sort({ idade: -1 })</code> percorrendo de trás para frente — os dois sem ordenar nada na memória. Segundo, em <strong>índices de dois ou mais campos</strong>: aí a ordem relativa entre os campos é parte do desenho, e trocar o sinal de um deles muda o que o índice atende (aula <a href="indice-composto.html">Índice Composto</a>).</p>
+
+<p>Uma consequência prática e chata: <code>{ idade: 1 }</code> e <code>{ idade: -1 }</code> são <strong>dois índices diferentes</strong> para o MongoDB. Se você criar os dois "por garantia", terá duas listas ocupando espaço e duas atualizações por gravação — sem ganho nenhum. Escolha um.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pedido</th><th>Nome que nasce</th><th>Serve bem para</th></tr>
+<tr><td><code>{ cidade: 1 }</code></td><td><code>cidade_1</code></td><td>igualdade e faixa em <code>cidade</code></td></tr>
+<tr><td><code>{ idade: -1 }</code></td><td><code>idade_-1</code></td><td>igualdade, faixa e <code>sort({ idade: -1 })</code></td></tr>
+<tr><td><code>{ idade: 1 }</code></td><td><code>idade_1</code></td><td>igualdade, faixa e <code>sort({ idade: 1 })</code></td></tr>
+<tr><td><code>{ idade: 0 }</code></td><td>—</td><td>nada: <code>0</code> não é direção válida (seção 11)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. Dois campos no mesmo pedido</h2>
+
+<p>O objeto aceita mais de um par. <code>{ cidade: 1, idade: -1 }</code> encomenda uma lista ordenada primeiro por cidade (crescente) e, dentro de cada cidade, por idade (decrescente). O nome que nasce segue a mesma regra, colando os pares:</p>
+
+<pre class="file" data-file="dois-campos.js">db.usuarios.createIndex({ cidade: 1, idade: -1 })
+db.usuarios.getIndexes()</pre>
+
+<pre class="term">loja> db.usuarios.createIndex({ cidade: 1, idade: -1 })
+cidade_1_idade_-1
+loja> db.usuarios.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { cidade: 1 }, name: 'cidade_1' },
+  { v: 2, key: { cidade: 1, idade: -1 }, name: 'cidade_1_idade_-1' }
+]</pre>
+
+<p>Três índices agora. O <code>cidade_1</code> que a Ana criou antes continua lá — o novo não substitui o antigo, ele se soma. Se o <code>cidade_1</code> ficou inútil (porque o composto já começa por cidade), é hora de apagar; mas isso é decisão de desenho, e a aula de índice composto mostra como avaliar. O que não se pode esquecer: <strong>índice é aditivo</strong>. Criar não troca, não otimiza, não funde. Só acrescenta.</p>
+
+<p>Também vale saber que a ordem dos campos no objeto <strong>importa</strong>: <code>{ cidade: 1, idade: -1 }</code> e <code>{ idade: -1, cidade: 1 }</code> são índices diferentes, com nomes diferentes (<code>cidade_1_idade_-1</code> e <code>idade_-1_cidade_1</code>) e utilidades diferentes. O primeiro começa por cidade; o segundo, por idade.</p>
+
+<div class="trymongosh" data-goal="out:cidade_1_idade_-1 semerro">
+<p class="try-task"><strong>Missão:</strong> encomende um índice de dois campos — <code>cidade</code> crescente e <code>idade</code> decrescente — e observe o nome gerado.</p>
+<pre class="script" data-file="mongosh">db.usuarios.createIndex({ cidade: 1, idade: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ cidade: 1, idade: -1 })</pre>
+</div>
+
+<hr>
+
+<h2>6. Dar nome ao índice com <code>name</code></h2>
+
+<p>O nome automático é útil, mas some quando o índice fica grande. <code>cidade_1_idade_-1</code> já é feio; imagine um índice de quatro campos com nomes aninhados. Por isso existe a opção <code>name</code>: o segundo argumento do <code>createIndex</code>, um objeto com as opções.</p>
+
+<pre class="file" data-file="com-nome.js">db.usuarios.createIndex({ cidade: 1, idade: -1 }, { name: "idx_cidade_idade" })
+db.usuarios.getIndexes()</pre>
+
+<pre class="term">loja> db.usuarios.createIndex({ cidade: 1, idade: -1 }, { name: "idx_cidade_idade" })
+idx_cidade_idade</pre>
+
+<p>Mas atenção: se já existe um índice com a <strong>mesma chave</strong> e outro nome, o MongoDB não renomeia — ele reclama:</p>
+
+<pre class="term">loja> db.usuarios.createIndex({ cidade: 1, idade: -1 }, { name: "idx_cidade_idade" })
+Uncaught MongoServerError[IndexOptionsConflict]: Index already exists with a different name: cidade_1_idade_-1</pre>
+
+<p>A mensagem quer dizer: "já existe um índice com essa chave, mas com outro nome". Índice não tem <em>rename</em>: para trocar o nome, apague e crie de novo. E é por isso que dar nome desde o começo é uma boa ideia — quem escolhe o nome é você, não a regra automática.</p>
+
+<pre class="term">loja> db.usuarios.dropIndex("cidade_1_idade_-1")
+{ nIndexesWas: 3, ok: 1 }
+loja> db.usuarios.createIndex({ cidade: 1, idade: -1 }, { name: "idx_cidade_idade" })
+idx_cidade_idade</pre>
+
+<p><code>nIndexesWas: 3</code> quer dizer "eram 3 índices antes de apagar este". <code>ok: 1</code> é o "deu certo" que o servidor usa em quase toda resposta de comando. Depois do <code>dropIndex</code>, o índice com o nome novo entra sem conflito.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Por que nomear o índice</th><th>Explicação</th></tr>
+<tr><td>Legibilidade</td><td><code>idx_cidade_idade</code> diz o assunto; <code>cidade_1_idade_-1</code> diz a mecânica</td></tr>
+<tr><td><code>dropIndex</code> sem susto</td><td>você apaga pelo nome que escolheu, não pelo que o servidor inventou</td></tr>
+<tr><td>Scripts repetíveis</td><td>o mesmo <code>createIndex</code> com <code>name</code> pode rodar em todas as máquinas sem gerar nomes diferentes</td></tr>
+<tr><td>Conferência no deploy</td><td>um nome fora do padrão da equipe aparece na revisão de código</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. Rodar de novo não quebra — e quando quebra</h2>
+
+<p>Uma das melhores decisões do MongoDB: <code>createIndex</code> é <strong>idempotente</strong>. Rodar duas vezes com o mesmo pedido não cria dois índices nem dá erro; devolve o mesmo nome. Isso permite colocar a criação de índices no script de instalação da aplicação, que roda a cada deploy sem medo.</p>
+
+<pre class="term">loja> db.usuarios.createIndex({ cidade: 1 })
+cidade_1
+loja> db.usuarios.createIndex({ cidade: 1 })
+cidade_1</pre>
+
+<p>A mesma chamada, a mesma resposta, um índice só. O que <strong>não</strong> é idempotente é mudar as opções mantendo a chave. Aí o servidor entende que você quer outro índice com o mesmo nome e recusa:</p>
+
+<div class="cenario">
+<strong>Erro 1 — o mesmo nome para chaves diferentes</strong>
+<p>Você quer um índice em <code>idade</code> e reaproveita o nome de um que já existe:</p>
+<pre class="file" data-file="errado.js">db.usuarios.createIndex({ idade: 1 }, { name: "cidade_1" })</pre>
+<pre class="out">MongoServerError[IndexKeySpecsConflict]: An existing index has the same name as the requested index. When index names are not specified, they are auto generated and can cause conflicts. Please refer to our documentation. Requested index: { v: 2, key: { idade: 1 }, name: "cidade_1" }, existing index: { v: 2, key: { cidade: 1 }, name: "cidade_1" }</pre>
+<p>Traduzindo: "um índice existente tem o mesmo nome do índice pedido". O texto mostra os dois lado a lado — o <strong>pedido</strong> (chave <code>idade</code>, nome <code>cidade_1</code>) e o <strong>existente</strong> (chave <code>cidade</code>, mesmo nome). Nome de índice é único dentro da coleção, e dois índices não podem se chamar igual. Escolha outro nome:</p>
+<pre class="file" data-file="certo.js">db.usuarios.createIndex({ idade: 1 }, { name: "idx_idade" })</pre>
+</div>
+
+<hr>
+
+<h2>8. Vários de uma vez: <code>createIndexes()</code></h2>
+
+<p>Quando a coleção precisa de três ou quatro índices, existe <code>createIndexes()</code>: ele recebe uma <strong>lista de padrões de chave</strong> e devolve a lista de nomes criados. Uma ida ao servidor em vez de quatro.</p>
+
+<pre class="file" data-file="varios.js">db.usuarios.createIndexes([{ nome: 1 }, { vip: 1 }])
+db.usuarios.getIndexes()</pre>
+
+<pre class="term">loja> db.usuarios.createIndexes([{ nome: 1 }, { vip: 1 }])
+[ 'nome_1', 'vip_1' ]
+loja> db.usuarios.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { nome: 1 }, name: 'nome_1' },
+  { v: 2, key: { vip: 1 }, name: 'vip_1' }
+]</pre>
+
+<p>Cada elemento da lista é um padrão de chave, igual ao primeiro argumento do <code>createIndex</code> — não é um objeto com <code>key</code> e <code>name</code>. Essa confusão é comum porque o <em>driver</em> de algumas linguagens usa outro formato; no <code>mongosh</code>, é lista de campos. Para opções, use o segundo argumento, que vale para todos.</p>
+
+<div class="note">
+<strong>No simulador desta página</strong>
+<p>As caixas "Experimente" cobrem o <code>createIndex()</code>, que é o comando do dia a dia. O <code>createIndexes()</code> em lista não está reproduzido no simulador; rode-o no seu <code>mongosh</code> de verdade para ver a saída acima.</p>
+</div>
+
+<p>Para limpar, existe o par do outro lado: <code>dropIndexes()</code> apaga <strong>todos</strong> os índices da coleção, menos o <code>_id_</code>, que é obrigatório e não pode ser removido.</p>
+
+<pre class="term">loja> db.usuarios.dropIndexes()
+{
+  nIndexesWas: 4,
+  msg: 'non-_id indexes dropped for collection',
+  ok: 1
+}
+loja> db.usuarios.getIndexes()
+[ { v: 2, key: { _id: 1 }, name: '_id_' } ]</pre>
+
+<p>O <code>msg</code> diz exatamente isso: "os índices que não são <code>_id</code> foram removidos da coleção". Cuidado com ele em produção: é uma limpeza total, sem confirmação. Para apagar um só, <code>dropIndex("nome")</code>.</p>
+
+<div class="trymongosh" data-goal="cmd:dropIndexes semerro outre:name: '_id_' \}\s*\]">
+<p class="try-task"><strong>Missão:</strong> crie dois índices (em <code>cidade</code> e em <code>idade</code>), apague <strong>todos</strong> de uma vez e mostre que sobrou só o <code>_id_</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })
+db.usuarios.getIndexes()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })
+db.usuarios.createIndex({ idade: 1 })
+db.usuarios.dropIndexes()
+db.usuarios.getIndexes()</pre>
+</div>
+
+<hr>
+
+<h2>9. Índice numa coleção que ainda não existe</h2>
+
+<p>Uma surpresa que vale conhecer: <code>createIndex</code> numa coleção inexistente <strong>cria a coleção</strong>, vazia, só com o índice. O MongoDB entende que você está preparando o terreno antes de inserir. Não dá erro, não avisa — e depois a coleção aparece no <code>show collections</code> mesmo com zero documentos.</p>
+
+<pre class="term">loja> db.novos_clientes.getIndexes()
+Uncaught MongoServerError[NamespaceNotFound]: ns does not exist: loja.novos_clientes
+loja> db.novos_clientes.createIndex({ email: 1 })
+email_1
+loja> db.novos_clientes.countDocuments()
+0</pre>
+
+<p>Repare na diferença entre os dois comandos: <code>getIndexes()</code> numa coleção que não existe dá erro (<code>NamespaceNotFound</code>, "esse nome não existe neste banco"), mas <code>createIndex()</code> cria. A explicação é simples: ler de algo que não existe é impossível; criar algo é uma escrita, e escrita pode criar.</p>
+
+<p>Isso é útil num script de instalação (você garante os índices antes da primeira inserção) e é uma armadilha quando o nome da coleção está errado: em vez de um erro, você ganha uma coleção vazia e um índice inútil. Se o <code>createIndex</code> devolver um nome mas o <code>countDocuments()</code> der zero numa coleção que devia ter dados, desconfie do nome.</p>
+
+<hr>
+
+<h2>10. O que o servidor faz por baixo (e o custo)</h2>
+
+<p>Criar um índice não é anotar um nome numa lista. O servidor precisa: ler <strong>todos</strong> os documentos da coleção, extrair o valor daquele campo de cada um, ordenar esses valores e gravar a estrutura resultante no disco. Numa coleção de 2.000 documentos isso é instantâneo; numa de 20 milhões, é uma operação que leva minutos e consome disco e CPU.</p>
+
+<p>Durante a construção, o MongoDB 8.0 usa o processo otimizado: pega um bloqueio rápido no começo e no fim e deixa o resto da construção acontecer junto com o uso normal da coleção. Ainda assim, o servidor está lendo tudo e escrevendo uma estrutura nova — ou seja, a loja sente. Crie índices em horário calmo, e não no meio da Black Friday.</p>
+
+<p>Duas lendas para derrubar. Primeira: <code>{ background: true }</code> não existe mais como opção útil. Ele é aceito e ignorado — veja:</p>
+
+<pre class="term">loja> db.usuarios.createIndex({ codigo: 1 }, { background: true })
+codigo_1</pre>
+
+<p>O índice foi criado e o nome voltou; a opção não mudou nada. Desde a versão 4.2, toda construção de índice usa o processo híbrido, e o <code>background</code> virou herança de tutoriais antigos. Segunda lenda: "índice deixa tudo mais rápido". Não. Índice deixa <strong>algumas leituras</strong> mais rápidas e deixa <strong>todas as escritas</strong> mais lentas, porque cada gravação atualiza cada índice. Um índice que nenhuma consulta usa é custo puro.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Momento</th><th>O que acontece</th><th>Custo</th></tr>
+<tr><td>ao criar</td><td>lê a coleção inteira e ordena as chaves</td><td>CPU, disco e tempo proporcionais à coleção</td></tr>
+<tr><td>em cada inserção</td><td>insere uma entrada na lista ordenada</td><td>uma gravação extra por índice</td></tr>
+<tr><td>em cada alteração</td><td>remove e reinsere a entrada, se o campo mudou</td><td>duas operações extras por índice</td></tr>
+<tr><td>em cada remoção</td><td>apaga a entrada da lista</td><td>uma gravação extra por índice</td></tr>
+<tr><td>ao ler</td><td>consulta a lista em vez de varrer tudo</td><td>ganho — é o motivo de existir</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Quatro erros reais, todos colhidos no <code>mongosh</code> contra o MongoDB 8.0. Os três primeiros vêm do servidor; o último é o mais perigoso porque <strong>não</strong> dá erro.</p>
+
+<div class="cenario">
+<strong>Erro 1 — pedir índice sem campo</strong>
+<p>Chaves vazias não formam lista nenhuma:</p>
+<pre class="file" data-file="errado.js">db.usuarios.createIndex({})</pre>
+<pre class="out">MongoServerError[CannotCreateIndex]: Error in specification { name: "", key: {} } :: caused by :: Index keys cannot be empty.</pre>
+<p>"Index keys cannot be empty" quer dizer <strong>as chaves do índice não podem estar vazias</strong>. O servidor até tentou montar a especificação (veja <code>key: {}</code> e o nome vazio), mas não há campo para indexar. O certo é dizer o campo:</p>
+<pre class="file" data-file="certo.js">db.usuarios.createIndex({ cidade: 1 })</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — usar <code>0</code> como direção</strong>
+<p>Quem pensa "0 é o meio entre -1 e 1" tenta:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.createIndex({ cidade: 0 })</pre>
+<pre class="out">MongoServerError[CannotCreateIndex]: Error in specification { name: "cidade_0", key: { cidade: 0 } } :: caused by :: Values in the index key pattern cannot be 0.</pre>
+<p>"Values in the index key pattern cannot be 0" — <strong>os valores do padrão de chave não podem ser 0</strong>. Só <code>1</code> (crescente) e <code>-1</code> (decrescente) são direções. Para texto existe <code>"text"</code>, para geografia <code>"2dsphere"</code>, mas número, só <code>1</code> e <code>-1</code>.</p>
+<pre class="file" data-file="certo2.js">db.usuarios.createIndex({ cidade: 1 })</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — escrever a opção com o nome errado (e não receber erro)</strong>
+<p>Este é o pior. A opção certa é <code>name</code>; quem escreve <code>nome</code>, em português, espera um índice chamado <code>x</code>:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.createIndex({ idade: 1 }, { nome: "x" })</pre>
+<pre class="out">idade_1</pre>
+<p>Nenhum erro, nenhum aviso: o índice foi criado com o nome automático <code>idade_1</code>. O servidor ignora opções que não conhece. A correção é usar o nome em inglês:</p>
+<pre class="file" data-file="certo3.js">db.usuarios.createIndex({ idade: 1 }, { name: "x" })</pre>
+<p>Regra de ouro: <strong>depois de criar, confira com <code>getIndexes()</code></strong>. É o único jeito de ver se a opção pegou. Um índice com nome errado não quebra consulta, mas quebra o <code>dropIndex</code> de amanhã e engana quem lê o código.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida do <code>createIndex()</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada ou opção</th><th>O que faz</th></tr>
+<tr><td><code>createIndex({ campo: 1 })</code></td><td>cria índice crescente; devolve o nome</td></tr>
+<tr><td><code>createIndex({ campo: -1 })</code></td><td>cria índice decrescente</td></tr>
+<tr><td><code>createIndex({ a: 1, b: -1 })</code></td><td>índice composto, na ordem escrita</td></tr>
+<tr><td><code>{ name: "apelido" }</code></td><td>dá nome ao índice; sem isso, o nome é <code>campo_ordem</code></td></tr>
+<tr><td><code>{ unique: true }</code></td><td>proíbe valores repetidos (aula <a href="indice-unico.html">Índice Único</a>)</td></tr>
+<tr><td><code>{ expireAfterSeconds: n }</code></td><td>apaga o documento depois de n segundos (aula <a href="ttl.html">Índice TTL</a>)</td></tr>
+<tr><td><code>{ sparse: true }</code></td><td>indexa só os documentos que têm o campo</td></tr>
+<tr><td><code>{ partialFilterExpression: { … } }</code></td><td>indexa só os documentos que passam no filtro</td></tr>
+<tr><td><code>{ collation: { locale: "pt" } }</code></td><td>comparação ciente de acentos e maiúsculas</td></tr>
+<tr><td><code>{ background: true }</code></td><td><strong>ignorado</strong> desde a versão 4.2</td></tr>
+<tr><td><code>createIndexes([{ a: 1 }, { b: 1 }])</code></td><td>vários índices numa chamada; devolve a lista de nomes</td></tr>
+<tr><td><code>dropIndex("nome")</code></td><td>apaga um índice pelo nome</td></tr>
+<tr><td><code>dropIndexes()</code></td><td>apaga todos, menos o <code>_id_</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>db.usuarios.createIndex({ cidade: 1 })</code> devolve?</p><label><input type="radio" name="q1"> os três usuários da coleção</label><label><input type="radio" name="q1"> o texto <code>cidade_1</code>, o nome do índice criado</label><label><input type="radio" name="q1"> <code>true</code></label><label><input type="radio" name="q1"> a quantidade de documentos indexados</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. Qual é o nome automático de <code>createIndex({ preco: -1 })</code>?</p><label><input type="radio" name="q2"> <code>preco_-1</code></label><label><input type="radio" name="q2"> <code>preco_1</code></label><label><input type="radio" name="q2"> <code>-1_preco</code></label><label><input type="radio" name="q2"> <code>idx_preco</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">3. Você roda o mesmo <code>createIndex({ cidade: 1 })</code> duas vezes seguidas. O que acontece?</p><label><input type="radio" name="q3"> dá erro de índice duplicado</label><label><input type="radio" name="q3"> cria dois índices iguais</label><label><input type="radio" name="q3"> apaga o índice anterior e cria outro</label><label><input type="radio" name="q3"> devolve <code>cidade_1</code> de novo e não cria nada</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.createIndex({ cidade: 1 }, { <input data-answer="name">: "idx_cidade" })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>createIndex({ campo: 1 })</code> encomenda a lista; o argumento é sempre um <strong>objeto</strong> com o campo e a direção.</li>
+  <li><code>1</code> é crescente, <code>-1</code> é decrescente; <code>0</code> não existe e dá erro.</li>
+  <li>A resposta é o <strong>nome</strong> do índice: <code>cidade_1</code>, <code>cidade_1_idade_-1</code>.</li>
+  <li>A opção <code>name</code> escolhe o nome; sem ela, o nome é automático. Índice não tem <em>rename</em>: apague e crie.</li>
+  <li>Chamar de novo com o mesmo pedido não cria nada e não dá erro — é idempotente.</li>
+  <li>Mesmo nome com outra chave (ou a mesma chave com outro nome) dá <code>IndexKeySpecsConflict</code> ou <code>IndexOptionsConflict</code>.</li>
+  <li><code>createIndexes([...])</code> cria vários; <code>dropIndexes()</code> apaga todos, menos o <code>_id_</code>.</li>
+  <li>Índice em coleção inexistente <strong>cria a coleção vazia</strong> — leitura nela dá <code>NamespaceNotFound</code>.</li>
+  <li>Criar índice lê a coleção toda; <code>background: true</code> é aceito e ignorado; cada gravação passa a atualizar cada índice.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
