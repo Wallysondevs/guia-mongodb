@@ -10,11 +10,11 @@ escrita de memória.
 | Arquivo | Título | Palavras (texto visível) | Caixas | h2 numerados | Cenários | Tables |
 |---|---|---|---|---|---|---|
 | `projeto-contatos.html` | Agenda de Contatos | 5.632 | 3 | 14 | 4 | 4 |
-| `projeto-catalogo.html` | Catálogo de Produtos | 4.932 | 3 | 14 | 4 | 4 |
-| `projeto-carrinho.html` | Carrinho de Compras | 4.891 | 3 | 15 | 4 | 3 |
+| `projeto-catalogo.html` | Catálogo de Produtos | 4.937 | 3 | 14 | 4 | 4 |
+| `projeto-carrinho.html` | Carrinho de Compras | 4.884 | 3 | 15 | 4 | 3 |
 | `projeto-blog.html` | Blog com Comentários | 4.247 | 3 | 14 | 4 | 3 |
-| `projeto-biblioteca.html` | Biblioteca | 3.991 | 3 | 13 | 4 | 4 |
-| `projeto-api-node.html` | API com Node + Mongoose | 4.427 | 3 | 13 | 4 | 4 |
+| `projeto-biblioteca.html` | Biblioteca | 3.992 | 3 | 13 | 4 | 4 |
+| `projeto-api-node.html` | API com Node + Mongoose | 4.420 | 3 | 13 | 4 | 4 |
 
 Todas com 1–2 `dl.anatomy`, 3 `.mc`, 1 `.exercise`, 2+ `pre.term` e `<h2>Resumo</h2>`.
 `node tools/testar-missoes.js -q` nos seis arquivos: **66 ok, 0 FALHA, 0 aviso**.
