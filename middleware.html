@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Middleware do Mongoose — ganchos pre e post | Guia MongoDB</title>
+<meta name="description" content="Middleware do Mongoose para quem nunca usou: pre save, post save, ganchos de consulta, a ordem em que rodam, onde não rodam e os erros reais de this e next explicados.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Mongoose <span class="hl">Middleware</span></h1>
+
+<p class="intro">A <strong>Ana</strong> percebeu uma coisa chata: em cinco lugares do site ela repetia as mesmas três linhas — baixar o e-mail para minúsculas, cortar espaço do nome e somar um ao contador de edições — antes de cada <code>save()</code>. Um dia esqueceu em um deles, e o banco ficou com <code>ANA@Lojinha.COM</code> no meio dos outros. No Mongoose, essas rotinas se escrevem <strong>uma vez</strong>, no Schema, e passam a acontecer sozinhas em <strong>todo</strong> <code>save()</code> do programa. Essas rotinas se chamam <strong>middleware</strong> (ou <em>hooks</em>, "ganchos"): funções que rodam <em>antes</em> (<code>pre</code>) ou <em>depois</em> (<code>post</code>) de uma operação. Nesta aula você vê a ordem em que elas rodam, o que cada uma pode fazer, onde elas <strong>não</strong> rodam e os três erros que fazem o programa travar.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é middleware e por que ele evita repetir código em cada <code>save()</code>.</li>
+  <li>O <code>pre('save')</code>: alterar o documento antes de gravar.</li>
+  <li>O <code>pre('validate')</code>: ajustar o dado antes da validação.</li>
+  <li>O <code>post('save')</code>: reagir depois da gravação (aviso, log, e-mail).</li>
+  <li>A ordem exata em que os ganchos rodam numa criação.</li>
+  <li>Ganchos de consulta: <code>pre('find')</code> e o <code>this.getFilter()</code>.</li>
+  <li>Onde os ganchos <strong>não</strong> rodam: <code>updateOne()</code> e o driver puro.</li>
+  <li>As duas formas de escrever o gancho: função <code>async</code> e função com <code>next</code>.</li>
+  <li>Os três erros reais: <code>this</code> na arrow function, <code>next()</code> esquecido e gancho registrado tarde.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas com o <strong>Mongoose 8.24.11</strong> sobre o <strong>MongoDB 8.0</strong>, banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>, projeto em <code>/home/ana/loja</code>). Os exemplos usam uma coleção de teste (<code>teste_mw</code>) para não misturar com os clientes da loja, mas o comportamento é o mesmo em qualquer Model.</p>
+
+<hr>
+
+<h2>1. A ideia: o fiscal antes e depois da porta</h2>
+
+<p>Na aula de <a href="validacao-mongoose.html">Validação</a> você conheceu o conferente na porta: ele recusa ficha errada. O middleware é o mesmo conferente com mais duas funções. <strong>Antes</strong> de a ficha entrar, ele pode <em>arrumar</em> o que está torto: cortar espaço do nome, baixar o e-mail para minúsculas, somar um campo a partir de outros. <strong>Depois</strong> que a ficha entrou, ele pode <em>avisar</em> alguém: anotar no caderno, mandar e-mail de boas-vindas, atualizar um contador em outra coleção.</p>
+
+<p>A diferença entre os dois momentos é o que você pode fazer em cada um. No <code>pre</code>, o documento ainda está na memória: você pode mudar o valor, recalcular, cancelar a gravação lançando um erro. No <code>post</code>, a gravação já aconteceu: o dado está no banco, o <code>_id</code> já existe, e mudar o documento em memória não muda o que foi gravado. Quem confunde os dois passa meia hora tentando entender por que a alteração no <code>post</code> "não pegou".</p>
+
+<p>O custo é o de sempre que se automatiza: o código deixa de estar onde você está olhando. Um <code>save()</code> de três linhas pode disparar três ganchos em arquivos que você nem abriu, e um campo que "aparece do nada" no banco vira mistério. A recomendação prática é usar gancho para o que é <strong>regra do modelo</strong> (normalizar e-mail, calcular total, carimbar data) e não para efeito colateral de negócio (mandar e-mail, chamar API externa) — para isso, o lugar certo é o service que chamou o <code>save()</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No Mongoose</th></tr>
+<tr><td>Conferir e arrumar a ficha antes de arquivar</td><td><code>pre('save')</code></td></tr>
+<tr><td>Conferir se está tudo preenchido</td><td><code>pre('validate')</code> e a validação do Schema</td></tr>
+<tr><td>Anotar no caderno depois de arquivar</td><td><code>post('save')</code></td></tr>
+<tr><td>Antes de procurar uma ficha, avisar o balcão</td><td><code>pre('find')</code></td></tr>
+<tr><td>O caderno de rotinas da loja</td><td>O Schema, com os ganchos registrados</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. <code>pre('save')</code>: arrumar antes de gravar</h2>
+
+<p>O gancho mais usado. Ele recebe o documento em <code>this</code>, e tudo o que você alterar ali entra na gravação:</p>
+
+<pre class="file" data-file="clienteSchema.js">clienteSchema.pre('save', function () {
+  console.log('  [pre save] this.nome =', this.nome);
+  this.email = this.email.toLowerCase().trim();
+  this.vez = (this.vez || 0) + 1;
+});</pre>
+
+<dl class="anatomy">
+  <dt>clienteSchema.pre</dt><dd>o método que registra um gancho no Schema, não no Model. Registrar no Schema é o que faz o gancho valer para todo documento daquele Model, inclusive os criados por outros arquivos.</dd>
+  <dt>('save')</dt><dd>o <strong>nome da operação</strong> vigiada. <code>'save'</code> cobre <code>save()</code> e <code>create()</code>; existem também <code>'validate'</code>, <code>'find'</code>, <code>'findOne'</code>, <code>'deleteOne'</code>, <code>'updateOne'</code> e outros.</dd>
+  <dt>function ()</dt><dd>a função do gancho. <strong>Não use arrow function</strong>: a arrow não tem <code>this</code> próprio, e o <code>this</code> aqui precisa ser o documento (erro 1 da seção 9).</dd>
+  <dt>this.email</dt><dd>o campo do documento em memória. Alterar aqui é o mesmo que alterar antes de chamar <code>save()</code>, com a vantagem de valer para todos os <code>save()</code> do programa.</dd>
+  <dt>this.vez</dt><dd>um contador que soma a cada gravação. É o tipo de rotina que não deve ficar espalhada por dez lugares do código.</dd>
+</dl>
+
+<pre class="term">$ node criar.js
+[1) create: a ordem dos ganchos]
+  [pre validate] nome em maiusculas? false
+  [pre save] this.nome = Ana Maria
+  [post save] salvou Ana Maria com _id 6b076abff29041c01ffbe9e7
+resultado: { nome: 'Ana Maria', email: 'ana@lojinha.com', vez: 1 }</pre>
+
+<p>O documento entrou com <code>'  Ana   Maria  '</code> e <code>'ANA@Lojinha.COM '</code>, e saiu com o nome normalizado e o e-mail minúsculo. O <code>vez</code> foi para <code>1</code>. Nenhuma dessas transformações está no código que chamou o <code>create()</code> — todas estão no Schema, valendo para sempre.</p>
+
+<p>Dentro do gancho você tem acesso a <code>this.isModified('campo')</code>, que responde se aquele campo específico mudou nesta gravação. É o que permite rodar uma rotina cara só quando faz sentido: um <code>pre('save')</code> que recalcula o total da compra pode começar com <code>if (!this.isModified('itens')) return;</code> e economiza o trabalho nas gravações que só mudaram o status. O mesmo teste serve para o efeito colateral clássico de mandar e-mail: <code>if (this.isNew)</code> avisa o cliente novo, e não a cada edição de cadastro.</p>
+
+<div class="trymongosh" data-goal="outre:email: 'dora@lojinha.com'">
+<p class="try-task"><strong>Missão:</strong> o <code>pre('save')</code> transforma o e-mail antes de gravar, então o banco só recebe texto minúsculo. O código abaixo grava <code>DORA@Lojinha.COM</code> e mostra o valor cru. Grave o e-mail já em minúsculas, como o gancho faria, e mostre o documento.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertOne({ nome: "Dora", email: "DORA@Lojinha.COM" })
+db.usuarios.find({ nome: "Dora" }, { _id: 0, email: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ nome: "Dora", email: "dora@lojinha.com" })
+db.usuarios.find({ nome: "Dora" }, { _id: 0, email: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>3. A ordem: <code>validate</code>, <code>save</code>, banco, <code>post</code></h2>
+
+<p>Saber a ordem evita metade dos bugs. Numa criação, o Mongoose executa:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>#</th><th>O que acontece</th><th>O que você pode fazer</th></tr>
+<tr><td>1</td><td><code>pre('validate')</code></td><td>arrumar o dado antes de conferir (ex.: <code>trim</code>)</td></tr>
+<tr><td>2</td><td>validação do Schema</td><td>— (é aqui que o <code>ValidationError</code> nasce)</td></tr>
+<tr><td>3</td><td><code>pre('save')</code></td><td>alterar o documento, calcular campos</td></tr>
+<tr><td>4</td><td>comando enviado ao MongoDB</td><td>—</td></tr>
+<tr><td>5</td><td><code>post('save')</code></td><td>reagir: log, aviso, contador</td></tr>
+</table>
+</div>
+
+<p>Não há limite de ganchos por operação: três <code>pre('save')</code> rodam em sequência, na ordem em que foram registrados. Em projeto grande isso vira um problema de leitura — quem abre o arquivo do Model vê um <code>save()</code> e não imagina as cinco rotinas que ele dispara. O hábito que evita a confusão é manter todos os ganchos no mesmo bloco, logo abaixo do Schema, com um comentário dizendo o que cada um faz.</p>
+
+<p>Consequência prática: <strong>no <code>pre('save')</code> o dado já passou pela validação</strong>. Se você mudar um campo lá e o novo valor for inválido, ninguém confere — a validação já foi. É por isso que normalização de texto (trim, lowercase, remover máscara de telefone) fica no <code>pre('validate')</code>, e cálculo de campo derivado (total, contador) fica no <code>pre('save')</code>. Errar essa divisão é a causa de "o validador não pegou".</p>
+
+<pre class="file" data-file="ganchos.js">clienteSchema.pre('validate', function () {
+  if (this.nome) this.nome = this.nome.trim().replace(/\s+/g, ' ');
+});
+
+clienteSchema.pre('save', function () {
+  this.vez = (this.vez || 0) + 1;
+});
+
+clienteSchema.post('save', function (doc) {
+  console.log('  [post save] salvou', doc.nome, 'com _id', String(doc._id));
+});</pre>
+
+<pre class="term">$ node salvar-de-novo.js
+[2) save de novo: o gancho roda outra vez]
+  [pre validate] nome em maiusculas? false
+  [pre save] this.nome = Ana Maria
+  [post save] salvou Ana Maria com _id 6b076abff29041c01ffbe9e7
+vez agora: 2</pre>
+
+<p>Repare que o <code>save()</code> de um documento que já existe dispara os mesmos ganchos. Isso é conveniência (o contador funciona) e armadilha (um gancho que manda e-mail de boas-vindas vai mandar de novo a cada <code>save()</code>). Se o efeito só deve acontecer na criação, teste <code>this.isNew</code> dentro do gancho.</p>
+
+<div class="trymongosh" data-goal="outre:vez: 2">
+<p class="try-task"><strong>Missão:</strong> o gancho <code>this.vez = (this.vez || 0) + 1</code> soma um a cada gravação; no banco, isso é o operador <code>$inc</code>. O código abaixo soma uma vez e mostra <code>vez: 1</code>. Some mais uma vez (duas chamadas) e mostre <code>vez: 2</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Ana" }, { $inc: { vez: 1 } })
+db.usuarios.find({ nome: "Ana" }, { _id: 0, vez: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Ana" }, { $inc: { vez: 1 } })
+db.usuarios.updateOne({ nome: "Ana" }, { $inc: { vez: 1 } })
+db.usuarios.find({ nome: "Ana" }, { _id: 0, vez: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>4. <code>post('save')</code>: depois que o dado está no banco</h2>
+
+<p>O gancho <code>post</code> recebe o documento <strong>já gravado</strong> como primeiro argumento. É o lugar de registrar o que aconteceu:</p>
+
+<pre class="file" data-file="post-save.js">clienteSchema.post('save', function (doc) {
+  console.log('salvou', doc.nome, 'com _id', String(doc._id));
+});</pre>
+
+<pre class="term">$ node post-save.js
+salvou Ana Maria com _id 6b076abff29041c01ffbe9e7</pre>
+
+<p>Três cuidados. Primeiro: <code>String(doc._id)</code> e não <code>doc._id</code>, porque o ObjectId imprime como objeto; converter deixa o log legível. Segundo: no <code>post</code>, reler o documento do banco é uma consulta a mais — caro se o gancho roda em toda gravação. Terceiro: se o gancho <code>post</code> lançar erro, a gravação <strong>já aconteceu</strong>; o erro sobe para quem chamou o <code>save()</code> e o dado fica no banco. Nunca coloque no <code>post</code> algo que precise ser "tudo ou nada" com a gravação.</p>
+
+<hr>
+
+<h2>5. Ganchos de consulta: <code>pre('find')</code></h2>
+
+<p>Middleware não é só de gravação. Consultas também têm ganchos, e neles o <code>this</code> é a <strong>consulta</strong>, não um documento. A ferramenta principal é <code>this.getFilter()</code>:</p>
+
+<pre class="file" data-file="pre-find.js">clienteSchema.pre('find', function () {
+  console.log('  [pre find] filtro recebido:', this.getFilter());
+});
+
+clienteSchema.post('find', function (docs) {
+  console.log('  [post find] documentos devolvidos:', docs.length);
+});
+
+const lista = await Cliente.find({ nome: 'Ana Maria' });</pre>
+
+<pre class="term">$ node pre-find.js
+  [pre find] filtro recebido: { nome: 'Ana Maria' }
+  [post find] documentos devolvidos: 1
+achou: 1</pre>
+
+<p>Antes de encher o Schema de ganchos de consulta, pense no custo: eles rodam <strong>em toda</strong> busca feita pelo Model, inclusive nas que você escreveu há dois anos e esqueceu. Um <code>console.log</code> num <code>pre('find')</code> de uma listagem que roda dez vezes por segundo enche o terminal e atrasa a resposta. Em produção, ou o gancho é silencioso e barato, ou não é gancho.</p>
+
+<p>No <code>post('find')</code>, o primeiro argumento é a <strong>lista</strong> de documentos; no <code>post('findOne')</code>, é um documento só. Um uso legítimo de gancho de consulta é o <em>soft delete</em>: em vez de apagar, você marca <code>apagado: true</code> e o <code>pre('find')</code> acrescenta <code>{ apagado: { $ne: true } }</code> ao filtro — assim nenhuma consulta esquece de esconder os apagados. O custo é que o gancho roda em <strong>toda</strong> busca; se ele for pesado, o site inteiro fica lento. E <code>findById</code> não dispara <code>pre('find')</code>: ele é <code>findOne</code>, com gancho próprio.</p>
+
+<hr>
+
+<h2>6. Onde os ganchos <strong>não</strong> rodam</h2>
+
+<p>Esta é a parte que evita retrabalho. Ganchos de documento (<code>save</code>, <code>validate</code>, <code>remove</code>) só rodam quando existe documento sendo salvo. <code>updateOne</code>, <code>updateMany</code> e <code>findOneAndUpdate</code> mandam o comando de atualização direto, sem carregar documento: o <code>pre('save')</code> não roda.</p>
+
+<pre class="file" data-file="update-nao-roda.js">// o gancho pre('save') transforma e-mail em minúsculas
+await Cliente.updateOne({ nome: 'Ana Maria' }, { $set: { email: 'OUTRO@X.COM' } });
+console.log('email no banco:', (await Cliente.findOne({ nome: 'Ana Maria' })).email);</pre>
+
+<pre class="term">$ node update-nao-roda.js
+[4) updateOne NAO dispara pre save]
+email no banco: OUTRO@X.COM</pre>
+
+<p>O e-mail entrou em maiúsculas, contrariando a rotina do Schema. Existem ganchos específicos para esse caminho — <code>pre('updateOne')</code>, <code>pre('findOneAndUpdate')</code> — em que <code>this</code> é a consulta e você altera a atualização com <code>this.setUpdate(…)</code>. Não é o mesmo gancho: é outro, com outra assinatura. E o driver puro (<code>db.collection().updateOne()</code>) não dispara gancho nenhum, porque nem passa pelo Mongoose.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operação</th><th>Dispara <code>pre('save')</code>?</th><th>Gancho próprio</th></tr>
+<tr><td><code>doc.save()</code></td><td>sim</td><td><code>save</code></td></tr>
+<tr><td><code>Model.create()</code></td><td>sim</td><td><code>save</code></td></tr>
+<tr><td><code>Model.insertMany()</code></td><td>não (por padrão)</td><td><code>insertMany</code></td></tr>
+<tr><td><code>Model.updateOne()</code></td><td>não</td><td><code>updateOne</code></td></tr>
+<tr><td><code>Model.findOneAndUpdate()</code></td><td>não</td><td><code>findOneAndUpdate</code></td></tr>
+<tr><td><code>Model.deleteOne()</code></td><td>não</td><td><code>deleteOne</code></td></tr>
+<tr><td>driver puro</td><td>não</td><td>nenhum</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:atualizadoEm: ISODate\(">
+<p class="try-task"><strong>Missão:</strong> o <code>timestamps: true</code> é um gancho embutido que carimba a data a cada gravação. No banco, o equivalente é o <code>$currentDate</code>. O código abaixo busca o campo <code>atualizadoEm</code> da Ana, que ainda não existe. Faça o update com <code>$currentDate</code> e mostre a data.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: "Ana" }, { _id: 0, atualizadoEm: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Ana" }, { $currentDate: { atualizadoEm: true } })
+db.usuarios.find({ nome: "Ana" }, { _id: 0, atualizadoEm: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>7. Onde os ganchos ficam guardados</h2>
+
+<p>Gancho é registrado no Schema, e o Schema guarda a lista. Dá para inspecionar (o formato é uma <code>Map</code> do JavaScript, então a leitura é com <code>keys()</code>):</p>
+
+<pre class="file" data-file="registrados.js">// schema com os ganchos desta aula: validate, save e find (mais o post de save)
+console.log('pre:', [...schema.s.hooks._pres.keys()]);
+console.log('post:', [...schema.s.hooks._posts.keys()]);</pre>
+
+<pre class="term">$ node registrados.js
+pre: [ 'validate', 'save', 'find' ]
+post: [ 'save' ]</pre>
+
+<p>Isso é útil quando você suspeita que um gancho está rodando sem você saber — em projeto herdado, por exemplo. O nome do gancho é o da operação, e a ordem dentro da lista é a ordem de registro: dois <code>pre('save')</code> rodam na sequência em que foram declarados, o que explica bugs em que um gancho desfaz o que o outro fez.</p>
+
+<hr>
+
+<h2>8. As duas formas de escrever o gancho</h2>
+
+<p>Existem dois estilos, e os dois funcionam no Mongoose 8. O estilo moderno é a função <code>async</code> (sem <code>next</code>); o antigo é a função com <code>next</code>, que você precisa chamar para liberar a operação:</p>
+
+<pre class="file" data-file="estilos.js">// 1) async: o Mongoose espera a promessa
+schema.pre('save', async function () {
+  this.email = this.email.toLowerCase();
+});
+
+// 2) callback: você avisa quando terminou
+schema.pre('save', function (next) {
+  this.email = this.email.toLowerCase();
+  next();
+});
+
+// 3) com erro no callback
+schema.pre('save', function (next) {
+  if (this.nome === 'proibido') return next(new Error('este nome não pode'));
+  next();
+});</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estilo</th><th>Sinal de que terminou</th><th>Recomendação</th></tr>
+<tr><td><code>async function ()</code></td><td>a promessa resolver</td><td>prefira este: menos chance de esquecer</td></tr>
+<tr><td><code>function (next)</code></td><td>chamar <code>next()</code></td><td>código antigo e ganchos com erro explícito</td></tr>
+<tr><td><code>function (next)</code> sem chamar</td><td>nunca</td><td>a operação trava (erro 2)</td></tr>
+<tr><td>arrow <code>() =&gt; {}</code></td><td>—</td><td>não use: perde o <code>this</code> (erro 1)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três erros, e o segundo é o único desta aula que não produz mensagem nenhuma — o programa simplesmente para de responder.</p>
+
+<div class="cenario">
+<strong>Erro 1 — arrow function no gancho</strong>
+<p>A arrow function não tem <code>this</code> próprio; o <code>this</code> dela é o do módulo, que não tem <code>email</code>. O erro aparece na primeira gravação:</p>
+<pre class="file" data-file="errado.js">schema.pre('save', () =&gt; {
+  this.email = this.email.toLowerCase();
+});</pre>
+<pre class="out">TypeError: Cannot read properties of undefined (reading 'toLowerCase')</pre>
+<p>"Não é possível ler a propriedade de <code>undefined</code>" — o <code>this.email</code> era <code>undefined</code>. A correção é trocar a arrow por <code>function () { … }</code>. Regra prática: em gancho de Mongoose, o <code>this</code> é o documento (ou a consulta, nos ganchos de consulta) e arrow function nunca serve.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>next()</code> esquecido</strong>
+<p>O gancho tem dois parâmetros e não chama <code>next()</code>. O Mongoose fica esperando o sinal para continuar, e a operação nunca termina:</p>
+<pre class="file" data-file="errado2.js">schema.pre('save', function (next) {
+  this.nome = 'Ana';
+  // faltou next()
+});</pre>
+<pre class="out">resultado: nunca respondeu (2 s)</pre>
+<p>A linha entre parênteses é o que um teste com tempo limite mostra: depois de dois segundos, a promessa do <code>save()</code> ainda não tinha resolvido. Em produção isso aparece como "<code>save()</code> pendura e o site trava", sem erro no log. Duas saídas: chamar <code>next()</code> no fim, ou reescrever como <code>async function ()</code> sem parâmetro — aí o fim da função é o sinal.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — registrar o gancho depois de compilar o Model</strong>
+<p>Este não dá erro, e é o mais confuso. Registrar <code>schema.pre()</code> depois de <code>mongoose.model()</code> funciona, mas em outro arquivo pode ser tarde: o Model já foi usado, e ganchos registrados depois disso podem não valer para as operações em andamento.</p>
+<pre class="file" data-file="errado3.js">const M = mongoose.model('TesteTarde', schema, 'teste_mw4');
+schema.pre('save', function () {});   // depois do model()
+console.log('nenhum erro');</pre>
+<pre class="out">nenhum erro</pre>
+<p>O Mongoose não reclama, e é justamente por isso que o problema é caro. A regra é de organização: <strong>todos</strong> os ganchos na mesma função que cria o Schema, antes do <code>mongoose.model()</code>. Se o seu gancho "às vezes funciona", procure um <code>require</code> que compila o Model antes de o arquivo de ganchos ser importado.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida: middleware</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Gancho</th><th>Quando roda</th><th>O que é <code>this</code></th></tr>
+<tr><td><code>pre('validate')</code></td><td>antes da validação</td><td>o documento</td></tr>
+<tr><td><code>pre('save')</code></td><td>antes de gravar</td><td>o documento</td></tr>
+<tr><td><code>post('save')</code></td><td>depois de gravar</td><td>o documento (1º argumento)</td></tr>
+<tr><td><code>pre('find')</code></td><td>antes da busca</td><td>a consulta</td></tr>
+<tr><td><code>post('find')</code></td><td>depois da busca</td><td>os documentos (1º argumento)</td></tr>
+<tr><td><code>pre('deleteOne')</code></td><td>antes de apagar</td><td>a consulta</td></tr>
+<tr><td><code>pre('updateOne')</code></td><td>antes de atualizar</td><td>a consulta</td></tr>
+<tr><td><code>schema.s.hooks._pres</code></td><td>—</td><td>a lista de ganchos <code>pre</code> registrados</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Dentro do gancho</th><th>Serve para</th></tr>
+<tr><td><code>this.campo</code></td><td>ler e alterar o campo do documento</td></tr>
+<tr><td><code>this.isNew</code></td><td>saber se é criação ou atualização</td></tr>
+<tr><td><code>this.isModified('campo')</code></td><td>rodar só quando aquele campo mudou</td></tr>
+<tr><td><code>this.getFilter()</code></td><td>ver o filtro da consulta (ganchos de consulta)</td></tr>
+<tr><td><code>this.setUpdate(…)</code></td><td>alterar a atualização (ganchos de update)</td></tr>
+<tr><td><code>throw new Error(…)</code></td><td>cancelar a operação com erro</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que <code>pre('save')</code> faz?</p><label><input type="radio" name="q1"> roda depois que o documento foi gravado</label><label><input type="radio" name="q1"> roda antes de cada consulta à coleção</label><label><input type="radio" name="q1"> roda antes da gravação, com o documento em <code>this</code></label><label><input type="radio" name="q1"> substitui a validação do Schema</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. Por que a arrow function não serve no gancho?</p><label><input type="radio" name="q2"> porque a arrow não tem <code>this</code> próprio, e o gancho depende de <code>this</code> ser o documento</label><label><input type="radio" name="q2"> porque a arrow não aceita parâmetros</label><label><input type="radio" name="q2"> porque o Mongoose 8 removeu esse suporte</label><label><input type="radio" name="q2"> porque arrow function é sempre assíncrona</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Você salvou um documento com <code>Model.updateOne()</code>. O <code>pre('save')</code> rodou?</p><label><input type="radio" name="q3"> sim, antes do update</label><label><input type="radio" name="q3"> sim, depois do update</label><label><input type="radio" name="q3"> sim, mas só se o documento existir</label><label><input type="radio" name="q3"> não: update não carrega documento; existe um gancho próprio para update</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">clienteSchema.<input data-answer="pre">('save', function () { this.email = this.email.toLowerCase(); });</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Middleware (ou <em>hook</em>) é uma função que roda antes (<code>pre</code>) ou depois (<code>post</code>) de uma operação do Model.</li>
+  <li>Registre no Schema, com <code>function () {}</code> — nunca arrow, porque o <code>this</code> é o documento ou a consulta.</li>
+  <li>Ordem na criação: <code>pre('validate')</code>, validação, <code>pre('save')</code>, banco, <code>post('save')</code>.</li>
+  <li>Normalização de texto fica no <code>pre('validate')</code>; campo calculado no <code>pre('save')</code>.</li>
+  <li><code>post('save')</code> roda depois da gravação: o dado já está no banco e um erro ali não desfaz nada.</li>
+  <li>Ganchos de consulta recebem a consulta em <code>this</code>; use <code>getFilter()</code> para ver o filtro.</li>
+  <li><code>updateOne</code>, <code>updateMany</code>, <code>insertMany</code> e o driver puro <strong>não</strong> disparam <code>pre('save')</code>.</li>
+  <li>Sem <code>next()</code> (no estilo callback), a operação trava sem mensagem de erro.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

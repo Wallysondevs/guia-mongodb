@@ -388,7 +388,7 @@ const ClienteTeste = conexao.model('Cliente', require('./clienteSchema'));</pre>
 
 <div class="mc" data-answer="1"><p class="mc-q">3. Por que <code>mongoose.model('Cliente', outroSchema)</code> dá <code>OverwriteModelError</code>?</p><label><input type="radio" name="q3"> porque o nome <code>Cliente</code> já foi compilado com outro Schema e o registro não aceita substituição</label><label><input type="radio" name="q3"> porque o Schema tem campos repetidos</label><label><input type="radio" name="q3"> porque falta o terceiro argumento com o nome da coleção</label><label><input type="radio" name="q3"> porque o banco está desconectado</label></div>
 
-<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const Cliente = mongoose.model('Cliente', clienteSchema, <input data-answer="'clientes'">);</div></div>
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const Cliente = mongoose.model('Cliente', clienteSchema, '<input data-answer="clientes">');</div></div>
 
 <hr>
 

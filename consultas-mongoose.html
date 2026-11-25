@@ -212,7 +212,7 @@ console.log(comA);</pre>
 <pre class="term">$ node comeca-com-a.js
 [ { nome: 'Ana' } ]</pre>
 
-<p>O custo disso é alto e vale saber antes de usar: uma expressão regular que <strong>não começa com âncora</strong> (<code>/ana/</code>, sem o <code>^</code>) não consegue usar índice e obriga o servidor a ler a coleção inteira. Numa coleção de mil clientes, ninguém nota; numa de um milhão, a consulta vira o gargalo do site. Para busca de texto de verdade existe o índice de texto (aula <a href="indice-texto.html">Índice de Texto</a>).</p>
+<p>O custo disso é alto e vale saber antes de usar: uma expressão regular que <strong>não começa com âncora</strong> (<code>/ana/</code>, sem o <code>^</code>) não consegue usar índice e obriga o servidor a ler a coleção inteira. Numa coleção de mil clientes, ninguém nota; numa de um milhão, a consulta vira o gargalo do site. Para busca de texto de verdade existe o índice de texto, no grupo <strong>Índices</strong> deste nível.</p>
 
 <p>Um último detalhe do objeto de consulta: ele é <em>thenable</em>, ou seja, tem o método <code>.then()</code> e por isso funciona com <code>await</code>. Se você preferir o estilo explícito, <code>.exec()</code> faz a mesma coisa e deixa claro no código que ali começa uma ida ao banco:</p>
 
