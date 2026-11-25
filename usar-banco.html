@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB use — trocando de banco de dados | Guia MongoDB</title>
+<meta name="description" content="O comando use do mongosh: como trocar o banco atual, o que muda no prompt, o que acontece com banco que ainda não existe, maiúsculas e os tropeços com aspas e espaço.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Trocando de banco: <span class="hl">use</span></h1>
+
+<p class="intro">A <strong>Ana</strong> tem um problema bom: a lojinha cresceu e agora ela quer separar as coisas. Um banco para a loja de camisetas, outro para os testes de layout do site, outro para as anotações do curso que ela está fazendo. No MongoDB, essa separação é feita com um comando de três letras: <code>use</code> — em inglês, "usar". Ele troca o <strong>banco atual</strong>, e o efeito é imediato: o prompt muda, e todo comando digitado depois age no banco novo. Nesta aula você aprende a trocar de banco sem susto, a reconhecer as duas respostas possíveis do comando e a não cair nas três armadilhas que mais aparecem: aspas, espaço e maiúscula.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>use</code> faz — e o que ele <strong>não</strong> faz (ele não cria banco).</li>
+  <li>A anatomia do comando: <code>use</code>, o espaço e o nome do banco.</li>
+  <li>A diferença entre as respostas <code>switched to db loja</code> e <code>already on db loja</code>.</li>
+  <li>O que muda na prática quando você troca: prompt, <code>db</code>, coleções e contagens.</li>
+  <li>Como trabalhar num banco que ainda não existe, sem erro nenhum.</li>
+  <li>Por que <code>use Loja</code> e <code>use loja</code> são <strong>dois</strong> bancos.</li>
+  <li>O que acontece com aspas (<code>use "loja"</code>) e com espaço no meio do nome.</li>
+  <li>As outras formas de chegar ao mesmo banco: <code>mongosh loja</code> e <code>getSiblingDB</code>.</li>
+  <li>Um roteiro para conferir se você está mesmo no banco certo antes de gravar.</li>
+  <li>As mensagens reais de erro do <code>use</code> e o que cada uma quer dizer.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o <code>mongosh</code> 2.5.6 e terminal de 100 colunas, na máquina fictícia da Ana. O banco <code>loja</code> é o banco padrão do guia: três clientes em <code>usuarios</code>, três produtos em <code>produtos</code> e dois pedidos em <code>pedidos</code>. O <code>admin</code> é o banco de administração que existe em toda instalação.</p>
+
+<hr>
+
+<h2>1. A ideia: mudar de pasta no computador</h2>
+
+<p>Pense no explorador de arquivos do computador. Você tem uma pasta chamada "loja" com as fotos das camisetas, e outra chamada "estudos" com os trabalhos do curso. Quando você dá dois cliques em "estudos", nada é copiado, nada é movido: o que muda é <strong>onde você está</strong>. A partir dali, todo arquivo que você criar vai para "estudos", e todo arquivo que você abrir sem dizer a pasta vem de lá. Se você esquecer que trocou de pasta e salvar uma planilha, ela vai parar no lugar errado — sem aviso nenhum.</p>
+
+<p>O <code>use</code> faz exatamente isso com bancos de dados. Ele muda a "pasta" em que você está. O conteúdo dos bancos não é tocado: nenhum documento é copiado, movido ou apagado. O que muda é o <strong>destino</strong> dos próximos comandos. É por isso que a Ana, depois de um <code>use</code> distraído, procurou os clientes em <code>NovaLoja</code> e não achou nada: ela estava na pasta errada.</p>
+
+<p>Há uma diferença importante entre pastas e bancos, e ela confunde muita gente: <strong>a pasta precisa existir antes; o banco, não</strong>. Você pode dar <code>use</code> num nome que nunca existiu, e o shell aceita na hora. O banco de verdade só nasce na primeira escrita. É como se o computador deixasse você "entrar" numa pasta que será criada quando você salvar o primeiro arquivo dentro dela.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No explorador de arquivos</th><th>No mongosh</th></tr>
+<tr><td>A pasta aberta agora</td><td>O <strong>banco atual</strong></td></tr>
+<tr><td>Dois cliques em "estudos"</td><td><code>use estudos</code></td></tr>
+<tr><td>A barra de endereço mostrando a pasta</td><td>O prompt: <code>estudos&gt;</code></td></tr>
+<tr><td>Salvar um arquivo novo</td><td><code>db.usuarios.insertOne({ … })</code></td></tr>
+<tr><td>Pasta que só existe depois do primeiro arquivo</td><td>Banco que só existe depois da primeira escrita</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Trocar de banco é grátis</strong>
+<p>O <code>use</code> não conversa com o servidor para trocar de banco: ele só muda o ponteiro do shell. Por isso é instantâneo, funciona sem conexão e pode ser repetido mil vezes sem custo. O custo aparece na escrita, não na troca.</p>
+</div>
+
+<hr>
+
+<h2>2. O comando <code>use</code>, parte por parte</h2>
+
+<p>O comando tem duas palavras e nenhum sinal de pontuação: <code>use</code> e o nome do banco. Nada de parênteses, nada de aspas, nada de <code>db.</code> na frente.</p>
+
+<pre class="file" data-file="mongosh">use loja</pre>
+
+<dl class="anatomy">
+  <dt>use</dt><dd>o comando de troca de banco. É uma palavra do <strong>shell</strong>, não um método do servidor: por isso não leva parênteses. Minúsculas, sempre.</dd>
+  <dt>espaço</dt><dd>separa o comando do nome. É o espaço comum do teclado; tab também funciona, mas ninguém usa.</dd>
+  <dt>loja</dt><dd>o <strong>nome do banco de destino</strong>. Sem aspas, sem acento, sem barra. Aceita letras, números, hífen e sublinhado. Se o banco não existir, o shell aponta para ele e não reclama.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db
+loja
+</pre>
+
+<p>A resposta <code>switched to db loja</code> quer dizer "trocado para o banco loja". É a confirmação de que a troca aconteceu. Repare que a linha seguinte já mostra o prompt novo, <code>loja&gt;</code>: o shell não espera o próximo comando para atualizar a plaquinha. E o <code>db</code> confirma o que o prompt já dizia.</p>
+
+<hr>
+
+<h2>3. As duas respostas: trocado ou já estava</h2>
+
+<p>Quando o banco de destino é diferente do atual, a resposta é <code>switched to db …</code>. Quando é o <strong>mesmo</strong> banco, o shell é econômico e responde <code>already on db …</code> — "já está no banco". Não é erro, não é aviso: é só informação. E é uma informação útil, porque mostra que você não saiu do lugar.</p>
+
+<pre class="term">$ mongosh loja
+loja> use loja
+already on db loja
+loja> use admin
+switched to db admin
+admin> show collections
+system.version
+admin> use loja
+switched to db loja
+loja>
+</pre>
+
+<p>Três coisas para guardar desse bloco. A primeira: <code>use loja</code> estando em <code>loja</code> não é erro, e você pode repetir sem medo. A segunda: no <code>admin</code> existe uma coleção chamada <code>system.version</code> — os bancos do sistema têm coleções internas, e é normal vê-las. A terceira: a volta para <code>loja</code> responde <code>switched</code> de novo, porque agora o banco atual era outro.</p>
+
+<div class="note">
+<strong>Por que o <code>admin</code> tem <code>system.version</code> e o <code>loja</code> não</strong>
+<p>Coleções que começam com <code>system.</code> são criadas pelo próprio MongoDB para controle interno — versão do formato de dados, usuários, perfis. Você não deve escrever nelas. O banco <code>loja</code>, criado por você, só tem as coleções que você criou.</p>
+</div>
+
+<hr>
+
+<h2>4. O que muda de verdade quando você troca</h2>
+
+<p>Trocar de banco muda <strong>quatro coisas</strong> de uma vez, e vale ver as quatro no mesmo bloco para nunca mais duvidar. O prompt, a variável <code>db</code>, a lista de coleções e o resultado das consultas. Tudo o que depende do "onde" muda junto.</p>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.countDocuments()
+3
+loja> use NovaLoja
+switched to db NovaLoja
+NovaLoja> db
+NovaLoja
+NovaLoja> show collections
+
+NovaLoja> db.usuarios.countDocuments()
+0
+NovaLoja> use loja
+switched to db loja
+loja> db.usuarios.countDocuments()
+3
+</pre>
+
+<p>Este é o experimento que responde à pergunta "os dados sumiram?". A coleção <code>usuarios</code> tem 3 documentos em <code>loja</code> e 0 em <code>NovaLoja</code>. Não é a mesma coleção vista de dois jeitos: são <strong>duas coleções diferentes</strong>, em dois bancos diferentes, com o mesmo nome. O nome da coleção é local ao banco. Como as gavetas de dois armários diferentes, ambas etiquetadas "usuarios", mas com fichas diferentes dentro.</p>
+
+<div class="warning">
+<strong>O mesmo comando, dois destinos</strong>
+<p><code>db.usuarios.insertOne({ nome: "Diego" })</code> grava no banco atual — seja ele qual for. O comando não tem memória de onde você estava antes. Se você trocou de banco e esqueceu, o cliente vai para o banco novo e você só vai descobrir na hora de procurar. Confira o prompt <strong>antes</strong> de cada escrita.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:switched to db admin\n0;;semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana quer ver que a coleção <code>usuarios</code> do <code>admin</code> está vazia. Troque a primeira linha para entrar no banco <code>admin</code> e rode: a tela tem de mostrar <code>switched to db admin</code> e, na última linha, <code>0</code>.</p>
+<pre class="script" data-file="mongosh">use loja
+db.usuarios.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">use admin
+db.usuarios.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>5. O banco que ainda não existe</h2>
+
+<p>Você pode apontar o shell para um banco que nunca foi criado. O comando responde <code>switched to db NovaLoja</code> com a maior naturalidade, e o prompt muda. Nada foi criado no disco: existe só a intenção. O banco nasce na primeira escrita.</p>
+
+<pre class="term">$ mongosh
+test> use NovaLoja
+switched to db NovaLoja
+NovaLoja> show dbs
+admin    40.00 KiB
+config  336.00 KiB
+local    40.00 KiB
+loja     24.00 KiB
+NovaLoja> db.usuarios.insertOne({ nome: "Teste" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076818f8068061c189b03d')
+}
+NovaLoja> show dbs
+NovaLoja    8.00 KiB
+admin      40.00 KiB
+config    336.00 KiB
+local      40.00 KiB
+loja       24.00 KiB
+</pre>
+
+<p>Antes do <code>insertOne</code>, <code>NovaLoja</code> não aparecia no <code>show dbs</code>. Depois, apareceu com 8.00 KiB — o tamanho mínimo. Esse comportamento é o mesmo para coleções: <code>db.clientes</code> entrega a alça da gaveta, mas a gaveta só existe quando recebe o primeiro documento. Se você quer criar uma coleção <em>vazia</em> de propósito, existe <code>db.createCollection("clientes")</code>, que é assunto de outra aula; no dia a dia, basta inserir.</p>
+
+<p>Uma consequência prática: <strong>não existe "banco vazio"</strong> no MongoDB. Ou o banco tem pelo menos uma coleção com dados, ou ele não existe. É por isso que apagar o último documento de uma coleção com <code>deleteMany</code> não apaga o banco: a coleção continua lá, vazia. Para apagar o banco inteiro, o método é <code>db.dropDatabase()</code>.</p>
+
+<hr>
+
+<h2>6. Maiúscula importa: <code>Loja</code> não é <code>loja</code></h2>
+
+<p>O MongoDB diferencia maiúsculas de minúsculas em <strong>todos</strong> os nomes: bancos, coleções e campos. <code>loja</code>, <code>Loja</code> e <code>LOJA</code> são três bancos distintos. Isso não é teimosia: é a mesma regra que vale para os campos (<code>nome</code> e <code>Nome</code> são campos diferentes) e para os comandos (<code>use</code> existe, <code>Use</code> não).</p>
+
+<pre class="term">$ mongosh loja
+loja> use Loja
+switched to db Loja
+Loja> db
+Loja
+Loja> show collections
+
+Loja> use loja
+switched to db loja
+loja> show collections
+pedidos
+produtos
+usuarios
+loja>
+</pre>
+
+<p>A tela não dá nenhum aviso de que você criou (ou apontou para) um banco novo: o prompt muda para <code>Loja&gt;</code> com L maiúsculo, e é só isso. A lista de coleções vem vazia, e a conclusão apressada é "sumiu tudo". Nada sumiu: <code>Loja</code> é outro armário, vazio, esperando a primeira ficha.</p>
+
+<div class="tip">
+<strong>Escolha um padrão e escreva sempre igual</strong>
+<p>A convenção mais comum é tudo minúsculo, sem acento e com hífen ou sublinhado no lugar do espaço: <code>loja</code>, <code>loja-teste</code>, <code>curso_mongo</code>. Nomes de banco com espaço não funcionam (seção 9), e acento funciona mas costuma dar problema em scripts e URLs. É a mesma disciplina de nomes de arquivo.</p>
+</div>
+
+<hr>
+
+<h2>7. Aspas, espaço e o que o shell aceita</h2>
+
+<p>Aqui vale entender o que o <code>use</code> faz com o texto que vem depois dele: o shell pega o <strong>primeiro pedaço</strong> depois do espaço e trata como nome de banco. Não há análise de aspas, não há junção de palavras. Isso explica três comportamentos que parecem bugs e não são.</p>
+
+<pre class="term">$ mongosh loja
+loja> use minha loja
+switched to db minha
+minha> db
+minha
+</pre>
+
+<p>Você pediu "minha loja" e o shell entendeu "minha". O segundo pedaço foi ignorado em silêncio — sem erro, sem aviso. É por isso que nome de banco com espaço não é uma boa ideia: você não consegue escrevê-lo. O mesmo acontece com <code>use loja extra</code>: entra em <code>loja</code> e ignora o resto.</p>
+
+<pre class="term">$ mongosh loja
+loja> use "loja"
+Uncaught MongoshInvalidInputError: [COMMON-10001] Invalid database name: "loja"
+</pre>
+
+<p>Aqui a armadilha é diferente: as aspas <strong>fazem parte do nome</strong>. O shell não tira as aspas para você — ele tenta usar o texto inteiro, aspas incluídas, como nome de banco. Como esse texto não é um nome válido, o comando para antes de trocar qualquer coisa. O prompt continua <code>loja&gt;</code>, e nenhum banco novo é criado. A regra é simples: <strong>nome de banco vai sem aspas</strong>, do mesmo jeito que nome de arquivo no terminal.</p>
+
+<p>A razão da recusa é prática. O MongoDB guarda cada banco em arquivos no disco, e o nome do banco vira parte do nome desses arquivos. Por isso ele proíbe o que atrapalha o sistema de arquivos: <code>/</code>, <code>\</code>, <code>.</code>, <code>"</code>, <code>$</code>, espaço e o byte nulo, além de limitar o tamanho total. Nome com acento é aceito, mas costuma dar dor de cabeça em scripts e endereços; este guia usa sempre letras simples, minúsculas e hífen.</p>
+
+<hr>
+
+<h2>8. Outras formas de chegar ao mesmo banco</h2>
+
+<p>Trocar de banco não é a única maneira de trabalhar num banco específico. Existem três caminhos, e cada um serve a um momento diferente.</p>
+
+<pre class="file" data-file="formas.js">// 1) já na linha de comando: entra direto no banco
+//    (no terminal, antes de abrir o shell)
+// mongosh loja
+
+// 2) dentro do shell: muda o banco atual e o prompt
+use loja
+
+// 3) sem mudar nada: um atalho para o outro banco, só naquela linha
+db.getSiblingDB("loja").usuarios.countDocuments()</pre>
+
+<pre class="term">$ mongosh loja
+loja> db.getSiblingDB("loja").usuarios.countDocuments()
+3
+loja> db
+loja
+loja> use admin
+switched to db admin
+admin> db.getSiblingDB("loja").usuarios.countDocuments()
+3
+admin> db
+admin
+</pre>
+
+<p>O <code>getSiblingDB</code> ("pegue o banco irmão") devolve o objeto de outro banco <strong>sem</strong> mexer no ponteiro. Repare que depois de usá-lo o <code>db</code> continua <code>admin</code>: nada mudou. É o equivalente a espiar o armário do vizinho sem sair do seu. Útil para conferir um dado rápido; ruim para trabalhar, porque cada comando precisa repetir o caminho.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Muda o banco atual?</th><th>Quando usar</th></tr>
+<tr><td><code>mongosh loja</code></td><td>a sessão já nasce nele</td><td>quando o dia inteiro é num banco só</td></tr>
+<tr><td><code>use loja</code></td><td><strong>sim</strong></td><td>quando você pula de banco em banco</td></tr>
+<tr><td><code>db.getSiblingDB("loja")</code></td><td>não</td><td>uma olhada rápida em outro banco, sem sair do atual</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:insertedId[\s\S]*\n1;;semerro">
+<p class="try-task"><strong>Missão:</strong> entre em <code>NovaLoja</code>, insira um documento em <code>usuarios</code> e mostre a contagem. A tela tem de mostrar um <code>insertedId</code> e terminar com <code>1</code>.</p>
+<pre class="script" data-file="mongosh">use NovaLoja
+db</pre>
+<pre class="solucao" data-file="mongosh">use NovaLoja
+db.usuarios.insertOne({ nome: "Teste" })
+db.usuarios.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As três mensagens abaixo são as que aparecem quando o <code>use</code> é mal usado. Todas foram copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0 — em inglês, como o shell fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — esquecer o nome do banco</strong>
+<p>Acontece quando a mão vai no <code>Enter</code> antes da cabeça. O <code>use</code> não tem valor padrão: ele exige um nome.</p>
+<pre class="file" data-file="errado.js">use</pre>
+<pre class="out">Uncaught MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Mongo.use)</pre>
+<p>"Falta o argumento obrigatório na posição 0" — ou seja, o <strong>primeiro</strong> argumento, que é o nome do banco. O <code>(Mongo.use)</code> no fim diz de qual comando a mensagem está falando. <strong>Como consertar:</strong> escreva o nome: <code>use loja</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — pôr aspas no nome do banco</strong>
+<p>Quem vem de programas que pedem texto entre aspas tenta a mesma coisa aqui. O <code>use</code> não pede aspas — e, quando recebe, o nome inválido é recusado.</p>
+<pre class="file" data-file="errado2.js">use "loja"</pre>
+<pre class="out">Uncaught MongoshInvalidInputError: [COMMON-10001] Invalid database name: "loja"</pre>
+<p>"Nome de banco inválido: "loja"". Repare que a mensagem mostra o nome <strong>com</strong> as aspas — é assim que o shell vê o que você digitou. Aspas não são permitidas em nome de banco. <strong>Como consertar:</strong> <code>use loja</code>, sem aspas.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — banco com espaço: o shell aceita e você se perde (não dá erro)</strong>
+<p>Este é o mais traiçoeiro dos três, porque não há mensagem nenhuma. O <code>use</code> pega só o primeiro pedaço e ignora o resto.</p>
+<pre class="file" data-file="errado3.js">use minha loja</pre>
+<pre class="out">switched to db minha</pre>
+<p>A tela confirma uma troca que você não pediu: entrou no banco <code>minha</code> e deixou <code>loja</code> de lado, em silêncio. <strong>Como consertar:</strong> use um nome sem espaço, como <code>minha-loja</code> ou <code>minha_loja</code>. Se você já criou o banco errado, apague com <code>use minha</code> e <code>db.dropDatabase()</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você digita</th><th>Resultado</th></tr>
+<tr><td><code>use loja</code></td><td>troca o banco atual e o prompt para <code>loja&gt;</code></td></tr>
+<tr><td><code>use loja</code> já estando em <code>loja</code></td><td><code>already on db loja</code></td></tr>
+<tr><td><code>use NovaLoja</code></td><td>aponta para um banco que só existe após a primeira escrita</td></tr>
+<tr><td><code>use Loja</code></td><td>outro banco: maiúscula conta</td></tr>
+<tr><td><code>use</code> sozinho</td><td><code>Missing required argument at position 0 (Mongo.use)</code></td></tr>
+<tr><td><code>use "loja"</code></td><td><code>Invalid database name: "loja"</code></td></tr>
+<tr><td><code>use minha loja</code></td><td>entra em <code>minha</code> e ignora <code>loja</code></td></tr>
+<tr><td><code>db.getSiblingDB("loja")</code></td><td>acessa outro banco <strong>sem</strong> trocar o atual</td></tr>
+<tr><td><code>db.dropDatabase()</code></td><td>apaga o banco atual (cuidado)</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:0\nswitched to db loja\n3;;semerro">
+<p class="try-task"><strong>Missão final:</strong> mostre que cada banco tem os seus dados. No <code>admin</code>, a contagem de <code>usuarios</code> é <code>0</code>; de volta ao <code>loja</code>, é <code>3</code>. A tela tem de mostrar o <code>0</code>, a troca e o <code>3</code>, nessa ordem.</p>
+<pre class="script" data-file="mongosh">use admin
+db.usuarios.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">use admin
+db.usuarios.countDocuments()
+use loja
+db.usuarios.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o comando <code>use NovaLoja</code> faz com um banco que ainda não existe?</p><label><input type="radio" name="q1"> dá erro, porque o banco não existe</label><label><input type="radio" name="q1"> aponta o shell para ele; o banco nasce na primeira escrita</label><label><input type="radio" name="q1"> cria o banco na hora, com 8.00 KiB</label><label><input type="radio" name="q1"> copia as coleções do banco anterior</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. Você está em <code>loja</code> e digita <code>use Loja</code>. O que acontece?</p><label><input type="radio" name="q2"> o shell entra num banco diferente, com L maiúsculo</label><label><input type="radio" name="q2"> o shell corrige para <code>loja</code> e avisa</label><label><input type="radio" name="q2"> dá erro de nome inválido</label><label><input type="radio" name="q2"> nada: a maiúscula é ignorada</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Qual destes comandos <strong>não</strong> troca o banco atual?</p><label><input type="radio" name="q3"> <code>use loja</code></label><label><input type="radio" name="q3"> <code>mongosh loja</code> ao abrir o shell</label><label><input type="radio" name="q3"> <code>db.getSiblingDB("loja")</code></label><label><input type="radio" name="q3"> <code>use "loja"</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">Para entrar no banco <code>admin</code>: <input data-answer="use"> admin</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>use loja</code> troca o <strong>banco atual</strong>; não copia, não move e não apaga nada.</li>
+  <li>A resposta é <code>switched to db loja</code> quando muda e <code>already on db loja</code> quando você já está lá.</li>
+  <li>O prompt muda na hora: de <code>test&gt;</code> para <code>loja&gt;</code>.</li>
+  <li>Trocar de banco muda o prompt, o <code>db</code>, o <code>show collections</code> e o resultado das consultas.</li>
+  <li>Apontar para um banco não o cria: ele nasce na primeira escrita, com 8.00 KiB.</li>
+  <li>Maiúsculas contam: <code>Loja</code> é outro banco, vazio, e a tela não avisa.</li>
+  <li>O nome vai <strong>sem aspas</strong>; com aspas, o shell recusa com <code>Invalid database name</code>.</li>
+  <li>Espaço no nome não funciona: <code>use minha loja</code> entra em <code>minha</code> e ignora o resto.</li>
+  <li><code>db.getSiblingDB("loja")</code> acessa outro banco sem trocar o atual.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

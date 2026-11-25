@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — copiando e colando comandos no mongosh | Guia MongoDB</title>
+<meta name="description" content="Como copiar e colar comandos no mongosh: tirar o prompt e as reticências, evitar as aspas curvas dos blogs, colar várias linhas e cancelar com Ctrl+C.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Copiando e colando <span class="hl">comandos</span></h1>
+
+<p class="intro">A <strong>Ana</strong> aprendeu a inserir um cliente e, no dia seguinte, precisou inserir um produto com seis campos. Em vez de digitar, copiou o exemplo de um blog: colou e levou um <code>SyntaxError</code>. Tentou outro site, colou de novo, e o erro mudou de nome. O problema não era o comando — era o que veio <strong>junto</strong> com ele: o prompt do autor, as reticências, as aspas curvas que o site usa para ficar bonito. Nesta aula você aprende a separar comando de enfeite, a colar várias linhas de uma vez, a cancelar o que colou errado e a conferir antes de rodar. É a aula que economiza mais tempo de todas — e a que evita mais susto.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é <strong>comando</strong> e o que é <strong>enfeite</strong> num exemplo copiado da internet.</li>
+  <li>Como reconhecer e apagar o prompt (<code>loja&gt;</code>, <code>$</code>) antes de colar.</li>
+  <li>Por que as reticências <code>...</code> não devem ser copiadas.</li>
+  <li>Como colar um comando de várias linhas e o que o shell mostra durante a colagem.</li>
+  <li>O que são as <strong>aspas curvas</strong> e por que elas quebram o comando.</li>
+  <li>O que <strong>não</strong> atrapalha: ponto e vírgula no fim, espaços a mais, quebras de linha.</li>
+  <li>Como cancelar uma colagem errada com <strong>Ctrl+C</strong>.</li>
+  <li>Como usar o <code>.editor</code> para revisar antes de rodar.</li>
+  <li>Um método de quatro passos para colar qualquer comando com segurança.</li>
+  <li>As mensagens reais de erro de colagem, explicadas linha por linha.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o <code>mongosh</code> 2.5.6 e terminal de 100 colunas, na máquina fictícia da Ana. Os trechos com aspas curvas foram digitados exatamente como saem de páginas da web, e as mensagens de erro são as que o shell devolveu — em inglês, com o desenho da linha problemática que o <code>mongosh</code> acrescenta.</p>
+
+<hr>
+
+<h2>1. A ideia: a receita copiada da internet</h2>
+
+<p>Imagine que a Ana achou na internet a receita do pão de queijo da padaria vizinha. A receita está numa foto bonita: fundo de madeira, um prato, e o texto ao lado. Ela copia o texto e leva para a cozinha. No meio da receita, junto com os ingredientes, veio também o que não era receita: o nome do fotógrafo, a marca da farinha, um "veja também: bolo de fubá". Se ela seguir o texto ao pé da letra, vai tentar colocar a marca da farinha na massa.</p>
+
+<p>Com comandos de banco de dados é igual. Um exemplo publicado na internet costuma vir embrulhado: o prompt do autor na frente, as reticências no meio, aspas "bonitas" que o editor trocou sozinho, um marcador de "aqui você completa". O comando em si é curto; o embrulho é que atrapalha. Quem consegue <strong>ver a diferença</strong> cola qualquer coisa com segurança. Quem não consegue passa a acreditar que "o MongoDB é difícil".</p>
+
+<p>Existe um jeito infalível de treinar esse olho: no <code>mongosh</code>, o que você digita é <strong>JavaScript</strong>. Tudo o que não faria sentido em JavaScript — um <code>&gt;</code> solto, três pontinhos, uma aspa curva — é embrulho. Você não precisa saber JavaScript para perceber isso; precisa saber que o comando começa em <code>db.</code> e termina no último parêntese.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No exemplo copiado</th><th>É comando?</th><th>O que fazer</th></tr>
+<tr><td><code>loja&gt; db.usuarios.find()</code></td><td>só a parte depois do espaço</td><td>apague <code>loja&gt; </code></td></tr>
+<tr><td><code>$ mongosh</code></td><td>não: é o comando do terminal que abre o shell</td><td>não cole dentro do shell</td></tr>
+<tr><td><code>...   nome: "Ana"</code></td><td>só a parte depois dos pontinhos</td><td>apague <code>... </code></td></tr>
+<tr><td><code>{ nome: “Ana” }</code></td><td>sim, mas com aspas trocadas</td><td>troque por <code>"Ana"</code></td></tr>
+<tr><td><code>db.usuarios.find();</code></td><td>sim, inteiro</td><td>pode colar como está</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Regra de ouro da colagem</strong>
+<p>Antes de apertar Enter, leia a <strong>primeira</strong> e a <strong>última</strong> linha do que você colou. A primeira deve começar com <code>db.</code> (ou com um comando do shell, como <code>use</code>, <code>show</code>, <code>help</code>). A última deve terminar com <code>})</code>, <code>]</code> ou <code>)</code>. Se sobrar um <code>&gt;</code> no começo ou um pontinho no fim, é embrulho.</p>
+</div>
+
+<hr>
+
+<h2>2. O prompt não se cola</h2>
+
+<p>O primeiro embrulho é o mais comum: o exemplo inclui o prompt de quem escreveu. Você vê <code>loja&gt; db.usuarios.find()</code> e cola a linha inteira. O shell tenta entender <code>loja</code> como código.</p>
+
+<pre class="file" data-file="errado.js">loja&gt; db.usuarios.find()</pre>
+
+<pre class="term">$ mongosh loja
+loja> loja&gt; db.usuarios.find()
+Uncaught ReferenceError: loja is not defined
+loja>
+</pre>
+
+<p>O erro <code>ReferenceError: loja is not defined</code> apareceu antes de qualquer coisa chegar ao banco. A explicação é curta: o JavaScript leu <code>loja</code>, procurou uma variável com esse nome, não achou e parou. O <code>&gt;</code> e o resto da linha nem foram avaliados. <strong>O que fazer:</strong> apague tudo até o espaço depois do <code>&gt;</code> e cole só o comando.</p>
+
+<p>O mesmo vale para o prompt do terminal, o <code>$</code>. Um exemplo que começa com <code>$ mongosh loja</code> está mostrando o comando que <em>abre</em> o shell, não um comando para digitar dentro dele. Colar essa linha dentro do <code>mongosh</code> produz outro erro:</p>
+
+<pre class="file" data-file="errado2.js">$ mongosh</pre>
+
+<pre class="term">$ mongosh loja
+loja> $ mongosh
+Uncaught:
+SyntaxError: Missing semicolon. (1:1)
+
+&gt; 1 | $ mongosh
+    |  ^
+  2 |
+
+loja>
+</pre>
+
+<p>Leia o desenho com calma, porque ele é um mapa. O <code>(1:1)</code> quer dizer linha 1, coluna 1 — o primeiro caractere. O trecho <code>&gt; 1 | $ mongosh</code> é a linha copiada, e o <code>^</code> embaixo aponta exatamente para o <code>$</code>. A mensagem "Missing semicolon" ("faltou ponto e vírgula") é o shell dizendo que não entendeu o começo da linha. Em JavaScript, <code>$</code> sozinho pode ser parte de um nome de variável, mas não no começo assim; o shell desistiu ali.</p>
+
+<div class="note">
+<strong>Como saber se o <code>$</code> é prompt ou parte do comando</strong>
+<p>Se a linha começa com <code>$ </code> e a palavra seguinte é <code>mongosh</code>, é o comando do terminal — fica fora do shell. Em textos da internet, o <code>$</code> costuma aparecer em cinza claro para indicar "isto é o terminal". Este guia usa <code>$ </code> para o terminal e <code>loja&gt; </code> para o <code>mongosh</code>, e as caixas de código já vêm sem o prompt.</p>
+</div>
+
+<hr>
+
+<h2>3. Colando um comando de várias linhas</h2>
+
+<p>Nem todo comando cabe numa linha, e isso não é problema: o <code>mongosh</code> aceita colar o bloco inteiro de uma vez. Enquanto a chave ou o parêntese não fecham, ele mostra <code>...</code> e espera; quando fecham, executa tudo. A colagem é rápida, e a tela parece "pular" para o resultado.</p>
+
+<pre class="file" data-file="produto.js">db.produtos.insertOne({
+  _id: 4,
+  nome: "Boné",
+  preco: 39.9,
+  estoque: 5,
+  categoria: "roupa"
+})</pre>
+
+<dl class="anatomy">
+  <dt>db.produtos</dt><dd>o <strong>banco atual</strong> e a <strong>coleção</strong> de destino. Copiar só a partir daqui: nada de <code>loja&gt; </code> antes.</dd>
+  <dt>.insertOne(</dt><dd>o método que insere <strong>um</strong> documento, e a abertura do parêntese. Enquanto ele não fechar, o shell mostra <code>...</code>.</dd>
+  <dt>{</dt><dd>a abertura do <strong>documento</strong> (a ficha). É o que permite escrever os campos em linhas separadas.</dd>
+  <dt>_id, nome, preco, estoque, categoria</dt><dd>os <strong>campos</strong>, um por linha, com dois espaços de recuo. Cada par termina com vírgula, menos o último — vírgula sobrando é erro em documento copiado.</dd>
+  <dt>})</dt><dd>as duas <strong>fechaduras</strong>: a chave do documento e o parêntese do método. É a linha que faz o comando rodar.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> db.produtos.insertOne({
+...   _id: 4,
+...   nome: "Boné",
+...   preco: 39.9,
+...   estoque: 5,
+...   categoria: "roupa"
+... })
+{ acknowledged: true, insertedId: 4 }
+loja>
+</pre>
+
+<p>Repare que cada linha colada aparece com o <code>... </code> na frente. Isso <strong>não</strong> foi você que digitou: é o shell mostrando que continua esperando. E repare no recuo de dois espaços depois dos pontinhos: ele preserva a indentação do texto colado, o que ajuda a ler o documento no meio de seis linhas.</p>
+
+<p>Uma consequência prática: se você colar um bloco e ele <strong>não</strong> executar, olhe a última linha. Se ela termina com <code>...</code> na tela, o shell está esperando fechar algo. Provavelmente faltou um parêntese ou uma chave no texto copiado. A saída é <code>Ctrl+C</code> e colar de novo, com o fecho incluído.</p>
+
+<div class="trymongosh" data-goal="cmd:insertOne\(\{\n;;out:insertedId: 4;;semerro">
+<p class="try-task"><strong>Missão:</strong> o comando abaixo está tudo numa linha só. Reescreva-o <strong>em várias linhas</strong>, como no exemplo da seção 3: abra a chave na primeira linha, ponha cada campo na sua linha e feche com <code>})</code>. O resultado tem de ser <code>insertedId: 4</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.insertOne({ _id: 4, nome: "Boné", preco: 39.9, estoque: 5, categoria: "roupa" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.insertOne({
+  _id: 4,
+  nome: "Boné",
+  preco: 39.9,
+  estoque: 5,
+  categoria: "roupa"
+})</pre>
+</div>
+
+<hr>
+
+<h2>4. As reticências também são enfeite</h2>
+
+<p>Aqui está o erro que mais engana, porque ele <em>parece</em> que você copiou certo. Muitos tutoriais escrevem o comando em várias linhas e, para economizar espaço, põem <code>...</code> no começo das linhas seguintes. Se você copiar <strong>com</strong> os pontinhos, o shell tenta interpretá-los como código.</p>
+
+<pre class="file" data-file="errado3.js">db.produtos.find({
+...   nome: "Caneca"
+... })</pre>
+
+<pre class="term">$ mongosh loja
+loja> db.produtos.find({
+... ...   nome: "Caneca"
+Uncaught:
+SyntaxError: Unexpected token, expected "," (2:10)
+
+  1 | db.produtos.find({
+&gt; 2 | ...   nome: "Caneca"
+    |           ^
+  3 |
+
+loja> ... })
+Uncaught:
+SyntaxError: Unexpected token (1:0)
+
+&gt; 1 | ... })
+    | ^
+  2 |
+
+loja>
+</pre>
+
+<p>Duas coisas acontecem em sequência, e as duas são previsíveis. Na primeira, o shell já estava no modo <code>...</code> (por causa da chave aberta) e recebeu <code>...   nome</code>: os três pontinhos colados <strong>somaram-se</strong> ao prompt, e o resultado ficou <code>... ...   nome</code>. A mensagem <code>Unexpected token, expected ","</code> aponta a coluna 10 — o começo de <code>nome</code>, onde o shell esperava uma vírgula ou o fecho do objeto. Na segunda, a linha <code>... })</code> foi enviada sozinha, já com o comando anterior abortado, e o shell recusou o começo <code>...</code> com <code>Unexpected token (1:0)</code>.</p>
+
+<p><strong>O que fazer:</strong> antes de colar, apague os três pontinhos do começo de cada linha. Se você já colou, <code>Ctrl+C</code> e recomece. É mais rápido recomeçar do que tentar consertar no meio.</p>
+
+<hr>
+
+<h2>5. As aspas curvas dos blogs</h2>
+
+<p>O terceiro embrulho é invisível na leitura rápida: as <strong>aspas curvas</strong> (“ e ”), também chamadas de aspas tipográficas. Editores de texto, processadores de texto e sites de blog trocam as aspas retas (<code>"</code>) por essas versões inclinadas, que são mais bonitas na prosa e <strong>inválidas</strong> em código.</p>
+
+<pre class="file" data-file="errado4.js">db.usuarios.find({ nome: “Ana” })</pre>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.find({ nome: “Ana” })
+Uncaught:
+SyntaxError: Unexpected character '“'. (1:25)
+
+&gt; 1 | db.usuarios.find({ nome: “Ana” })
+    |                          ^
+  2 |
+
+loja>
+</pre>
+
+<p>A mensagem é precisa: <code>Unexpected character '“'</code> — "caractere inesperado" — e a posição <code>(1:25)</code> é a coluna 25, exatamente onde está a aspa curva de abertura. O <code>^</code> embaixo confirma. O JavaScript aceita <code>"..."</code> e <code>'...'</code> como delimitadores de texto; <code>“...”</code> não é delimitador nenhum, é só um caractere estranho no meio do código.</p>
+
+<p>Como reconhecer a olho nu: a aspa reta é um traço vertical, sem inclinação; a curva parece uma vírgula deitada e tem lados diferentes na abertura e no fecho. Uma dica prática: se o texto copiado tem acentos "bonitos" e travessões compridos, desconfie das aspas também — vieram do mesmo editor.</p>
+
+<div class="warning">
+<strong>O conserto é manual, e é rápido</strong>
+<p>Não existe comando do MongoDB que converta aspas curvas. Apague as duas e digite <code>"</code> no teclado (com Shift e a tecla do apóstrofo, no teclado brasileiro). Se o texto tiver muitas, cole primeiro num editor simples — o do próprio terminal, ou o <code>.editor</code> do shell — e troque lá antes de rodar.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:nome: 'Ana';;semerro">
+<p class="try-task"><strong>Missão:</strong> o comando abaixo tem aspas curvas e não roda. Troque-as por aspas retas (<code>"</code>) e rode: a tela tem de mostrar o documento da Ana.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: “Ana” })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ nome: "Ana" })</pre>
+</div>
+
+<hr>
+
+<h2>6. O que <em>não</em> atrapalha</h2>
+
+<p>Nem tudo o que parece diferente é problema. Três coisas que assustam quem está começando funcionam perfeitamente no <code>mongosh</code>, e saber disso evita consertos desnecessários.</p>
+
+<pre class="file" data-file="tranquilo.js">// com ponto e vírgula no fim: funciona
+db.usuarios.find({ nome: "Ana" });
+
+// com espaços a mais: funciona
+db.usuarios.find( {  nome:  "Ana"  } )
+
+// em várias linhas, mesmo sendo curto: funciona
+db.usuarios.find({
+  nome: "Ana"
+})</pre>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.find({ nome: "Ana" });
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+loja> db.usuarios.find( {  nome:  "Ana"  } )
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+loja>
+</pre>
+
+<p>O ponto e vírgula é o mais injustiçado. Em JavaScript, ele é opcional no fim da linha; no <code>mongosh</code>, ele é aceito e ignorado. Você vai vê-lo em código de programadores que vêm de outras linguagens, e pode copiá-lo sem medo. O mesmo vale para os espaços: o JavaScript ignora espaços, tabulações e quebras de linha entre os pedaços do comando — é por isso que a indentação é livre.</p>
+
+<p>O que <strong>não</strong> é livre é o conteúdo de um texto. Dentro das aspas, cada espaço conta: <code>"Ana"</code> e <code>" Ana"</code> são textos diferentes, e a busca por um não acha o outro. Essa diferença não dá erro — dá resultado vazio, o que é pior. A aula <a href="find.html">find()</a> mostra como conferir.</p>
+
+<hr>
+
+<h2>7. Ctrl+C e <code>.editor</code>: desistir e revisar</h2>
+
+<p>Duas ferramentas salvam a colagem errada. A primeira é o <strong>Ctrl+C</strong>, que cancela o comando pendente quando o prompt mostra <code>...</code>. A segunda é o <code>.editor</code>, que abre um editor de texto de verdade para você escrever ou colar o comando com calma e só depois mandar rodar.</p>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.find({
+...                          « Ctrl+C cancela o comando
+loja> db.usuarios.countDocuments()
+3
+loja>
+</pre>
+
+<p>O Ctrl+C não fecha o shell: ele volta ao prompt normal, com o banco atual intacto. É o "desfazer" da linha de comando. Já o <code>.editor</code> é para comandos longos:</p>
+
+<pre class="term">$ mongosh loja
+loja> .editor
+// Entering editor mode (Ctrl+D to finish, Ctrl+C to cancel)
+db.usuarios.countDocuments()
+
+3
+loja>
+</pre>
+
+<p>A mensagem <code>// Entering editor mode (Ctrl+D to finish, Ctrl+C to cancel)</code> diz o combinado: <strong>Ctrl+D termina e executa</strong>, <strong>Ctrl+C cancela</strong>. O editor que abre é o que estiver configurado na variável <code>EDITOR</code> do sistema (o <code>vi</code> ou o <code>nano</code>, por exemplo); se nenhum estiver configurado, o shell usa um editor simples embutido. Dentro dele, você cola o comando, confere as aspas, apaga o prompt que veio junto e só então sai com Ctrl+D.</p>
+
+<div class="note">
+<strong>Copiar <em>do</em> shell também funciona</strong>
+<p>Selecionar texto com o mouse e copiar funciona normalmente no terminal. O cuidado é o inverso do que vimos: ao copiar uma saída, você leva junto o prompt e as linhas de resultado. Copie só a linha do comando, não a linha <code>loja&gt; ...</code>. E lembre que a saída do <code>mongosh</code> usa aspas simples (<code>'Ana'</code>): isso é formatação de tela, não o que você deve digitar num filtro.</p>
+</div>
+
+<hr>
+
+<h2>8. Um método de quatro passos para colar com segurança</h2>
+
+<p>Juntando tudo, dá para transformar a colagem num procedimento. Ele custa menos de meio minuto e resolve os quatro problemas desta aula de uma vez.</p>
+
+<ol class="passo">
+  <li><strong>Apague o prompt.</strong> Tudo o que vier antes do comando — <code>$ </code>, <code>loja&gt; </code>, <code>test&gt; </code> — sai. O comando começa em <code>db.</code> ou numa palavra do shell (<code>use</code>, <code>show</code>, <code>help</code>).</li>
+  <li><strong>Apague as reticências.</strong> Se as linhas seguintes começam com <code>...</code>, esses pontinhos são enfeite do autor. Saem também.</li>
+  <li><strong>Confira as aspas.</strong> Todas as aspas de texto têm de ser retas (<code>"</code> ou <code>'</code>). Aspas curvas, travessões e "reticências tipográficas" (…) não são código.</li>
+  <li><strong>Confira o fecho.</strong> A última linha tem de fechar tudo o que a primeira abriu: <code>)</code>, <code>})</code>, <code>]</code>. Se você não tem certeza, cole e observe: se o prompt virar <code>...</code> e não voltar, falta fechar algo — Ctrl+C e recomece.</li>
+</ol>
+
+<pre class="file" data-file="antes-depois.js">// o que veio do blog
+// loja&gt; db.produtos.insertOne({ nome: “Boné”, preco: 39.9 })
+// ...   estoque: 5
+// ... })
+
+// o que você cola no mongosh
+db.produtos.insertOne({
+  nome: "Boné",
+  preco: 39.9,
+  estoque: 5
+})</pre>
+
+<p>Repare que a versão final não tem <code>_id</code>. Não é obrigatório: o MongoDB cria um identificador sozinho quando você não informa (aula <a href="insertOne.html">insertOne()</a>). O que importa é que o comando está limpo — sem prompt, sem pontinhos, com aspas retas e com o fecho no lugar.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As três mensagens abaixo são as que aparecem na hora de colar. Todas foram copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.</p>
+
+<div class="cenario">
+<strong>Erro 1 — colar o prompt junto</strong>
+<p>O exemplo tinha <code>loja&gt; </code> na frente e você colou tudo. O shell leu o nome do banco como se fosse código.</p>
+<pre class="file" data-file="errado.js">loja&gt; db.usuarios.find()</pre>
+<pre class="out">Uncaught ReferenceError: loja is not defined</pre>
+<p>"Erro de referência: loja não está definida". O comando útil, depois do <code>&gt;</code>, nunca foi executado. <strong>Como consertar:</strong> apague o prompt e cole só <code>db.usuarios.find()</code>. Na dúvida, olhe a cor do texto: neste guia o prompt é pintado de laranja e o comando de branco.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — colar o comando do terminal</strong>
+<p><code>$ mongosh</code> não é comando do MongoDB: é a linha que abre o shell. Colada dentro dele, vira código inválido.</p>
+<pre class="file" data-file="errado2.js">$ mongosh</pre>
+<pre class="out">SyntaxError: Missing semicolon. (1:1)</pre>
+<p>"Faltou ponto e vírgula, na coluna 1". O <code>^</code> do desenho aponta o <code>$</code>. <strong>Como consertar:</strong> não cole essa linha. Se o shell já está aberto, o comando que abre não serve para nada; se você quer sair, <code>exit</code> (aula <a href="sair-mongosh.html">Saindo do mongosh</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — as aspas curvas do site</strong>
+<p>O texto foi copiado de uma página que troca aspas retas por aspas tipográficas. O comando parece certo na tela e não roda.</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ nome: “Ana” })</pre>
+<pre class="out">SyntaxError: Unexpected character '“'. (1:25)</pre>
+<p>"Caractere inesperado '“', na linha 1, coluna 25". A posição é a da aspa de abertura. <strong>Como consertar:</strong> troque as duas aspas curvas por <code>"</code>. Se o erro apontar para outro caractere estranho, desconfie do mesmo problema: o texto veio de um editor "bonito".</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No texto copiado</th><th>Problema</th><th>Mensagem real</th></tr>
+<tr><td><code>loja&gt; db…</code></td><td>prompt do shell junto</td><td><code>ReferenceError: loja is not defined</code></td></tr>
+<tr><td><code>$ mongosh</code></td><td>comando do terminal, não do shell</td><td><code>SyntaxError: Missing semicolon. (1:1)</code></td></tr>
+<tr><td><code>...   nome: "Ana"</code></td><td>reticências do autor</td><td><code>SyntaxError: Unexpected token, expected ","</code></td></tr>
+<tr><td><code>“Ana”</code></td><td>aspas curvas</td><td><code>SyntaxError: Unexpected character '“'</code></td></tr>
+<tr><td><code>db.find();</code> com <code>;</code></td><td>nenhum</td><td>funciona normalmente</td></tr>
+<tr><td>comando aberto, sem fecho</td><td>falta <code>)</code> ou <code>}</code></td><td>o prompt fica em <code>...</code> até você fechar</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:nome: 'Ana';;semerro">
+<p class="try-task"><strong>Missão final:</strong> o bloco abaixo começa com o prompt colado. Apague o <code>loja&gt; </code> e rode: a tela tem de mostrar o documento da Ana.</p>
+<pre class="script" data-file="mongosh">loja&gt; db.usuarios.find({ nome: "Ana" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ nome: "Ana" })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Você colou <code>loja&gt; db.usuarios.find()</code> e recebeu <code>ReferenceError: loja is not defined</code>. Qual é o conserto?</p><label><input type="radio" name="q1"> trocar <code>find()</code> por <code>findOne()</code></label><label><input type="radio" name="q1"> entrar no banco <code>loja</code> com <code>use</code></label><label><input type="radio" name="q1"> apagar o <code>loja&gt; </code> e colar só o comando</label><label><input type="radio" name="q1"> reiniciar o servidor</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Por que <code>db.usuarios.find({ nome: “Ana” })</code> não roda?</p><label><input type="radio" name="q2"> porque falta o ponto e vírgula no fim</label><label><input type="radio" name="q2"> porque <code>“ ”</code> são aspas curvas, e não delimitadores de texto</label><label><input type="radio" name="q2"> porque o campo <code>nome</code> não existe</label><label><input type="radio" name="q2"> porque a Ana não está na coleção</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Você colou um bloco e o prompt ficou em <code>...</code>, sem devolver resultado. O que fazer?</p><label><input type="radio" name="q3"> Ctrl+C para cancelar e colar de novo com o fecho</label><label><input type="radio" name="q3"> digitar <code>exit</code> para sair</label><label><input type="radio" name="q3"> apertar Enter várias vezes</label><label><input type="radio" name="q3"> rodar <code>show dbs</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">Para cancelar um comando que ficou pendente no prompt <code>...</code>, aperte: <input data-answer="Ctrl+C|ctrl+c|Ctrl C|control+c|Ctrl-C"></div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Comando é o que começa em <code>db.</code> (ou num comando do shell); prompt, reticências e aspas tipográficas são embrulho.</li>
+  <li><code>loja&gt; </code> e <code>$ </code> <strong>não</strong> se colam: dão <code>ReferenceError</code> e <code>SyntaxError</code>.</li>
+  <li>Blocos de várias linhas podem ser colados inteiros; o <code>...</code> da tela é o shell esperando o fecho.</li>
+  <li>Não copie as reticências do começo das linhas: cada <code>...</code> colado vira erro de sintaxe.</li>
+  <li>Aspas curvas (<code>“ ”</code>) não são delimitadores de texto; troque por <code>"</code>.</li>
+  <li>Ponto e vírgula no fim e espaços a mais <strong>não</strong> atrapalham.</li>
+  <li>Ctrl+C cancela o comando pendente; <code>.editor</code> abre o editor (Ctrl+D executa, Ctrl+C cancela).</li>
+  <li>O método seguro: tirar prompt, tirar reticências, conferir aspas, conferir o fecho.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

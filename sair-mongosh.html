@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB quit e exit — saindo do mongosh | Guia MongoDB</title>
+<meta name="description" content="Como sair do mongosh: quit, exit, quit(), exit(), .exit e Ctrl+D, o que acontece com a conexão e o código de saída de exit(3).">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Saindo do mongosh: <span class="hl">quit</span> e <span class="hl">exit</span></h1>
+
+<p class="intro">A <strong>Ana</strong> terminou o dia: inseriu os clientes, conferiu os pedidos e quer fechar o terminal para desligar o notebook. Digitou <code>sair</code> e levou um <code>ReferenceError</code> na cara. Tentou <code>close</code>, tentou fechar a janela no X, e ficou com a dúvida de que alguma coisa tivesse ficado "pela metade". Nada ficou: no MongoDB, o que foi gravado já está no disco. Mas sair do shell tem um jeito certo, e ele é o mesmo há anos — <code>quit</code> ou <code>exit</code>. Nesta aula você aprende as cinco formas de sair, o que acontece com a conexão quando você sai e por que existe um número no fim de cada sessão.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>As cinco formas de fechar o <code>mongosh</code>: <code>quit</code>, <code>exit</code>, <code>quit()</code>, <code>exit()</code> e <code>.exit</code>.</li>
+  <li>O atalho <strong>Ctrl+D</strong>, que sai sem digitar nada.</li>
+  <li>O que acontece com a conexão e com os dados quando você sai.</li>
+  <li>Por que o que já foi gravado não se perde ao fechar o shell.</li>
+  <li>O que é o <strong>código de saída</strong> e como <code>exit(3)</code> muda esse número.</li>
+  <li>Como sair de dentro de um arquivo <code>.js</code> rodado pelo shell.</li>
+  <li>O que fazer quando você digitou <code>exit</code> no meio de um comando.</li>
+  <li>Por que <code>sair</code>, <code>close</code> e <code>fechar</code> não existem.</li>
+  <li>Como provar, no terminal, que a sessão terminou bem.</li>
+  <li>O que fazer antes de sair para não deixar trabalho pela metade.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (<code>ana@notebook</code>). Os códigos de saída foram conferidos com <code>echo $?</code> no terminal logo depois de cada comando — é o número que o sistema guarda do último programa que rodou.</p>
+
+<hr>
+
+<h2>1. A ideia: fechar o caixa e desligar a luz</h2>
+
+<p>No fim do dia, a loja da Ana tem um ritual: conferir o caixa, guardar o dinheiro no cofre, apagar a luz e trancar a porta. Nenhum desses passos <strong>apaga</strong> as vendas do dia — elas já estão no caderno. O ritual serve para encerrar a <em>operação</em> com segurança e avisar que ninguém mais está ali. Se ela sair correndo e deixar a porta aberta, o caderno continua intacto; o que fica exposto é a loja.</p>
+
+<p>Sair do <code>mongosh</code> é esse ritual, em versão curta. O comando fecha a <strong>sessão</strong> — a conversa com o servidor — e devolve o terminal para você. O que já foi gravado no banco <strong>continua gravado</strong>: cada <code>insertOne</code>, cada <code>updateOne</code> foi confirmado pelo servidor antes de o shell imprimir <code>acknowledged: true</code>. A palavra <em>acknowledged</em> ("reconhecido") é justamente isso: o servidor avisou que recebeu e gravou.</p>
+
+<p>Isso muda a forma de pensar a saída. Você não precisa "salvar" antes de sair, como fazia na planilha. Não existe um botão de salvar no MongoDB, e não existe um "arquivo aberto" esperando confirmação. O que existe é uma conexão de rede que será fechada — e fechar conexão não apaga dado. A única coisa que você perde ao sair são as <strong>variáveis da sessão</strong>: se você criou <code>var total = 10</code> no shell, esse valor some junto com a sessão, porque ele vivia na memória do <code>mongosh</code>, não no banco.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No mongosh</th></tr>
+<tr><td>O caderno de vendas já preenchido</td><td>Os documentos gravados no banco</td></tr>
+<tr><td>O caixa aberto durante o dia</td><td>A sessão do shell, com a conexão aberta</td></tr>
+<tr><td>Conferir o caixa e fechar</td><td><code>quit</code> ou <code>exit</code></td></tr>
+<tr><td>Apagar a luz e trancar a porta</td><td>Fechar a conexão com o servidor</td></tr>
+<tr><td>O rascunho no quadro branco</td><td>As variáveis criadas na sessão (somem)</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Sair é seguro; matar não é</strong>
+<p>Fechar o shell com <code>quit</code> avisa o servidor e encerra a conexão com calma. Fechar a janela do terminal no X, ou puxar o cabo de rede, é diferente: a conexão cai de repente e o servidor demora alguns segundos para perceber. Nas operações simples deste guia nada se perde, mas o hábito saudável é sair pelo comando.</p>
+</div>
+
+<hr>
+
+<h2>2. As formas de sair: <code>quit</code> e <code>exit</code></h2>
+
+<p>Existem duas palavras e, para cada uma, duas grafias: com e sem parênteses. Todas fazem a mesma coisa. A escolha é de gosto — e o <code>help</code> mostra as duas, cada uma com as suas variantes.</p>
+
+<pre class="file" data-file="mongosh">quit</pre>
+
+<dl class="anatomy">
+  <dt>quit</dt><dd>o comando de saída. Em inglês, "sair" ou "desistir". É uma palavra do <strong>shell</strong>: não precisa de ponto, de argumento nem de parênteses. <code>exit</code> é sinônimo exato.</dd>
+  <dt>()</dt><dd>opcional. <code>quit()</code> e <code>quit</code> produzem o mesmo efeito. Os parênteses existem para quem vem de JavaScript e instintivamente os digita.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> quit
+$
+</pre>
+
+<p>Repare no que <strong>não</strong> apareceu: nenhuma mensagem de despedida, nenhum "até logo", nenhum aviso. O prompt do <code>mongosh</code> (<code>loja&gt;</code>) desapareceu e o prompt do terminal voltou (<code>$</code>). É a única confirmação que você recebe — e ela basta. Se você não tem certeza se saiu, olhe o começo da linha: <code>loja&gt;</code> é o shell; <code>$</code> é o terminal.</p>
+
+<pre class="term">$ mongosh loja
+loja> exit
+$ mongosh loja
+loja> exit()
+$ mongosh loja
+loja> .exit
+$ mongosh loja
+loja> quit()
+$
+</pre>
+
+<p>Quatro sessões, quatro saídas, o mesmo resultado. O <code>.exit</code> é o único que foge do padrão: ele tem <strong>ponto na frente</strong>, porque não é um comando do MongoDB, e sim do editor de linhas do shell (o mesmo grupo do <code>.help</code> e do <code>.editor</code>, na aula <a href="help.html">Pedindo Ajuda</a>). Funciona, mas é o menos lembrado — e o único que não existe em scripts.</p>
+
+<div class="note">
+<strong>Qual usar?</strong>
+<p><code>exit</code> é a forma mais curta de digitar e a que a maioria das pessoas usa. <code>quit</code> é o nome que aparece na documentação antiga. <code>exit()</code> e <code>quit()</code> são equivalentes. Este guia usa <code>exit</code> nos exemplos de terminal e <code>quit()</code> quando o código é um arquivo <code>.js</code> — porque, num arquivo, os parênteses são obrigatórios.</p>
+</div>
+
+<hr>
+
+<h2>3. O que acontece por dentro quando você sai</h2>
+
+<p>Três coisas acontecem na ordem, e nenhuma delas toca nos seus dados. Primeiro, o <code>mongosh</code> encerra a sessão lógica: o servidor recebe um pedido de encerramento e libera os recursos daquela conexão. Segundo, o socket de rede é fechado — é o "desligar a luz". Terceiro, o processo do shell termina e devolve o controle ao terminal, com um <strong>código de saída</strong> que veremos na seção 4.</p>
+
+<p>Do lado do servidor, o <code>mongod</code> continua rodando. Isso confunde muita gente: fechar o shell <strong>não desliga o banco</strong>. O servidor é outro programa, que estava lá antes de você abrir o <code>mongosh</code> e continua depois. Se você abrir o shell de novo, todos os seus dados estarão no mesmo lugar — e, se quiser mesmo desligar o servidor, isso é assunto da aula do <code>mongod</code>, com o comando próprio e as permissões necessárias.</p>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.countDocuments()
+3
+loja> exit
+$ mongosh loja
+loja> db.usuarios.countDocuments()
+3
+$
+</pre>
+
+<p>A prova está nas duas contagens: 3 antes de sair, 3 depois de voltar. Nada foi perdido e nada precisou ser "salvo". Se você rodou um <code>insertOne</code> e a resposta trouxe <code>acknowledged: true</code>, o documento está no disco — pode desligar o notebook tranquila.</p>
+
+<div class="warning">
+<strong>O que <em>não</em> sobrevive à saída</strong>
+<p>Variáveis criadas no shell (<code>var x = 1</code>), a última consulta guardada em <code>it</code> e o histórico de comandos copiados ficam na memória da sessão. Ao sair, somem. O <code>mongosh</code> grava um histórico em arquivo (por isso a seta para cima funciona na próxima abertura), mas isso é histórico de <em>texto</em>, não de resultados.</p>
+</div>
+
+<hr>
+
+<h2>4. <code>exit(3)</code>: o código de saída</h2>
+
+<p>Todo programa, ao terminar, devolve ao sistema um número inteiro: o <strong>código de saída</strong>. Zero significa "terminei sem problema"; qualquer outro número significa "terminei com erro" — e o valor específico diz qual erro. O terminal guarda o último código na variável <code>$?</code>, que você consulta com <code>echo $?</code>.</p>
+
+<pre class="file" data-file="mongosh">exit(3)</pre>
+
+<dl class="anatomy">
+  <dt>exit</dt><dd>o comando de saída, aqui na forma de função.</dd>
+  <dt>(</dt><dd>abre a lista de argumentos. Com ela, o <code>exit</code> deixa de ser só uma palavra e passa a aceitar um número.</dd>
+  <dt>3</dt><dd>o <strong>código de saída</strong> desejado. Precisa ser número, sem aspas. <code>exit(0)</code> é o mesmo que sair normalmente.</dd>
+  <dt>)</dt><dd>fecha a chamada. Sem ele, o shell mostra <code>...</code> e espera o resto (seção 6).</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> exit
+$ echo $?
+0
+$ mongosh loja
+loja> exit(3)
+$ echo $?
+3
+</pre>
+
+<p>Duas sessões, dois códigos. Na primeira, a saída normal devolveu <code>0</code> — "tudo certo". Na segunda, <code>exit(3)</code> devolveu <code>3</code>. Quem usa isso? Quem escreve <strong>scripts</strong>. Um script de backup pode sair com <code>exit(1)</code> quando não conseguiu conectar, e o script que o chamou verifica o código e decide se manda alerta. É a forma mais antiga de um programa contar como foi.</p>
+
+<pre class="term">$ mongosh loja --eval 'db.usuarios.countDocuments()'
+3
+$ echo $?
+0
+</pre>
+
+<p>Na forma de uma linha só (com <code>--eval</code>), o shell executa o comando, imprime o resultado e sai com código <code>0</code>. Se o comando falhar, o código é diferente de zero — e é assim que um script de automação sabe que algo deu errado.</p>
+
+<hr>
+
+<h2>5. <strong>Ctrl+D</strong>: sair sem digitar</h2>
+
+<p>Existe o caminho sem comando. A combinação <strong>Ctrl+D</strong> manda ao shell o sinal de "fim da entrada" — em sistemas Unix, o caractere de fim de arquivo. O editor de linhas entende que não há mais nada a ler e encerra a sessão do mesmo jeito que o <code>exit</code>.</p>
+
+<pre class="term">$ mongosh loja
+loja>                          « Ctrl+D
+$
+</pre>
+
+<p>O <code>.help</code> do shell lembra disso na última linha: "Press Ctrl+C to abort current expression, Ctrl+D to exit the REPL" — <em>Ctrl+C aborta a expressão atual, Ctrl+D sai do REPL</em>. São os dois atalhos que valem a pena decorar, porque um é o par do outro: <strong>Ctrl+C desiste do comando, Ctrl+D desiste da sessão</strong>.</p>
+
+<div class="note">
+<strong>Ctrl+D só funciona no prompt vazio</strong>
+<p>Se você estiver no meio de um comando (com <code>...</code> na tela), o Ctrl+D não sai: ele faz parte da entrada e pode até completar o comando. Para sair de uma situação dessas, primeiro cancele com Ctrl+C, depois saia com <code>exit</code>.</p>
+</div>
+
+<hr>
+
+<h2>6. Sair no meio de um comando: o <code>exit</code> que não sai</h2>
+
+<p>Este é o tropeço mais comum de todos, e ele não tem nada a ver com o comando de saída: tem a ver com o <strong>estado do prompt</strong>. Quando a linha começa com <code>...</code>, o shell está no meio de uma expressão e qualquer coisa que você digitar vira parte dela — inclusive <code>exit</code>.</p>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.find({
+... exit
+... exit
+Uncaught:
+SyntaxError: Unexpected token, expected "," (3:0)
+
+  1 | db.usuarios.find({
+  2 | exit
+> 3 | exit
+    | ^
+  4 |
+
+loja>
+</pre>
+
+<p>A mensagem precisa ser lida com calma, porque ela é comprida mas diz tudo. <code>Unexpected token, expected ","</code> significa "apareceu um pedaço de código que eu não esperava; aqui eu esperava uma vírgula". A posição <code>(3:0)</code> é linha 3, coluna 0. E o desenho abaixo reproduz o que o shell entendeu: nas linhas 1 e 2 ele leu o começo da busca e a palavra <code>exit</code> como se fosse um campo; na linha 3, desistiu.</p>
+
+<p><strong>Como consertar:</strong> primeiro <strong>Ctrl+C</strong> para cancelar o comando pendente, até o prompt voltar a ser <code>loja&gt;</code>; só então <code>exit</code>. A ordem importa: cancelar o comando é uma coisa, sair da sessão é outra.</p>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.find({
+...                          « Ctrl+C cancela o comando
+loja> exit
+$
+</pre>
+
+<hr>
+
+<h2>7. Sair de dentro de um arquivo <code>.js</code></h2>
+
+<p>Quando o <code>mongosh</code> roda um arquivo de script, ele lê as linhas de cima para baixo. Se em uma delas aparecer <code>quit()</code>, o shell encerra <strong>na hora</strong> e não executa o resto do arquivo. É o equivalente a um <em>return</em> no meio de uma função: o script para ali.</p>
+
+<pre class="file" data-file="fecha.js">print("antes")
+quit()
+print("depois")</pre>
+
+<pre class="term">$ mongosh --quiet loja fecha.js
+antes
+$
+</pre>
+
+<p>Saiu <code>antes</code> e mais nada. O <code>depois</code> nunca foi impresso, porque o <code>quit()</code> da segunda linha encerrou o processo. Repare que, num arquivo, os <strong>parênteses são obrigatórios</strong>: <code>quit</code> sozinho, dentro de um <code>.js</code>, é só uma referência à função, e o script continuaria rodando. É a diferença entre apontar para a porta e atravessá-la.</p>
+
+<p>Esse recurso tem uso prático: um script que insere muitos documentos pode verificar uma condição no começo e sair com <code>quit(1)</code> se ela não valer, evitando trabalho inútil. O código de saída, aqui, também é o que o terminal vê.</p>
+
+<div class="trymongosh" data-goal="cmd:^(quit|exit)$;;semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana terminou o expediente e quer fechar o shell. Troque o comando abaixo pela palavra que encerra a sessão (sem parênteses) e rode.</p>
+<pre class="script" data-file="mongosh">help</pre>
+<pre class="solucao" data-file="mongosh">quit</pre>
+</div>
+
+<hr>
+
+<h2>8. Antes de sair: a conferência de dez segundos</h2>
+
+<p>Sair é seguro, mas sair <em>no meio de um raciocínio</em> custa tempo no dia seguinte. Uma conferência rápida resolve: veja em que banco você está, quantos documentos a coleção tem e se a última operação foi confirmada. São três comandos e dez segundos.</p>
+
+<pre class="file" data-file="conferir.js">// 1) onde estou?
+db
+
+// 2) a gaveta tem o que eu esperava?
+db.usuarios.countDocuments()
+
+// 3) a última escrita foi confirmada? (procure acknowledged: true na resposta)
+// db.usuarios.insertOne({ nome: "Diego", cidade: "Recife" })</pre>
+
+<pre class="term">$ mongosh loja
+loja> db
+loja
+loja> db.usuarios.countDocuments()
+3
+loja> db.usuarios.insertOne({ _id: 4, nome: "Diego", cidade: "Recife" })
+{ acknowledged: true, insertedId: 4 }
+loja> exit
+$
+</pre>
+
+<p>A palavra <code>acknowledged: true</code> é o recibo. Se ela apareceu, o servidor confirmou a gravação e você pode fechar. Se apareceu <code>acknowledged: false</code> — o que só acontece quando você pede explicitamente uma gravação sem confirmação — o dado foi enviado, mas o servidor não prometeu nada. E se apareceu um erro, o documento <strong>não</strong> foi gravado; sair agora deixaria o trabalho pela metade.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>O que fazer</th></tr>
+<tr><td>Vou sair e terminei</td><td><code>exit</code> ou Ctrl+D</td></tr>
+<tr><td>Vou sair, mas quero conferir</td><td><code>db</code>, <code>db.usuarios.countDocuments()</code>, depois <code>exit</code></td></tr>
+<tr><td>Estou no meio de um comando</td><td>Ctrl+C e depois <code>exit</code></td></tr>
+<tr><td>Estou num script e quero parar tudo</td><td><code>quit()</code> dentro do <code>.js</code></td></tr>
+<tr><td>Quero que um script sinalize falha</td><td><code>exit(1)</code> (ou outro número diferente de zero)</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:(quit|exit)\(\)$;;semerro">
+<p class="try-task"><strong>Missão:</strong> agora saia na forma <strong>com parênteses</strong>, que é a única que funciona dentro de um arquivo <code>.js</code>.</p>
+<pre class="script" data-file="mongosh">quit</pre>
+<pre class="solucao" data-file="mongosh">exit()</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As três mensagens abaixo vêm de tentativas de sair "do jeito errado". Todas foram copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0, em inglês, como o shell fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — traduzir o comando</strong>
+<p><code>quit</code> e <code>exit</code> são palavras em inglês, e o shell não tem tradução. <code>sair</code>, <code>fechar</code>, <code>close</code> não existem.</p>
+<pre class="file" data-file="errado.js">sair</pre>
+<pre class="out">Uncaught ReferenceError: sair is not defined</pre>
+<p>"Erro de referência: sair não está definido". O JavaScript procurou uma variável com esse nome, não achou e parou. <strong>Como consertar:</strong> <code>exit</code> ou <code>quit</code>. Se você quer só limpar a tela, o comando é <code>cls</code> — outro nome em inglês, e ele também não sai do shell.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — passar um texto para o <code>exit</code></strong>
+<p>O <code>exit</code> aceita <strong>um número</strong> (o código de saída). Quem tenta escrever <code>exit agora</code> ou <code>exit all</code> recebe uma mensagem sobre tipo.</p>
+<pre class="file" data-file="errado2.js">exit now</pre>
+<pre class="out">Uncaught MongoshInvalidInputError: [COMMON-10001] Argument at position 0 must be of type number, got string instead (exit)</pre>
+<p>"O argumento na posição 0 tem de ser do tipo número; veio texto". A posição 0 é o primeiro (e único) argumento. <code>now</code> é texto, não número. <strong>Como consertar:</strong> <code>exit</code> sozinho, ou <code>exit(0)</code> se você quer ser explícita no código de saída.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>exit</code> no meio de um comando</strong>
+<p>O <code>exit</code> só funciona quando o prompt está vazio, esperando um comando novo. Dentro de um comando pela metade, ele é lido como texto.</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({
+exit</pre>
+<pre class="out">SyntaxError: Unexpected token, expected "," (3:0)</pre>
+<p>O shell esperava uma vírgula entre os campos do filtro e encontrou a palavra <code>exit</code> duas vezes. Nada foi executado e nada foi gravado. <strong>Como consertar:</strong> <code>Ctrl+C</code> para cancelar o comando pendente e, com o prompt normal de volta, <code>exit</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Funciona onde</th><th>Observação</th></tr>
+<tr><td><code>quit</code></td><td>no prompt do shell</td><td>a forma mais curta</td></tr>
+<tr><td><code>exit</code></td><td>no prompt do shell</td><td>sinônimo exato de <code>quit</code></td></tr>
+<tr><td><code>quit()</code></td><td>prompt e arquivo <code>.js</code></td><td>para o script naquela linha</td></tr>
+<tr><td><code>exit()</code></td><td>prompt e arquivo <code>.js</code></td><td>idem, com código de saída 0</td></tr>
+<tr><td><code>exit(3)</code></td><td>prompt e arquivo <code>.js</code></td><td>sai com código 3 (o <code>echo $?</code> mostra 3)</td></tr>
+<tr><td><code>.exit</code></td><td>só no prompt</td><td>comando do editor de linhas, com ponto</td></tr>
+<tr><td><code>Ctrl+D</code></td><td>só no prompt vazio</td><td>sai sem digitar nada</td></tr>
+<tr><td><code>Ctrl+C</code></td><td>comando pela metade</td><td>cancela o comando (não sai)</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:^loja\n;;cmd:quit;;semerro">
+<p class="try-task"><strong>Missão final:</strong> mostre onde a Ana está e só depois saia do shell. A tela tem de mostrar <code>loja</code> e, em seguida, o comando de saída.</p>
+<pre class="script" data-file="mongosh">exit</pre>
+<pre class="solucao" data-file="mongosh">db
+quit</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual destes comandos <strong>não</strong> sai do <code>mongosh</code>?</p><label><input type="radio" name="q1"> <code>exit</code></label><label><input type="radio" name="q1"> <code>quit()</code></label><label><input type="radio" name="q1"> <code>sair</code></label><label><input type="radio" name="q1"> <code>.exit</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que acontece com os documentos gravados quando você fecha o shell?</p><label><input type="radio" name="q2"> são apagados, a menos que você use <code>save</code></label><label><input type="radio" name="q2"> continuam gravados: cada escrita já foi confirmada pelo servidor</label><label><input type="radio" name="q2"> vão para o banco <code>test</code></label><label><input type="radio" name="q2"> ficam na memória até o servidor ser desligado</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Você digitou <code>exit</code> com a tela mostrando <code>...</code> e não saiu. Por quê?</p><label><input type="radio" name="q3"> o servidor caiu</label><label><input type="radio" name="q3"> falta permissão para sair</label><label><input type="radio" name="q3"> <code>exit</code> só funciona no banco <code>admin</code></label><label><input type="radio" name="q3"> havia um comando pela metade: o <code>exit</code> virou parte dele</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">Para sair com o código 0, dentro de um arquivo <code>.js</code>: <input data-answer="exit(0)|quit(0)|exit|quit">()</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>quit</code> e <code>exit</code> fecham o shell; <code>quit()</code> e <code>exit()</code> fazem o mesmo e são obrigatórios dentro de arquivos <code>.js</code>.</li>
+  <li><code>.exit</code> também funciona, mas com ponto: é comando do editor de linhas.</li>
+  <li><strong>Ctrl+D</strong> sai sem digitar; <strong>Ctrl+C</strong> cancela o comando pendente (e não sai).</li>
+  <li>Sair não apaga dado: cada escrita confirmada com <code>acknowledged: true</code> já está no disco.</li>
+  <li>O servidor <code>mongod</code> continua rodando depois que você sai.</li>
+  <li><code>exit(3)</code> sai com código 3; <code>echo $?</code> mostra esse número, e scripts usam isso para detectar falha.</li>
+  <li>Sair de dentro de um <code>.js</code> <strong>para</strong> o script naquela linha: o que vem depois não roda.</li>
+  <li><code>sair</code> dá <code>ReferenceError</code>; <code>exit now</code> dá <code>MongoshInvalidInputError</code>; <code>exit</code> no meio de um comando dá <code>SyntaxError</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
