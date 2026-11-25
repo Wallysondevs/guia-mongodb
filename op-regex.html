@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $regex — buscando pedaços de texto | Guia MongoDB</title>
+<meta name="description" content="O $regex do MongoDB para quem nunca usou banco: buscar texto por pedaço, os caracteres especiais, a opção i para ignorar maiúsculas, regex em listas e o custo da busca.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$regex</span></h1>
+
+<p class="intro">Uma cliente escreveu para a <strong>Ana</strong> perguntando se a lojinha de camisetas tinha "alguma coisa com estampa de praia". A Ana não sabe o nome exato do produto — só sabe que provavelmente começa com "Cam" ou tem "praia" no meio. O <code>find()</code> com igualdade não ajuda nesses casos: ele compara o valor inteiro. Para procurar <strong>um pedaço de texto</strong> dentro do valor existe o <code>$regex</code> (de <em>regular expression</em>, "expressão regular"). Nesta aula você aprende a montar esses padrões aos poucos, a ignorar maiúsculas e minúsculas, a usar em listas, e a entender por que uma busca por pedaço no meio da palavra custa caro em coleção grande.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é uma expressão regular, em português claro, sem matemática.</li>
+  <li>As duas formas de escrever: a barra <code>/^A/</code> e o objeto <code>{ $regex: "^A" }</code>.</li>
+  <li>Os caracteres que têm poder: <code>^</code>, <code>$</code>, <code>.</code>, <code>*</code>, <code>+</code>, <code>[ ]</code>, <code>|</code> e <code>( )</code>.</li>
+  <li>A opção <code>i</code>, que faz "ana" achar "Ana", e as outras opções (<code>m</code>, <code>s</code>, <code>x</code>).</li>
+  <li>Como o <code>$regex</code> se comporta em campo que é lista, como <code>tags</code>.</li>
+  <li>Por que o <code>$regex</code> não acha número nem data — e o que isso revela sobre tipos.</li>
+  <li>O custo: padrão que começa com <code>^</code> usa índice; padrão no meio da palavra não.</li>
+  <li>Os três erros reais desta aula: colchete sem fechar, número no lugar do padrão e opções duplicadas.</li>
+  <li>Como combinar <code>$regex</code> com outros operadores no mesmo campo.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code>. O banco padrão tem três clientes: Ana (São Paulo), Bruno (Rio de Janeiro) e Carla (São Paulo), com as etiquetas <code>dev</code>/<code>leitura</code>, <code>dev</code>/<code>musica</code> e <code>design</code>. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: procurar um pedaço, não a palavra inteira</h2>
+
+<p>Volte ao fichário da lojinha. Quando a Ana pergunta "quem mora em São Paulo?", ela compara o campo inteiro com um valor. Mas quando pergunta "quem mora em uma cidade que começa com S?", ela não quer igualdade — quer um <strong>padrão</strong>. É a diferença entre procurar a palavra "Camiseta" no dicionário e procurar todas as palavras que começam com "cam".</p>
+
+<p>Uma expressão regular é um molde de texto. Você escreve o molde e o banco testa cada valor para ver se ele encaixa. A maior parte dos caracteres vale por si mesma: <code>praia</code> procura as cinco letras em sequência. Alguns poucos caracteres, porém, têm <strong>poder especial</strong> — o <code>^</code> quer dizer "começo", o <code>$</code> quer dizer "fim", o <code>.</code> quer dizer "qualquer letra". O trabalho de escrever regex é saber quem manda e quem é literal.</p>
+
+<p>O MongoDB usa a mesma sintaxe de expressão regular do JavaScript (e do Perl, do Python, do <code>grep</code>). Isso é uma boa notícia: o que você aprender aqui serve no seu editor de texto, no terminal e no seu programa. A diferença é que aqui a regex vai dentro de um filtro, no lugar do valor.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na vida da Ana</th><th>Padrão</th><th>Lê-se</th></tr>
+<tr><td>"nome que começa com A"</td><td><code>/^A/</code></td><td>início, depois A</td></tr>
+<tr><td>"nome que termina com a"</td><td><code>/a$/</code></td><td>a, depois fim</td></tr>
+<tr><td>"contém a sequência ana"</td><td><code>/ana/</code></td><td>as três letras em qualquer posição</td></tr>
+<tr><td>"cidade com Rio ou Campinas"</td><td><code>/Rio|Campinas/</code></td><td>uma coisa ou outra</td></tr>
+<tr><td>"três letras quaisquer"</td><td><code>/^.{3}$/</code></td><td>do começo ao fim, três caracteres</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Regex é ferramenta de leitura, não de escrita</strong>
+<p>Usar <code>$regex</code> para <em>buscar</em> é o caso normal. Usar para <em>atualizar</em> muitos documentos de uma vez com base em padrão é possível, mas perigoso: o comando não avisa antes quantos documentos vai mudar. Nesta aula ficamos só na leitura.</p>
+</div>
+
+<hr>
+
+<h2>2. Duas formas de escrever o mesmo padrão</h2>
+
+<p>O MongoDB aceita duas sintaxes. A primeira é a <strong>barra</strong>, herança do JavaScript: o padrão fica entre duas barras e vale como valor do campo. A segunda é o <strong>objeto</strong> com <code>$regex</code>, que aceita o padrão como texto entre aspas. As duas fazem a mesma coisa:</p>
+
+<pre class="file" data-file="duas-formas.js">db.usuarios.find({ nome: /^A/ })
+db.usuarios.find({ nome: { $regex: "^A" } })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find({ nome: /^A/ })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+loja> db.usuarios.find({ nome: { $regex: "^A" } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' } ]</pre>
+
+<p>Mesmo resultado, um documento. Mas as duas formas não são idênticas na prática, e vale saber quando cada uma serve.</p>
+
+<dl class="anatomy">
+  <dt>nome</dt><dd>o campo que será testado. A regex é aplicada ao <em>valor</em> daquele campo, um documento por vez.</dd>
+  <dt>: &#123; … &#125;</dt><dd>as chaves do objeto de operadores do campo. Na forma com barras, elas não existem — o padrão vai direto como valor.</dd>
+  <dt>$regex</dt><dd>o operador. Ele recebe o padrão como <strong>texto</strong>, o que permite montá-lo com pedaços de variável, juntar com outros operadores no mesmo objeto e vir com opções separadas.</dd>
+  <dt>"^A"</dt><dd>o padrão entre aspas. O <code>^</code> significa "começo do valor" e o <code>A</code> é a letra. Sem o <code>^</code>, o padrão <code>"A"</code> acharia qualquer nome com a letra A em qualquer posição.</dd>
+  <dt>/ ^A /</dt><dd>a forma compacta. As barras delimitam o padrão e o <code>mongosh</code> entende que aquilo é uma expressão regular, não um texto comum.</dd>
+</dl>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Prefira</th><th>Por quê</th></tr>
+<tr><td>padrão fixo, escrito na hora</td><td><code>/^A/</code></td><td>mais curto e não precisa escapar barra invertida duas vezes</td></tr>
+<tr><td>padrão montado com variável</td><td><code>{ $regex: montado }</code></td><td>a barra exige padrão literal, o operador aceita texto</td></tr>
+<tr><td>precisa de opções como <code>i</code></td><td><code>{ $regex: "…", $options: "i" }</code></td><td>deixa a opção visível e separada do padrão</td></tr>
+<tr><td>vai junto de outro operador</td><td><code>{ $regex: "…", $ne: "Ana" }</code></td><td>a barra não combina com outros operadores no mesmo objeto</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:\$regex outre:^\s*\[\s*\{\s*_id: 1,(?:(?!_id:)[\s\S])*$">
+<p class="try-task"><strong>Missão:</strong> o código abaixo procura nomes que <strong>começam com B</strong> e acha o Bruno. Troque o padrão para achar os nomes que começam com <strong>A</strong> — deve sobrar só a Ana — e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: { $regex: "^B" } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ nome: { $regex: "^A" } })</pre>
+</div>
+
+<hr>
+
+<h2>3. Os caracteres que têm poder</h2>
+
+<p>Quase tudo numa regex é literal. O que muda o jogo são os poucos caracteres especiais, e cada um responde a uma pergunta diferente. Este é o resumo que você vai consultar muitas vezes:</p>
+
+<pre class="file" data-file="poderosos.js">db.usuarios.find({ nome: /^A|^C/ })
+db.usuarios.find({ nome: /^[AB]/ })
+db.usuarios.find({ nome: /.{3}/ })
+db.usuarios.find({ cidade: /S.o Paulo/ })
+db.usuarios.find({ nome: /^(Ana|Carla)$/ })</pre>
+
+<pre class="term">loja> db.usuarios.find({ nome: /^A|^C/ }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Carla' } ]
+loja> db.usuarios.find({ nome: /^[AB]/ }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' } ]
+loja> db.usuarios.find({ cidade: /S.o Paulo/ }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Carla' } ]
+loja> db.usuarios.find({ nome: /^(Ana|Carla)$/ }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Carla' } ]</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Caractere</th><th>O que faz</th><th>Exemplo</th></tr>
+<tr><td><code>^</code></td><td>exige que o padrão comece no início do valor</td><td><code>/^A/</code> acha "Ana", não "Mara"</td></tr>
+<tr><td><code>$</code></td><td>exige que o padrão termine no fim do valor</td><td><code>/a$/</code> acha "Ana" e "Carla"</td></tr>
+<tr><td><code>.</code></td><td>qualquer <strong>um</strong> caractere</td><td><code>/S.o/</code> acha "Sao" e "São"</td></tr>
+<tr><td><code>*</code></td><td>zero ou mais repetições do anterior</td><td><code>/ab*c/</code> acha "ac", "abc", "abbc"</td></tr>
+<tr><td><code>+</code></td><td>uma ou mais repetições do anterior</td><td><code>/ab+c/</code> acha "abc", não "ac"</td></tr>
+<tr><td><code>?</code></td><td>zero ou uma repetição (opcional)</td><td><code>/ab?c/</code> acha "ac" e "abc"</td></tr>
+<tr><td><code>[ ]</code></td><td>um caractere de um conjunto</td><td><code>/^[AB]/</code> acha "Ana" e "Bruno"</td></tr>
+<tr><td><code>|</code></td><td>"ou": uma alternativa ou outra</td><td><code>/Rio|Campinas/</code></td></tr>
+<tr><td><code>( )</code></td><td>agrupa pedaços para aplicar <code>|</code> ou repetição</td><td><code>/^(Ana|Carla)$/</code></td></tr>
+<tr><td><code>\</code></td><td>tira o poder do próximo caractere (literal)</td><td><code>/\./</code> acha um ponto de verdade</td></tr>
+</table>
+</div>
+
+<p>Três leituras que valem a pena, porque são as que mais confundem:</p>
+
+<ul>
+  <li><code>/^A|^C/</code> — o <code>|</code> divide o padrão em duas alternativas: "começa com A" <em>ou</em> "começa com C". Como o <code>^</code> está dos dois lados, cada alternativa tem a sua âncora.</li>
+  <li><code>/^(Ana|Carla)$/</code> — aqui os parênteses agrupam, e as âncoras ficam do lado de fora: "do começo ao fim, só 'Ana' ou só 'Carla'". Sem os parênteses, <code>/^Ana|Carla$/</code> significaria "começa com Ana" ou "termina com Carla", que é outra pergunta. Esse é o erro de regex mais comum de todos.</li>
+  <li><code>/S.o Paulo/</code> — o ponto acha qualquer caractere, então serve tanto para "Sao Paulo" (sem acento) quanto para "São Paulo". Mas cuidado: ele também acharia "Sxo Paulo". O ponto é curinga, não acento mágico.</li>
+</ul>
+
+<hr>
+
+<h2>4. <code>$options</code>: ignorar maiúsculas e mais</h2>
+
+<p>Sem opção nenhuma, a regex diferencia maiúscula de minúscula. A Ana digitou <code>"ana"</code> e não achou nada, porque o nome é <code>"Ana"</code> com A maiúsculo:</p>
+
+<pre class="term">loja> db.usuarios.find({ nome: { $regex: "an" } })
+(linha em branco — nenhum documento)
+loja> db.usuarios.find({ nome: { $regex: "ana", $options: "i" } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' } ]</pre>
+
+<p>A opção <code>i</code> ("insensitive") faz a comparação ignorar caixa. Ela vai num campo irmão do <code>$regex</code>, dentro do mesmo objeto — e aceita mais de uma letra de uma vez, como <code>"im"</code>.</p>
+
+<dl class="anatomy">
+  <dt>cidade</dt><dd>o campo onde a busca acontece. Aqui, a cidade do cliente.</dd>
+  <dt>$regex: "paulo"</dt><dd>o padrão em minúsculas, sem âncora: procura as cinco letras em <em>qualquer</em> posição do valor.</dd>
+  <dt>$options</dt><dd>o operador irmão que carrega as opções. Ele não é um filtro: só modifica o <code>$regex</code> ao lado.</dd>
+  <dt>"i"</dt><dd>a opção "ignore case". Aceita maiúsculas e minúsculas como equivalentes, inclusive nas letras acentuadas que o banco compara como texto.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ cidade: { $regex: "paulo", $options: "i" } }, { _id: 0, nome: 1, cidade: 1 })
+[
+  { nome: 'Ana', cidade: 'São Paulo' },
+  { nome: 'Carla', cidade: 'São Paulo' }
+]</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção</th><th>O que faz</th><th>Quando ajuda</th></tr>
+<tr><td><code>i</code></td><td>ignora maiúsculas e minúsculas</td><td>busca digitada por cliente, sem saber a grafia</td></tr>
+<tr><td><code>m</code></td><td>faz <code>^</code> e <code>$</code> valerem por linha, em texto com quebras</td><td>campo com várias linhas</td></tr>
+<tr><td><code>s</code></td><td>faz o ponto <code>.</code> casar também com quebra de linha</td><td>texto longo, busca entre linhas</td></tr>
+<tr><td><code>x</code></td><td>ignora espaços e comentários dentro do padrão</td><td>padrão longo, que você quer legível</td></tr>
+<tr><td><code>u</code></td><td>trata o valor como UTF-8 (acentos como caracteres)</td><td>texto com acentos e símbolos</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:\$options\s*:\s*&quot;i&quot; outre:cidade: 'São Paulo'">
+<p class="try-task"><strong>Missão:</strong> o código abaixo procura "paulo", mas com <code>P</code> maiúsculo no banco e sem a opção de caixa, não acha ninguém. Faça a busca <strong>ignorar maiúsculas e minúsculas</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: { $regex: "paulo" } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: { $regex: "paulo", $options: "i" } })</pre>
+</div>
+
+<hr>
+
+<h2>5. Regex em listas: a etiqueta dentro da caixa</h2>
+
+<p>Quando o campo é uma lista, o <code>$regex</code> testa <strong>cada item</strong> e aprova o documento se algum casar. As etiquetas dos clientes são listas de texto, então a busca por padrão funciona direto:</p>
+
+<pre class="file" data-file="tags.js">db.usuarios.find({ tags: { $regex: "^mus" } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $regex: "^mus" } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]</pre>
+
+<p>O Bruno tem a etiqueta <code>musica</code>, que começa com "mus"; a Ana e a Carla têm <code>dev</code>, <code>leitura</code> e <code>design</code>, que não começam assim. O <code>$regex</code> não exige que <em>todos</em> os itens casem — basta um. É o mesmo comportamento do <code>{ tags: "dev" }</code> que você já viu, com a diferença de que ali a comparação é exata.</p>
+
+<p>Para exigir <strong>todos</strong> os padrões ao mesmo tempo em uma lista, a ferramenta é o <code>$all</code> com regex dentro (aula <a href="op-size-all.html">$size e $all</a>). Para exigir condições sobre o mesmo item, é o <code>$elemMatch</code> (aula <a href="op-elemMatch.html">$elemMatch</a>).</p>
+
+<hr>
+
+<h2>6. Regex só olha texto</h2>
+
+<p>Este é um comportamento que economiza meia hora de dúvida. O <code>$regex</code> compara <strong>texto com padrão de texto</strong>. Se o campo guarda número, data ou booleano, a regex não converte nada: simplesmente não casa.</p>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $regex: "^2" } }, { _id: 0, nome: 1, idade: 1 })
+(linha em branco — nenhum documento)</pre>
+
+<p>A Ana tem 28 anos e a Carla tem 25 — os dois valores começam com "2" quando escritos. Mas eles são <code>int</code>, não <code>string</code> (aula <a href="op-type.html">$type</a>), então a pergunta "o texto começa com 2?" não se aplica. Para número, use comparação: <code>{ idade: { $gte: 20, $lt: 30 } }</code> (aula <a href="op-numeros.html">$gt, $gte, $lt, $lte</a>).</p>
+
+<p>Se você realmente precisa procurar padrão em um número — o caso clássico é "o telefone termina com 1234" —, o caminho é converter na hora com <code>$expr</code> e <code>$toString</code> (aula <a href="agg-project.html">$project</a>), ou guardar o telefone como texto desde o começo. Em cadastro de telefone, CEP e CPF, texto é a escolha certa: você não soma telefone.</p>
+
+<hr>
+
+<h2>7. O custo: por que o <code>^</code> importa tanto</h2>
+
+<p>Índice é o atalho que o banco usa para não ler tudo (nível 2, aula <a href="indices.html">O que é um Índice</a>). Ele funciona como a lista telefônica: para achar "Silva", você vai direto ao S. Uma regex <strong>ancorada no começo</strong> permite esse salto — você sabe em que faixa de valores procurar. Uma regex <strong>sem âncora</strong> não permite: o padrão pode estar em qualquer posição, então o banco precisa olhar chave por chave.</p>
+
+<p>Para ver isso acontecendo, criamos uma coleção de teste com 5.000 nomes e um índice, e pedimos o plano de execução de cada busca:</p>
+
+<pre class="file" data-file="custo.js">db.grandes.drop()
+const lote = []
+for (let i = 0; i &lt; 4900; i++) lote.push({ nome: "cliente" + i })
+for (let i = 0; i &lt; 100; i++) lote.push({ nome: "loja" + i })
+db.grandes.insertMany(lote)
+db.grandes.createIndex({ nome: 1 })
+
+function plano(rotulo, filtro) {
+  const ex = db.grandes.find(filtro).explain("executionStats")
+  const w = ex.queryPlanner.winningPlan
+  const est = w.inputStage ? w.inputStage.stage : w.stage
+  const e = ex.executionStats
+  print(rotulo + " -&gt; " + est + " | docsExamined=" + e.totalDocsExamined +
+        " keysExamined=" + e.totalKeysExamined + " nReturned=" + e.nReturned)
+}
+plano("prefixo  /^loja/", { nome: /^loja/ })
+plano("no meio  /loja/", { nome: /loja/ })</pre>
+
+<pre class="term">loja> load("custo.js")
+prefixo  /^loja/ -> IXSCAN | docsExamined=100 keysExamined=100 nReturned=100
+no meio  /loja/ -> IXSCAN | docsExamined=100 keysExamined=5000 nReturned=100</pre>
+
+<p>As duas buscas devolveram os mesmos 100 documentos, mas o trabalho foi bem diferente. Com o <code>^</code>, o banco examinou <strong>100 chaves</strong> do índice e parou: entrou na faixa "loja…" e saiu dela. Sem a âncora, examinou <strong>5.000 chaves</strong> — o índice inteiro — para achar as mesmas 100. Em coleção de cinco mil documentos, isso ainda é rápido; em cinco milhões, é a diferença entre uma resposta e um travamento.</p>
+
+<p>Três consequências práticas:</p>
+
+<ul>
+  <li>busque por prefixo quando puder: "cliente que começa com A" é rápido, "cliente que contém A" não é;</li>
+  <li>a opção <code>i</code> também <strong>impede</strong> o uso de índice na maioria dos casos, porque o índice guarda a caixa original;</li>
+  <li>para busca de texto livre em parágrafos, o recurso certo é o índice de texto (<a href="indice-texto.html">Índice de Texto</a>), não regex.</li>
+</ul>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>As três mensagens abaixo são reais, copiadas do <code>mongosh</code> contra o MongoDB 8.0. Regex é uma linguagem dentro de outra, então os erros costumam apontar para a sintaxe do padrão.</p>
+
+<div class="cenario">
+<strong>Erro 1 — colchete sem fechar</strong>
+<p>Cada <code>[</code> precisa do seu <code>]</code>. Sem ele, o padrão é inválido:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.find({ nome: { $regex: "[a" } })</pre>
+<pre class="out">MongoServerError: Regular expression is invalid: missing terminating ] for character class</pre>
+<p>"Missing terminating ] for character class" é "falta o <code>]</code> que fecha a classe de caracteres". O conserto é fechar o conjunto:</p>
+<pre class="file" data-file="certo1.js">db.usuarios.find({ nome: { $regex: "[a]" } })</pre>
+<p>Como o padrão não tem âncora, ele acha qualquer nome com a letra "a" em minúscula — nenhum, na verdade, porque todos começam com maiúscula. O detalhe de maiúscula volta na seção 4.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — número no lugar do padrão</strong>
+<p>O <code>$regex</code> quer texto. Entregar um número parece razoável para "buscar o 2", mas não é aceito:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ nome: { $regex: 5 } })</pre>
+<pre class="out">MongoServerError: $regex has to be a string</pre>
+<p>"<code>$regex</code> has to be a string" é "o <code>$regex</code> tem de ser um texto". O conserto é pôr o padrão entre aspas:</p>
+<pre class="file" data-file="certo2.js">db.usuarios.find({ nome: { $regex: "5" } })</pre>
+<p>Se o que você quer é comparar número, o operador é outro: <code>{ idade: 28 }</code> ou <code>{ idade: { $gte: 20 } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — opções em dois lugares ao mesmo tempo</strong>
+<p>Quando a forma com barras já traz opções depois da segunda barra (<code>/^A/i</code>), o MongoDB recusa um <code>$options</code> junto — não dá para dizer a mesma coisa duas vezes:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ nome: { $regex: /^A/i, $options: "i" } })</pre>
+<pre class="out">MongoServerError: options set in both $regex and $options</pre>
+<p>"Options set in both <code>$regex</code> and <code>$options</code>" é "as opções foram definidas nos dois lugares". Escolha um:</p>
+<pre class="file" data-file="certo3.js">db.usuarios.find({ nome: { $regex: /^A/i } })
+db.usuarios.find({ nome: { $regex: "^A", $options: "i" } })</pre>
+<p>As duas linhas devolvem a Ana. A segunda é a mais legível quando o padrão é montado com variável.</p>
+</div>
+
+<hr>
+
+<h2>9. Formas diferentes de procurar o mesmo pedaço</h2>
+
+<p>Regex não é a única ferramenta de busca textual, e às vezes é a mais cara. Compare as opções:</p>
+
+<pre class="file" data-file="formas.js">// 1) igualdade: o valor inteiro é este
+db.usuarios.find({ nome: "Ana" })
+
+// 2) regex ancorada: começa com
+db.usuarios.find({ nome: /^An/ })
+
+// 3) regex solta: contém, em qualquer posição
+db.usuarios.find({ nome: /na/ })
+
+// 4) regex com opção de caixa
+db.usuarios.find({ nome: { $regex: "^an", $options: "i" } })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Use</th><th>Custo em coleção grande</th></tr>
+<tr><td>o valor é exatamente "Ana"?</td><td><code>{ nome: "Ana" }</code></td><td>usa índice, rápido</td></tr>
+<tr><td>começa com "An"?</td><td><code>/^An/</code></td><td>pode usar índice, rápido</td></tr>
+<tr><td>contém "na"?</td><td><code>/na/</code></td><td>varre a coleção, lento</td></tr>
+<tr><td>contém "NA" ignorando caixa?</td><td><code>{ $regex: "na", $options: "i" }</code></td><td>varre a coleção, lento</td></tr>
+<tr><td>palavras num texto longo</td><td>índice de texto</td><td>feito para isso (nível 2)</td></tr>
+</table>
+</div>
+
+<p>Duas notas de rodapé úteis. A primeira: o MongoDB 8 usa a biblioteca PCRE2, que é mais completa que a regex do JavaScript — recursos como <em>lookbehind</em> (<code>(?&lt;=A)na</code>) funcionam, e o teste real devolveu a Ana. A segunda: o <code>$regex</code> combina com outros operadores no mesmo objeto, e isso resolve casos que a barra não resolve:</p>
+
+<pre class="term">loja> db.usuarios.find({ nome: { $regex: "ana", $options: "i", $ne: "Carla" } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' } ]</pre>
+
+<p>O filtro pede "contém ana, ignorando caixa" <strong>e</strong> "diferente de Carla" ao mesmo tempo. Como a Carla não casa com o padrão, a segunda condição nem chega a fazer diferença — mas o exemplo mostra que os operadores de um campo se somam.</p>
+
+<hr>
+
+<h2>10. Referência rápida do <code>$regex</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>Resultado no banco padrão</th></tr>
+<tr><td><code>{ nome: /^A/ }</code></td><td>Ana</td></tr>
+<tr><td><code>{ nome: { $regex: "^A" } }</code></td><td>Ana (igual ao anterior)</td></tr>
+<tr><td><code>{ nome: { $regex: "a$" } }</code></td><td>Ana, Carla</td></tr>
+<tr><td><code>{ nome: { $regex: "^a", $options: "i" } }</code></td><td>Ana</td></tr>
+<tr><td><code>{ nome: { $regex: "an" } }</code></td><td>nenhum (falta a opção <code>i</code>)</td></tr>
+<tr><td><code>{ tags: { $regex: "^mus" } }</code></td><td>Bruno</td></tr>
+<tr><td><code>{ cidade: { $regex: "Rio|Campinas" } }</code></td><td>Bruno</td></tr>
+<tr><td><code>{ nome: { $regex: "^.{3}$" } }</code></td><td>Ana (três caracteres do começo ao fim)</td></tr>
+<tr><td><code>{ idade: { $regex: "^2" } }</code></td><td>nenhum — número não é texto</td></tr>
+<tr><td><code>{ campo: { $not: /^A/ } }</code></td><td>quem não casa com o padrão (aula <a href="op-not-nor.html">$not e $nor</a>)</td></tr>
+</table>
+</div>
+
+<p>Para testar um padrão antes de usar no banco, o <code>mongosh</code> aceita expressão regular como valor comum: digite <code>/^A/.test("Ana")</code> e ele responde <code>true</code>. É o jeito mais rápido de conferir a sintaxe sem envolver coleção nenhuma.</p>
+
+<div class="trymongosh" data-goal="cmd:\$regex\s*:\s*&quot;a\$&quot; outre:nome: 'Carla'">
+<p class="try-task"><strong>Missão:</strong> o código abaixo traz nomes que começam com A e acha só a Ana. Troque o padrão para trazer os nomes que <strong>terminam com a letra a</strong> — devem sobrar Ana e Carla.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: { $regex: "^A" } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ nome: { $regex: "a$" } })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o <code>^</code> significa numa regex do MongoDB?</p><label><input type="radio" name="q1"> "contém", em qualquer posição</label><label><input type="radio" name="q1"> "começa aqui", no início do valor</label><label><input type="radio" name="q1"> "termina aqui", no fim do valor</label><label><input type="radio" name="q1"> "diferente de", como o <code>$ne</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Por que <code>{ cidade: { $regex: "paulo" } }</code> não acha "São Paulo"?</p><label><input type="radio" name="q2"> porque o campo <code>cidade</code> é uma lista</label><label><input type="radio" name="q2"> porque falta a âncora <code>$</code></label><label><input type="radio" name="q2"> porque a regex diferencia maiúscula de minúscula, e no banco está "Paulo"</label><label><input type="radio" name="q2"> porque regex só funciona com números</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual padrão acha nomes que começam com A <strong>ou</strong> com C?</p><label><input type="radio" name="q3"> <code>/^A|^C/</code></label><label><input type="radio" name="q3"> <code>/A|C/</code></label><label><input type="radio" name="q3"> <code>/^AC/</code></label><label><input type="radio" name="q3"> <code>/^(A|C)/$</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.find({ nome: { $regex: "^A", <input data-answer="$options">: "i" } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$regex</code> procura um <strong>padrão</strong> dentro de um valor de texto; a igualdade procura o valor inteiro.</li>
+  <li>Duas sintaxes: barras (<code>/^A/</code>) para padrão fixo e objeto (<code>{ $regex: "^A" }</code>) quando há variável, opções ou outros operadores.</li>
+  <li>Caracteres com poder: <code>^</code> começo, <code>$</code> fim, <code>.</code> qualquer letra, <code>*</code>/<code>+</code> repetição, <code>[ ]</code> conjunto, <code>|</code> alternativa, <code>( )</code> grupo.</li>
+  <li>A opção <code>i</code> ignora maiúsculas; vai em <code>$options</code>, nunca nos dois lugares ao mesmo tempo.</li>
+  <li>Em campo que é lista, o <code>$regex</code> aprova se <strong>algum item</strong> casar com o padrão.</li>
+  <li>Regex só compara texto: número e data ficam de fora, sem erro.</li>
+  <li>Padrão ancorado com <code>^</code> pode usar índice (100 chaves examinadas no exemplo); padrão solto examina tudo (5.000).</li>
+  <li>Erros reais: <code>missing terminating ] for character class</code>, <code>$regex has to be a string</code> e <code>options set in both $regex and $options</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

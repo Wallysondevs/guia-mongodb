@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $type — filtrando pelo tipo do dado | Guia MongoDB</title>
+<meta name="description" content="O $type do MongoDB explicado do zero: texto, número, booleano, data e lista, os códigos BSON, por que 5.0 vira inteiro e como achar dado gravado no tipo errado.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$type</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abriu o caderno de pedidos da lojinha de camisetas e percebeu que o campo <code>preco</code> do Adesivo estava diferente dos outros: <code>5</code>, sem centavos, enquanto a Camiseta mostrava <code>49.9</code>. Os dois eram números na tela — mas o banco guardava coisas de <strong>tipos</strong> diferentes, e a soma do relatório mensal saía torta. No MongoDB, cada valor tem um tipo (texto, inteiro, decimal, booleano, data, lista…), e existe um operador para perguntar por ele: o <code>$type</code> ("tipo", em inglês). Nesta aula você aprende a listar os tipos, a usar os nomes e os códigos numéricos, e a caçar o dado que foi gravado no formato errado — o tipo de problema que a planilha esconde e o banco mostra.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é "tipo" num banco de dados e por que ele muda o resultado de uma conta.</li>
+  <li>A anatomia do <code>{ campo: { $type: "string" } }</code>, com todas as partes explicadas.</li>
+  <li>Os nomes curtos que o MongoDB aceita: <code>string</code>, <code>int</code>, <code>double</code>, <code>bool</code>, <code>date</code>, <code>array</code>, <code>object</code>, <code>null</code>.</li>
+  <li>Os códigos numéricos do BSON, como <code>2</code> para texto e <code>16</code> para inteiro.</li>
+  <li>Por que <code>5.0</code> digitado no <code>mongosh</code> vira inteiro, e como forçar um decimal de verdade.</li>
+  <li>O curinga <code>"number"</code>, que pega inteiro, decimal e os outros números de uma vez.</li>
+  <li>Como o <code>$type</code> se comporta em campos que são listas (arrays).</li>
+  <li>Como achar o dado gravado no tipo errado e o que fazer com ele.</li>
+  <li>Os três erros reais desta aula: nome de tipo inventado, código inválido e <code>$type</code> fora do campo.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code>. O banco padrão tem três clientes (Ana, Bruno, Carla) e três produtos (Camiseta, Caneca, Adesivo). Quando a aula precisa mostrar um tipo diferente, o comando de inserção aparece junto, para você repetir na sua máquina. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: a etiqueta do tipo em cada valor</h2>
+
+<p>Pense no formulário de cadastro que a Ana preenche à mão. Na linha "idade", ela pode escrever <code>28</code> — um número, que serve para somar, comparar, tirar média. Ou pode escrever <em>"vinte e oito"</em> — que é a mesma informação para um humano e um desastre para uma calculadora: ninguém soma "vinte e oito" com "trinta e quatro". O papel aceita as duas coisas; a conta só funciona com a primeira.</p>
+
+<p>Com o banco é igual, só que o "tipo" vem sempre junto do valor, guardado em silêncio. Um documento do MongoDB é feito de pares <code>campo: valor</code>, e cada valor carrega uma etiqueta dizendo o que ele é: <code>string</code> (texto), <code>int</code> (inteiro), <code>double</code> (decimal), <code>bool</code> (verdadeiro/falso), <code>date</code> (data), <code>array</code> (lista), <code>object</code> (documento dentro do documento). Você não vê a etiqueta no terminal — o <code>mongosh</code> mostra <code>'Ana'</code> com aspas simples justamente para dar a dica de que aquilo é texto.</p>
+
+<p>O <code>$type</code> existe porque essa etiqueta às vezes é a única explicação para um resultado estranho. "Por que o filtro não achou nada se o valor está lá?" — porque <code>"28"</code> (texto) não é <code>28</code> (inteiro). "Por que a soma ignorou um produto?" — porque o preço dele foi gravado como texto. Esses dois casos aparecem no banco de verdade e o <code>$type</code> é a lanterna que os encontra.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No formulário de papel</th><th>No MongoDB</th><th>Nome em <code>$type</code></th></tr>
+<tr><td>Nome escrito à mão</td><td><code>'Ana'</code></td><td><code>string</code></td></tr>
+<tr><td>Idade escrita em algarismos</td><td><code>28</code></td><td><code>int</code></td></tr>
+<tr><td>Preço com centavos</td><td><code>49.9</code></td><td><code>double</code></td></tr>
+<tr><td>Caixinha marcada</td><td><code>true</code></td><td><code>bool</code></td></tr>
+<tr><td>Data de nascimento</td><td><code>ISODate('1996-03-14…')</code></td><td><code>date</code></td></tr>
+<tr><td>Lista de etiquetas grampeada</td><td><code>[ 'dev', 'leitura' ]</code></td><td><code>array</code></td></tr>
+<tr><td>Ficha grampeada dentro da ficha</td><td><code>{ cidade: 'Santos' }</code></td><td><code>object</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Tipo não é "formato de exibição"</strong>
+<p>Na planilha, você muda o formato da célula e o valor continua o mesmo. No banco, o tipo é parte do valor: <code>28</code>, <code>"28"</code> e <code>28.0</code> são três coisas diferentes, guardadas de três maneiras diferentes. É essa diferença que o <code>$type</code> investiga.</p>
+</div>
+
+<hr>
+
+<h2>2. <code>$type</code>: perguntando pela etiqueta</h2>
+
+<p>O <code>$type</code> é um operador de campo, como o <code>$gt</code> ou o <code>$exists</code>: ele mora dentro do objeto do campo e recebe o <strong>nome do tipo</strong> entre aspas. Ele aprova o documento quando o valor daquele campo tem aquele tipo.</p>
+
+<pre class="file" data-file="tipo.js">db.usuarios.find({ nome: { $type: "string" } })</pre>
+
+<dl class="anatomy">
+  <dt>nome</dt><dd>o campo cujo tipo será conferido. O <code>$type</code> pergunta pelo tipo <em>deste</em> campo, não do documento inteiro.</dd>
+  <dt>: &#123; … &#125;</dt><dd>as chaves abrem o objeto de operadores do campo, o mesmo lugar onde caberia <code>{ nome: { $eq: "Ana" } }</code>.</dd>
+  <dt>$type</dt><dd>o operador. Ele não compara valores: compara a <strong>etiqueta</strong> do valor.</dd>
+  <dt>"string"</dt><dd>o tipo procurado, <strong>entre aspas</strong> — o nome do tipo é texto. Aceita também o código numérico (<code>2</code> para string), como a seção 3 mostra. O nome é sensível a maiúsculas: <code>"String"</code> com S maiúsculo dá erro.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find({ nome: { $type: "string" } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]</pre>
+
+<p>Os três aparecem, porque <code>nome</code> é texto em todos. Repare na projeção: ela deixa a saída curta e é o que vamos usar daqui para frente, já que o interesse da aula é o tipo, não o documento inteiro. Se você trocar <code>"string"</code> por <code>"int"</code>, o resultado é a lista vazia — nenhum nome é número:</p>
+
+<pre class="term">loja> db.usuarios.find({ nome: { $type: "int" } })
+(linha em branco — nenhum documento)</pre>
+
+<p>E aqui vale um aviso que economiza horas: a lista vazia <strong>não</strong> quer dizer que o campo não existe. Quer dizer que nenhum <em>valor</em> daquele campo tem o tipo pedido. Para saber se o campo existe, o operador é outro (aula <a href="op-exists.html">$exists</a>).</p>
+
+<hr>
+
+<h2>3. Dois jeitos de nomear o mesmo tipo: nome e código</h2>
+
+<p>Antes de ser guardado, o documento é convertido para <strong>BSON</strong> (aula <a href="json-bson.html">JSON e BSON</a>), um formato binário em que cada tipo tem um <strong>número de identificação</strong>. O <code>$type</code> aceita tanto o nome ("string") quanto o número (<code>2</code>). Os dois códigos abaixo fazem a mesma pergunta:</p>
+
+<pre class="file" data-file="codigos.js">db.usuarios.find({ nome: { $type: "string" } })
+db.usuarios.find({ nome: { $type: 2 } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ nome: { $type: 2 } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]
+loja> db.usuarios.find({ tags: { $type: 4 } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]</pre>
+
+<p>Por que alguém usaria o número? Porque ele nunca muda — o nome pode ganhar apelidos novos em versões novas do banco, e o código é o contrato estável. Na prática, os nomes são mais legíveis e é o que você vai escrever 99% das vezes; os códigos aparecem em código antigo e em documentação técnica.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Código</th><th>Nome no <code>$type</code></th><th>Exemplo no banco da Ana</th></tr>
+<tr><td>1</td><td><code>double</code></td><td><code>preco: 49.9</code></td></tr>
+<tr><td>2</td><td><code>string</code></td><td><code>nome: 'Ana'</code></td></tr>
+<tr><td>3</td><td><code>object</code></td><td><code>endereco: { cidade: 'Santos' }</code></td></tr>
+<tr><td>4</td><td><code>array</code></td><td><code>tags: [ 'dev', 'leitura' ]</code></td></tr>
+<tr><td>7</td><td><code>objectId</code></td><td>o <code>_id</code> gerado automaticamente (aula <a href="_id.html">O Campo _id</a>)</td></tr>
+<tr><td>8</td><td><code>bool</code></td><td><code>vip: true</code></td></tr>
+<tr><td>9</td><td><code>date</code></td><td><code>ISODate('1996-03-14T00:00:00.000Z')</code></td></tr>
+<tr><td>10</td><td><code>null</code></td><td><code>vip: null</code></td></tr>
+<tr><td>16</td><td><code>int</code></td><td><code>idade: 28</code></td></tr>
+<tr><td>18</td><td><code>long</code></td><td>inteiro grande, acima de 2 bilhões</td></tr>
+<tr><td>19</td><td><code>decimal</code></td><td><code>Decimal128('12.50')</code> — dinheiro com precisão</td></tr>
+</table>
+</div>
+
+<p>A tabela é uma referência, não uma lista para decorar. O que importa é saber que existem <strong>quatro tipos de número</strong> e que eles não se misturam na pergunta do <code>$type</code> — assunto da próxima seção.</p>
+
+<hr>
+
+<h2>4. Quatro números e um curinga</h2>
+
+<p>O MongoDB separa os números em quatro tipos: <code>int</code> (inteiro de 32 bits, até cerca de 2 bilhões), <code>long</code> (inteiro de 64 bits, para valores enormes), <code>double</code> (decimal, o "ponto flutuante" da computação) e <code>decimal</code> (decimal de 128 bits, com precisão exata — o tipo certo para dinheiro). O <code>doublé</code> guarda <code>49.9</code>; o <code>int</code> guarda <code>28</code>.</p>
+
+<p>No banco da Ana, os campos numéricos ficaram assim:</p>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $type: "int" } }, { _id: 0, nome: 1, idade: 1 })
+[
+  { nome: 'Ana', idade: 28 },
+  { nome: 'Bruno', idade: 34 },
+  { nome: 'Carla', idade: 25 }
+]
+loja> db.usuarios.find({ idade: { $type: "double" } })
+(linha em branco — nenhum documento)
+loja> db.usuarios.find({ idade: { $type: "number" } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]</pre>
+
+<p>As três idades são <code>int</code>, então a busca por <code>double</code> não acha nada — mesmo que, para você e para mim, 28 seja "um número". A terceira linha mostra o atalho: <code>"number"</code> é um <strong>curinga</strong> que o MongoDB aceita e que casa com qualquer um dos quatro tipos numéricos. Quando a pergunta é "isto é número?", use <code>"number"</code>; quando é "isto é inteiro?", use <code>"int"</code>.</p>
+
+<p>A mesma lógica vale para uma <strong>lista</strong> de tipos. O <code>$type</code> aceita um array de nomes e aprova se o valor tiver qualquer um deles:</p>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $type: [ "int", "double" ] } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]
+loja> db.usuarios.find({ nome: { $type: [ "string", "int" ] } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]</pre>
+
+<div class="warning">
+<strong><code>"number"</code> não é um tipo do BSON</strong>
+<p>Ele é um apelido que <em>só</em> o <code>$type</code> entende, para não obrigar você a escrever <code>[ "int", "long", "double", "decimal" ]</code> toda vez. Se você usar <code>"number"</code> em outro contexto — num esquema de validação, por exemplo — pode não funcionar. E o contrário também vale: <code>"double"</code> não pega <code>int</code>.</p>
+</div>
+
+<hr>
+
+<h2>5. O caso do <code>5.0</code> que virou inteiro</h2>
+
+<p>Voltemos ao susto da Ana. No caderno, o Adesivo custa cinco reais. Alguém digitou <code>preco: 5.0</code> no <code>mongosh</code>. O servidor guardou <code>5</code>, e o <code>$type</code> revela o estrago:</p>
+
+<pre class="term">loja> db.produtos.find({ preco: { $type: "int" } })
+[
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa'
+  }
+]
+loja> db.produtos.find({ preco: { $type: "double" } }, { _id: 0, nome: 1, preco: 1 })
+[ { nome: 'Camiseta', preco: 49.9 }, { nome: 'Caneca', preco: 29.9 } ]</pre>
+
+<p>O motivo é o JavaScript, a linguagem do <code>mongosh</code>: para ele, <code>5.0</code> e <code>5</code> são <strong>o mesmo número</strong> — não existe diferença entre "cinco" e "cinco vírgula zero". Como o valor não tem parte fracionária, o shell escolhe o tipo inteiro na hora de enviar. Já <code>49.9</code> não pode ser inteiro, então vai como decimal. É por isso que o Adesivo ficou sozinho no tipo <code>int</code>.</p>
+
+<p>Quando o tipo importa — dinheiro, medidas, qualquer coisa que vá para relatório —, você <strong>diz</strong> o tipo na hora de gravar. O <code>mongosh</code> tem funções para isso:</p>
+
+<pre class="file" data-file="forcando-tipo.js">db.produtos.insertOne({ _id: 5, nome: "Moletom", preco: Double(89.9), estoque: NumberInt(7) })
+db.produtos.insertOne({ _id: 6, nome: "Chaveiro", preco: NumberDecimal("12.50") })</pre>
+
+<pre class="term">loja> db.produtos.find({ preco: { $type: "decimal" } }, { _id: 0, nome: 1, preco: 1 })
+[ { nome: 'Chaveiro', preco: Decimal128('12.50') } ]
+loja> db.produtos.find({ preco: { $type: "number" } }, { _id: 0, nome: 1, preco: 1 })
+[
+  { nome: 'Camiseta', preco: 49.9 },
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Adesivo', preco: 5 },
+  { nome: 'Chaveiro', preco: Decimal128('12.50') }
+]</pre>
+
+<p>Repare no formato: o <code>mongosh</code> imprime <code>Decimal128('12.50')</code> para deixar claro que aquele número é o tipo decimal de 128 bits, com os dois dígitos dos centavos preservados. Um preço em <code>double</code> pode acumular erro de arredondamento numa soma de mil itens; o <code>decimal</code> não. Para a lojinha de camisetas, a diferença aparece no fechamento do mês — e é o tipo de detalhe que separa o banco de brinquedo do banco de produção.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você digita</th><th>O que o banco guarda</th><th><code>$type</code> que acha</th></tr>
+<tr><td><code>7</code></td><td>inteiro de 32 bits</td><td><code>"int"</code></td></tr>
+<tr><td><code>7.0</code></td><td>inteiro de 32 bits — o JavaScript não vê diferença</td><td><code>"int"</code></td></tr>
+<tr><td><code>7.5</code></td><td>decimal de 64 bits</td><td><code>"double"</code></td></tr>
+<tr><td><code>Double(7)</code></td><td>decimal de 64 bits, mesmo sem parte fracionária</td><td><code>"double"</code></td></tr>
+<tr><td><code>NumberInt(7)</code></td><td>inteiro de 32 bits, explícito</td><td><code>"int"</code></td></tr>
+<tr><td><code>NumberLong(7)</code></td><td>inteiro de 64 bits</td><td><code>"long"</code></td></tr>
+<tr><td><code>NumberDecimal("7.00")</code></td><td>decimal de 128 bits</td><td><code>"decimal"</code></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:\$type\s*:\s*&quot;(int|number)&quot; outre:_id: 3">
+<p class="try-task"><strong>Missão:</strong> o código abaixo pergunta por idades do tipo texto e devolve lista vazia. Troque o filtro para achar as idades gravadas como <strong>número inteiro</strong> (<code>int</code>) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ idade: { $type: "string" } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ idade: { $type: "int" } })</pre>
+</div>
+
+<hr>
+
+<h2>6. <code>$type</code> em listas: a caixa e o que está dentro</h2>
+
+<p>Campos que guardam listas (arrays) são comuns: as etiquetas de cada cliente, os itens de cada pedido. Aqui o <code>$type</code> tem um comportamento que surpreende: ele olha o campo <strong>e também</strong> o conteúdo da lista. Se você pede <code>"string"</code> num campo que é uma lista de textos, o documento passa — porque existe um texto ali dentro.</p>
+
+<pre class="file" data-file="lista.js">db.usuarios.find({ tags: { $type: "array" } })
+db.usuarios.find({ tags: { $type: "string" } })</pre>
+
+<dl class="anatomy">
+  <dt>tags</dt><dd>o campo que é uma lista de etiquetas. Nas fichas da Ana: <code>[ 'dev', 'leitura' ]</code>.</dd>
+  <dt>$type: "array"</dt><dd>pergunta pela <strong>caixa</strong>: o valor do campo é uma lista? Aprova quem tem lista, não importa o que está dentro.</dd>
+  <dt>$type: "string"</dt><dd>pergunta pelo <strong>conteúdo</strong>: existe algum texto dentro do campo? Como a lista tem textos, o documento passa. As duas perguntas devolvem os mesmos três documentos aqui, mas por motivos diferentes.</dd>
+  <dt>Sem aspas no tipo</dt><dd>se você escrever <code>$type: array</code>, o nome vira uma variável do JavaScript e o shell reclama de imediato — o nome do tipo é sempre texto.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $type: "array" } }, { _id: 0, nome: 1, tags: 1 })
+[
+  { nome: 'Ana', tags: [ 'dev', 'leitura' ] },
+  { nome: 'Bruno', tags: [ 'dev', 'musica' ] },
+  { nome: 'Carla', tags: [ 'design' ] }
+]
+loja> db.usuarios.find({ tags: { $type: "string" } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]</pre>
+
+<p>A confusão aparece quando a lista mistura tipos ou está vazia. Uma lista <code>[]</code> é do tipo <code>array</code>, mas não tem nenhum item — então passa em <code>"array"</code> e falha em <code>"string"</code>. Já uma lista <code>[ 10, 20 ]</code> passa em <code>"int"</code> e falha em <code>"string"</code>. Guarde a regra: <code>$type</code> num campo de lista aprova se <strong>a lista</strong> ou <strong>qualquer um dos itens</strong> tiver o tipo pedido.</p>
+
+<hr>
+
+<h2>7. Objetos, datas e o documento dentro do documento</h2>
+
+<p>O tipo <code>object</code> é o documento aninhado. Nos pedidos da Ana, <code>itens</code> é uma lista de fichas menores, cada uma com <code>produto</code>, <code>qtd</code> e <code>preco</code>. Pedir <code>"object"</code> nesse campo aprova os pedidos, porque dentro da lista há objetos:</p>
+
+<pre class="term">loja> db.pedidos.find({ itens: { $type: "object" } }, { _id: 0, itens: 1 })
+[
+  { itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ] },
+  { itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ] }
+]
+loja> db.pedidos.find({ "itens.qtd": { $type: "int" } }, { _id: 0, cliente: 1 })
+[ { cliente: 'Ana' }, { cliente: 'Bruno' } ]</pre>
+
+<p>A segunda linha usa caminho com ponto: <code>"itens.qtd"</code> pergunta pelo tipo do campo <code>qtd</code> dentro dos itens. É a mesma ideia do <code>$exists</code> com ponto (aula <a href="op-exists.html">$exists</a>), só que a pergunta agora é sobre o tipo.</p>
+
+<p>Datas merecem um parágrafo. A Ana nasceu em 14 de março de 1996, e o jeito certo de guardar isso é o tipo <code>date</code>, não o texto "14/03/1996". Com data de verdade, o banco sabe comparar (mais velho, mais novo), ordenar e calcular diferença:</p>
+
+<pre class="file" data-file="data.js">db.usuarios.updateOne({ _id: 1 }, { $set: { nascimento: new Date("1996-03-14") } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ nascimento: { $type: "date" } }, { _id: 0, nome: 1, nascimento: 1 })
+[ { nome: 'Ana', nascimento: ISODate('1996-03-14T00:00:00.000Z') } ]</pre>
+
+<p>O <code>ISODate</code> na saída é o <code>mongosh</code> avisando: aqui dentro há uma data, não uma frase. Se a Ana tivesse gravado <code>"1996-03-14"</code> entre aspas, o <code>$type</code> diria <code>"string"</code> — e as comparações de data passariam a depender de o texto estar no formato certo, o que é uma dor de cabeça garantida.</p>
+
+<hr>
+
+<h2>8. Achando o dado gravado no tipo errado</h2>
+
+<p>Este é o uso mais valioso do <code>$type</code> no dia a dia: descobrir a sujeira. Um estagiário importou a planilha de estoque e o Boné entrou com <code>estoque: "50"</code> — texto, entre aspas, em vez de número:</p>
+
+<pre class="file" data-file="sujeira.js">db.produtos.insertOne({ _id: 4, nome: "Boné", preco: 39.9, estoque: "50", categoria: "roupa" })
+db.produtos.find({ estoque: { $type: "string" } })</pre>
+
+<pre class="term">loja> db.produtos.find({ estoque: { $type: "string" } })
+[
+  {
+    _id: 4,
+    nome: 'Boné',
+    preco: 39.9,
+    estoque: '50',
+    categoria: 'roupa'
+  }
+]
+loja> db.produtos.find({ estoque: { $type: "number" } }, { _id: 0, nome: 1, estoque: 1 })
+[
+  { nome: 'Camiseta', estoque: 10 },
+  { nome: 'Caneca', estoque: 0 },
+  { nome: 'Adesivo', estoque: 100 }
+]</pre>
+
+<p>O <code>'50'</code> com aspas simples na saída é a pista — e a prova está na comparação: ele não aparece na busca por <code>"number"</code>. Esse é o tipo de defeito que passa despercebido por meses, porque a tela mostra "50" nos dois casos. Enquanto o campo for texto, somar o estoque total da loja devolve <code>110</code>, não <code>160</code>: o banco ignora o texto na conta.</p>
+
+<p>Para consertar, você atualiza o documento com o valor certo do tipo certo (a aula <a href="updateOne.html">updateOne()</a> mostra o comando completo):</p>
+
+<pre class="file" data-file="conserto.js">db.produtos.updateOne({ _id: 4 }, { $set: { estoque: NumberInt(50) } })
+db.produtos.countDocuments({ estoque: { $type: "string" } })</pre>
+
+<p>O <code>countDocuments()</code> com o mesmo filtro devolve <code>0</code> depois do conserto, e é assim que você confirma que não sobrou nenhum caso — sem precisar listar a coleção inteira. Vale rodar essa contagem depois de qualquer importação de planilha: é o teste mais barato de qualidade que existe.</p>
+
+<div class="trymongosh" data-goal="outre:^(?:(?!_id: 3)[\s\S])*$">
+<p class="try-task"><strong>Missão:</strong> os três produtos têm preço numérico, mas o do Adesivo (<code>_id: 3</code>) foi gravado como inteiro. Ajuste o filtro para trazer só os preços do tipo <code>double</code>, de modo que o Adesivo <strong>não</strong> apareça.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ preco: { $type: "number" } })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({ preco: { $type: "double" } })</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As três mensagens abaixo foram copiadas do <code>mongosh</code> contra o MongoDB 8.0. Todas nascem do mesmo descuido: o nome do tipo ou o lugar do operador.</p>
+
+<div class="cenario">
+<strong>Erro 1 — nome de tipo inventado</strong>
+<p>O nome do tipo é uma palavra fixa do vocabulário do banco. Traduzir para o português, ou usar o nome do tipo em outra linguagem, não funciona:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.find({ idade: { $type: "texto" } })</pre>
+<pre class="out">MongoServerError: Unknown type name alias: texto</pre>
+<p>"Unknown type name alias" é "apelido de tipo desconhecido". O certo é <code>"string"</code>, mesmo que você leia "texto" na cabeça:</p>
+<pre class="file" data-file="certo1.js">db.usuarios.find({ nome: { $type: "string" } })</pre>
+<p>A mensagem muda um pouco se o nome vier com maiúscula (<code>"String"</code>): aí ela diz <code>Invalid type name alias: String</code>. Os nomes são todos em minúsculas.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — código numérico que não existe</strong>
+<p>Se você usar o número em vez do nome, ele tem de ser um código do BSON. Inventar um número dá erro na hora:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ idade: { $type: 99 } })</pre>
+<pre class="out">MongoServerError: Invalid numerical type code: 99</pre>
+<p>"Invalid numerical type code" é "código numérico de tipo inválido". O código do inteiro é <code>16</code>:</p>
+<pre class="file" data-file="certo2.js">db.usuarios.find({ idade: { $type: 16 } })</pre>
+<p>Como você viu na seção 3, o número e o nome dão o mesmo resultado — o nome é mais fácil de conferir com os olhos.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>true</code>/<code>false</code> no lugar do tipo</strong>
+<p>Como o <code>$type</code> aceita número e texto, dá para achar que aceita booleano também. Não aceita:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ idade: { $type: false } })</pre>
+<pre class="out">MongoServerError: type must be represented as a number or a string</pre>
+<p>"Type must be represented as a number or a string" é "o tipo tem de ser representado por um número ou um texto". O conserto é usar o nome do tipo que você quer:</p>
+<pre class="file" data-file="certo3.js">db.usuarios.find({ vip: { $type: "bool" } })</pre>
+<p>E o mesmo vale para <code>$type</code> no nível de cima do filtro: <code>{ $type: "string" }</code> devolve <code>unknown top level operator: $type</code>, porque o operador precisa do campo à esquerda para saber o que está sendo verificado.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de perguntar pelo tipo</h2>
+
+<p>Nem toda dúvida sobre tipo precisa do <code>$type</code>, e às vezes ele é o caminho indireto. Compare:</p>
+
+<pre class="file" data-file="formas.js">// 1) o operador de tipo: pergunta direta
+db.produtos.find({ estoque: { $type: "string" } })
+
+// 2) o campo existe? (não diz nada sobre o tipo)
+db.produtos.find({ estoque: { $exists: true } })
+
+// 3) comparação com um número: só casa com número de verdade
+db.produtos.find({ estoque: { $gte: 0 } })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Use</th><th>Comportamento</th></tr>
+<tr><td>o valor é texto?</td><td><code>$type: "string"</code></td><td>direto e exato</td></tr>
+<tr><td>o campo está preenchido?</td><td><code>$exists: true</code></td><td>não olha o tipo</td></tr>
+<tr><td>é um número qualquer?</td><td><code>$type: "number"</code></td><td>pega os quatro tipos numéricos</td></tr>
+<tr><td>é inteiro?</td><td><code>$type: "int"</code></td><td>não pega <code>double</code> nem <code>long</code></td></tr>
+<tr><td>o valor é maior que zero?</td><td><code>$gt: 0</code></td><td>só casa com número; texto fica de fora (é uma pista do tipo errado)</td></tr>
+</table>
+</div>
+
+<p>Sobre custo: o <code>$type</code> não usa índice — o índice guarda valores, não etiquetas de tipo consultáveis por esse operador. Em coleção pequena isso não muda nada; em coleção grande, a busca por tipo é uma varredura completa. Quando você precisa filtrar por tipo com frequência, o caminho barato é gravar um campo extra com a informação já normalizada (<code>preco_numerico: 49.9</code>) e indexar esse campo. Você gasta alguns bytes por documento para não varrer a coleção toda vez.</p>
+
+<hr>
+
+<h2>11. Referência rápida do <code>$type</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>Resultado no banco padrão</th></tr>
+<tr><td><code>{ nome: { $type: "string" } }</code></td><td>Ana, Bruno, Carla</td></tr>
+<tr><td><code>{ idade: { $type: "int" } }</code></td><td>Ana, Bruno, Carla</td></tr>
+<tr><td><code>{ idade: { $type: "double" } }</code></td><td>nenhum</td></tr>
+<tr><td><code>{ idade: { $type: "number" } }</code></td><td>Ana, Bruno, Carla</td></tr>
+<tr><td><code>{ preco: { $type: "double" } }</code></td><td>Camiseta, Caneca</td></tr>
+<tr><td><code>{ preco: { $type: "int" } }</code></td><td>Adesivo (porque <code>5.0</code> vira inteiro)</td></tr>
+<tr><td><code>{ vip: { $type: "bool" } }</code></td><td>Ana</td></tr>
+<tr><td><code>{ tags: { $type: "array" } }</code></td><td>Ana, Bruno, Carla</td></tr>
+<tr><td><code>{ tags: { $type: "string" } }</code></td><td>Ana, Bruno, Carla (itens da lista)</td></tr>
+<tr><td><code>{ itens: { $type: "object" } }</code></td><td>os dois pedidos</td></tr>
+<tr><td><code>{ "itens.qtd": { $type: "int" } }</code></td><td>Ana, Bruno</td></tr>
+<tr><td><code>{ campo: { $type: [ "int", "double" ] } }</code></td><td>aprova se for qualquer um da lista</td></tr>
+</table>
+</div>
+
+<p>Uma última dica de diagnóstico: quando um filtro devolve lista vazia e você não entende por quê, rode <code>db.colecao.findOne()</code> e olhe a etiqueta de cada valor impresso — aspas simples indicam texto, <code>ISODate</code> indica data, <code>Decimal128</code> indica decimal de 128 bits, <code>ObjectId</code> indica identificador. Depois pergunte o tipo com <code>$type</code> ou confira com <code>{ campo: { $exists: true } }</code>. Na maioria das vezes o problema é tipo, não dado perdido.</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Boné' cmd:\$type\s*:\s*&quot;string&quot;">
+<p class="try-task"><strong>Missão:</strong> o código abaixo insere o Boné com o estoque importado como texto (<code>"50"</code>) e depois busca os estoques que são número — o Boné não aparece. Troque o filtro para <strong>achar o Boné</strong>, ou seja, os estoques do tipo texto, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.insertOne({ _id: 4, nome: "Boné", preco: 39.9, estoque: "50", categoria: "roupa" })
+db.produtos.find({ estoque: { $type: "number" } })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.insertOne({ _id: 4, nome: "Boné", preco: 39.9, estoque: "50", categoria: "roupa" })
+db.produtos.find({ estoque: { $type: "string" } })</pre>
+</div>
+
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. No banco padrão, o que <code>db.usuarios.find({ idade: { $type: "double" } })</code> devolve?</p><label><input type="radio" name="q1"> os três clientes, porque idade é número</label><label><input type="radio" name="q1"> erro, porque <code>idade</code> não é decimal</label><label><input type="radio" name="q1"> lista vazia, porque as idades são <code>int</code></label><label><input type="radio" name="q1"> só a Ana, que tem 28 anos</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Por que <code>preco: 5.0</code> digitado no <code>mongosh</code> é gravado como <code>int</code>?</p><label><input type="radio" name="q2"> porque o MongoDB arredonda todo preço</label><label><input type="radio" name="q2"> porque em JavaScript <code>5.0</code> e <code>5</code> são o mesmo número, sem parte fracionária</label><label><input type="radio" name="q2"> porque o campo <code>preco</code> foi criado como inteiro</label><label><input type="radio" name="q2"> porque falta a opção <code>$options</code> no filtro</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual filtro acha os documentos em que o campo <code>estoque</code> foi gravado como texto?</p><label><input type="radio" name="q3"> <code>{ estoque: { $type: "string" } }</code></label><label><input type="radio" name="q3"> <code>{ estoque: "string" }</code></label><label><input type="radio" name="q3"> <code>{ estoque: { $type: "number" } }</code></label><label><input type="radio" name="q3"> <code>{ $type: "string", campo: "estoque" }</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.find({ idade: { <input data-answer="$type">: "int" } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Todo valor no MongoDB tem um tipo: texto, inteiro, decimal, booleano, data, lista, objeto, nulo.</li>
+  <li><code>{ campo: { $type: "string" } }</code> aprova o documento quando o valor daquele campo tem o tipo pedido.</li>
+  <li>O mesmo tipo pode ser pedido pelo nome (<code>"string"</code>) ou pelo código BSON (<code>2</code>).</li>
+  <li>Existem quatro tipos numéricos: <code>int</code>, <code>long</code>, <code>double</code> e <code>decimal</code>; o apelido <code>"number"</code> pega todos.</li>
+  <li><code>5.0</code> digitado no <code>mongosh</code> é gravado como <code>int</code>, porque o JavaScript não distingue 5 de 5.0; para forçar, use <code>Double()</code> ou <code>NumberDecimal()</code>.</li>
+  <li>Em campo que é lista, o <code>$type</code> aprova pela lista ou por qualquer item dela.</li>
+  <li>Campo aninhado usa caminho com ponto: <code>"itens.qtd"</code>.</li>
+  <li><code>$type</code> é a lanterna para achar dado importado no tipo errado — e <code>countDocuments()</code> confirma o conserto.</li>
+  <li>Erros reais: <code>Unknown type name alias: texto</code>, <code>Invalid numerical type code: 99</code> e <code>type must be represented as a number or a string</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
