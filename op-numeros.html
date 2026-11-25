@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $gt, $gte, $lt e $lte — comparando números | Guia MongoDB</title>
+<meta name="description" content="Os operadores de comparação do MongoDB para quem nunca usou banco: maior que, maior ou igual, menor que e menor ou igual, a faixa com dois operadores e o tipo do valor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$gt, $gte, $lt e $lte</span></h1>
+
+<p class="intro">A <strong>Ana</strong> sabe buscar por igualdade: "quem mora em São Paulo", "quem tem 28 anos". Mas as perguntas da lojinha quase nunca são assim. São <em>"quem tem <strong>mais de</strong> 30 anos?"</em>, <em>"quais produtos custam <strong>menos de</strong> 30 reais?"</em>, <em>"o que está com <strong>zero ou menos</strong> no estoque?"</em>. Igualdade não responde isso, e a planilha que travou respondia com o filtro "maior que", que a Ana usava sem pensar. No MongoDB, esses filtros são quatro operadores de duas letras: <code>$gt</code> (maior que), <code>$gte</code> (maior ou igual), <code>$lt</code> (menor que) e <code>$lte</code> (menor ou igual). Nesta aula você aprende os quatro, monta faixas com dois deles no mesmo campo e entende por que comparar número com texto devolve lista vazia em vez de erro.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A diferença entre "maior que" e "maior ou igual" — a que faz a Ana entrar ou não na lista.</li>
+  <li>A anatomia de <code>{ idade: { $gt: 30 } }</code>, parte por parte.</li>
+  <li>Os quatro operadores e o que cada um inclui ou exclui no ponto de corte.</li>
+  <li>Como montar uma <strong>faixa</strong> ("entre 25 e 34 anos") com dois operadores no mesmo campo.</li>
+  <li>Que não existe <code>$between</code>: o MongoDB resolve faixa com dois testes somados.</li>
+  <li>Por que <code>{ idade: { $gt: "30" } }</code> não dá erro e devolve nada: o tipo do valor.</li>
+  <li>Que texto também tem ordem — e o que <code>$gte: "C"</code> faz com nomes.</li>
+  <li>Como comparar preços com casas decimais sem susto.</li>
+  <li>Os três tropeços reais: dois-pontos faltando, operador no lugar do campo e a comparação silenciosa entre tipos.</li>
+  <li>Quando usar cada operador e quando o <code>$eq</code> já resolve.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). As caixas "Experimente" rodam no seu navegador a partir do banco padrão do guia: três usuários e três produtos.</p>
+
+<hr>
+
+<h2>1. A ideia: a régua na parede</h2>
+
+<p>Na loja de camisetas da Ana existe uma régua pregada na parede, do lado da porta, para medir a altura das crianças que vêm com os pais. A régua tem marcas de dez em dez centímetros. Quando a Ana diz "passa daqui só quem tem <strong>mais de</strong> 1,20 m", ela está usando uma comparação: a altura tem de ser maior que a marca. Se a criança mede exatamente 1,20 m, ela fica de fora — porque "mais de" é <strong>estrito</strong>, não inclui o próprio número.</p>
+
+<p>Quando ela diz "quem tem <strong>1,20 m ou mais</strong>", a régua muda de comportamento: agora a criança de exatamente 1,20 m entra. É a mesma marca, com uma diferença de um fio de cabelo — e é essa diferença que separa <code>$gt</code> de <code>$gte</code>. O "e" no fim da sigla (<em>e</em> de <em>equal</em>, "igual") quer dizer "inclua o número da borda".</p>
+
+<p>Os outros dois operadores são a mesma régua olhada do outro lado: <code>$lt</code> (<em>less than</em>, "menor que") e <code>$lte</code> (<em>less than or equal</em>, "menor ou igual"). E, como na régua da loja, dá para usar duas marcas ao mesmo tempo — "entre 1,10 e 1,30" — pondo dois operadores no mesmo campo. O MongoDB não tem um operador "entre"; ele soma os dois testes, e o resultado é o mesmo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na régua da loja</th><th>No MongoDB</th></tr>
+<tr><td>"mais de 1,20 m" (1,20 fica de fora)</td><td><code>{ altura: { $gt: 120 } }</code></td></tr>
+<tr><td>"1,20 m ou mais" (1,20 entra)</td><td><code>{ altura: { $gte: 120 } }</code></td></tr>
+<tr><td>"menos de 1,20 m"</td><td><code>{ altura: { $lt: 120 } }</code></td></tr>
+<tr><td>"1,20 m ou menos"</td><td><code>{ altura: { $lte: 120 } }</code></td></tr>
+<tr><td>"entre 1,10 e 1,30, contando as pontas"</td><td><code>{ altura: { $gte: 110, $lte: 130 } }</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>O nome vem do inglês, e a letra final é a chave</strong>
+<p><code>gt</code> = <em>greater than</em> (maior que). <code>gte</code> = <em>greater than or equal</em> (maior ou igual). <code>lt</code> = <em>less than</em>. <code>lte</code> = <em>less than or equal</em>. O <code>e</code> final é o "ou igual". Sem ele, o número da borda fica de fora.</p>
+</div>
+
+<hr>
+
+<h2>2. O <code>$gt</code>: maior que, estritamente</h2>
+
+<p>Este é o operador do "mais de". Ele devolve os documentos em que o campo é <strong>maior</strong> que o valor comparado — e o valor comparado em si fica de fora.</p>
+
+<pre class="file" data-file="maior-que.js">db.usuarios.find({ idade: { $gt: 28 } })</pre>
+
+<dl class="anatomy">
+  <dt>idade</dt><dd>o <strong>campo</strong> comparado. Precisa existir no documento para a comparação valer: quem não tem o campo não entra em nenhum teste de maior/menor.</dd>
+  <dt>:</dt><dd>a ligação entre o campo e a condição. Dois-pontos, não sinal de igual.</dd>
+  <dt>{ $gt: … }</dt><dd>o <strong>objeto da condição</strong>, com o operador dentro. Se você puser o operador no lugar do campo (<code>{ $gt: 28 }</code>), o servidor recusa — seção 9, Erro 2.</dd>
+  <dt>$gt</dt><dd>o operador <em>greater than</em>: "maior que". O cifrão faz parte do nome.</dd>
+  <dt>28</dt><dd>o <strong>valor de corte</strong>, sem aspas porque é número. Com aspas, ele viraria texto e a comparação não acharia nada (seção 6).</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find({ idade: { $gt: 28 } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja></pre>
+
+<p>Só o Bruno. A Ana tem exatamente 28 e <strong>não</strong> entra, porque "maior que 28" quer dizer 29, 30, 31… A Carla, com 25, também fica de fora. Uma lista com um único documento não é coincidência: com três clientes, é o esperado.</p>
+
+<p>Esse detalhe do "estritamente maior" é a origem de metade dos relatórios errados do mundo. Quem quer "a partir de 28" e escreve <code>$gt: 28</code> perde justamente o cliente que tem 28 — e não recebe nenhum aviso. Na dúvida, pergunte em voz alta: <em>"o número da borda entra?"</em>. Se a resposta for sim, o operador termina em <code>e</code>.</p>
+
+<hr>
+
+<h2>3. O <code>$gte</code>: maior ou igual — o "pelo menos"</h2>
+
+<p>Uma letra a mais, um comportamento diferente. O <code>$gte</code> inclui o valor de corte:</p>
+
+<pre class="file" data-file="maior-igual.js">db.usuarios.find({ idade: { $gte: 28 } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $gte: 28 } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja></pre>
+
+<p>Agora a Ana entrou. Um caractere de diferença no filtro (o <code>e</code> no fim de <code>$gte</code>) e uma cliente a mais na lista: justamente a que tem exatamente a idade do corte. Guarde a comparação lado a lado, porque é a dúvida número um de quem começa:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>Em português</th><th>Quem entra (28, 34, 25)</th></tr>
+<tr><td><code>{ idade: { $gt: 28 } }</code></td><td>mais de 28</td><td>Bruno (34)</td></tr>
+<tr><td><code>{ idade: { $gte: 28 } }</code></td><td>28 ou mais</td><td>Ana (28), Bruno (34)</td></tr>
+<tr><td><code>{ idade: { $lt: 28 } }</code></td><td>menos de 28</td><td>Carla (25)</td></tr>
+<tr><td><code>{ idade: { $lte: 28 } }</code></td><td>28 ou menos</td><td>Ana (28), Carla (25)</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:\$gt\s*:\s*30 outre:^\[\s*\{\s*_id: 2, semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo vêm os três. Use <code>$gt</code> para trazer <strong>só quem tem mais de 30 anos</strong> (a resposta tem de ser um documento só) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ idade: { $gte: 25 } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ idade: { $gt: 30 } })</pre>
+</div>
+
+<hr>
+
+<h2>4. O <code>$lt</code> e o <code>$lte</code>: o outro lado da régua</h2>
+
+<p>Os dois operadores de "menor" têm a mesma lógica, olhando para baixo. <code>$lt</code> (<em>less than</em>) exclui o valor de corte; <code>$lte</code> (<em>less than or equal</em>) inclui.</p>
+
+<pre class="file" data-file="menor.js">// menos de 28 anos: a Ana (28) fica de fora
+db.usuarios.find({ idade: { $lt: 28 } })
+
+// 28 anos ou menos: a Ana entra
+db.usuarios.find({ idade: { $lte: 28 } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $lt: 28 } })
+[
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja> db.usuarios.find({ idade: { $lte: 28 } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>O <code>$lte</code> é o operador do "no máximo" e aparece muito em estoque: <code>db.produtos.find({ estoque: { $lte: 0 } })</code> responde "o que acabou ou está negativo?". Repare que ele pega o <strong>zero</strong> — e zero é justamente o caso que interessa:</p>
+
+<pre class="term">loja> db.produtos.find({ estoque: { $lte: 0 } })
+[
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  }
+]
+loja></pre>
+
+<p>Se a Ana tivesse escrito <code>$lt: 0</code>, a Caneca não apareceria — só apareceria estoque negativo, que nem existe. É o tipo de filtro que "funciona" e devolve uma lista vazia, dando a impressão de que está tudo certo. Sempre que um filtro de borda devolver nada, teste o operador com <code>e</code> antes de duvidar do dado.</p>
+
+<div class="trymongosh" data-goal="cmd:\$lte outre:nome: 'Ana' semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo vem só a Carla. Troque o operador para trazer <strong>28 anos ou menos</strong> — a Ana precisa aparecer na lista.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ idade: { $lt: 28 } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ idade: { $lte: 28 } })</pre>
+</div>
+
+<hr>
+
+<h2>5. A faixa: dois operadores no mesmo campo</h2>
+
+<p>"Entre 25 e 34 anos" é uma pergunta comum, e o MongoDB não tem um operador próprio para ela. O que existe é a possibilidade de pôr <strong>vários operadores no mesmo objeto de condição</strong> — e aí todos precisam valer, como um "E".</p>
+
+<pre class="file" data-file="faixa.js">db.usuarios.find({ idade: { $gte: 25, $lte: 28 } })</pre>
+
+<dl class="anatomy">
+  <dt>{ $gte: 25, … }</dt><dd>o <strong>primeiro teste</strong>: idade maior ou igual a 25. A vírgula depois dele separa do próximo teste; sem ela, é erro de sintaxe.</dd>
+  <dt>$lte: 28</dt><dd>o <strong>segundo teste</strong>, no mesmo objeto. O documento só passa se <em>os dois</em> forem verdadeiros, ou seja, se estiver dentro da faixa.</dd>
+  <dt>25 e 28</dt><dd>as <strong>bordas da faixa</strong>. Com <code>$gte</code>/<code>$lte</code>, as duas entram; trocando por <code>$gt</code>/<code>$lt</code>, as duas ficam de fora.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $gte: 25, $lte: 28 } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja> db.usuarios.find({ idade: { $gt: 25, $lt: 35 } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja></pre>
+
+<p>No primeiro comando, a faixa fechada [25, 28] traz a Carla (25) e a Ana (28). No segundo, a faixa aberta (25, 35) exclui a Carla e inclui o Bruno (34). Note que os dois operadores ficam no <strong>mesmo objeto</strong>, ligados por vírgula — não em dois objetos separados. Se você escrever <code>{ idade: { $gte: 25 }, idade: { $lte: 28 } }</code>, o JavaScript fica com a última chave e o primeiro filtro <strong>desaparece em silêncio</strong>; a solução para esse caso é o <code>$and</code> (aula <a href="op-and-or.html">$and e $or</a>).</p>
+
+<p>E uma faixa impossível? <code>{ idade: { $lt: 26, $gt: 30 } }</code> não dá erro: pede alguém com menos de 26 <em>e</em> mais de 30 ao mesmo tempo, o que ninguém satisfaz. A resposta é uma lista vazia, e o <code>mongosh</code> só pula uma linha:</p>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $lt: 26, $gt: 30 } })
+
+loja></pre>
+
+<hr>
+
+<h2>6. Número com número: o tipo do valor manda</h2>
+
+<p>Este é o comportamento que mais confunde quem vem de planilha. Se você comparar um campo numérico com um <strong>texto</strong>, o MongoDB não converte nada: a comparação não casa com ninguém, e a resposta é uma lista vazia. Sem erro, sem aviso.</p>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $gt: "30" } })
+
+loja> db.usuarios.find({ cidade: { $gt: 10 } })
+
+loja></pre>
+
+<p>Duas listas vazias por motivos simétricos. No primeiro caso, o campo <code>idade</code> guarda números e <code>"30"</code> é texto — não há como dizer que 34 é maior que um texto. No segundo, o campo <code>cidade</code> guarda textos e <code>10</code> é número — mesmo problema ao contrário. O MongoDB chama isso de <em>type bracketing</em> ("separação por tipo"): os operadores de comparação só comparam valores <strong>do mesmo tipo</strong>. Tipos diferentes não são "menores" nem "maiores"; são <strong>incomparáveis</strong>.</p>
+
+<p>Isso é diferente de ordenar. O <code>sort()</code> precisa colocar tudo numa ordem só e, para isso, usa uma ordem fixa de tipos (números antes de textos, por exemplo). Mas os operadores de filtro não fazem essa escolha por você: eles exigem o tipo certo. A consequência prática é simples e severa: <strong>quando um filtro de maior/menor devolve nada, o primeiro suspeito é o tipo do valor</strong> — quase sempre uma aspa sobrando.</p>
+
+<div class="warning">
+<strong>Aspas em número é o erro mais caro da aula</strong>
+<p><code>{ preco: { $gt: "30" } }</code> devolve vazio; <code>{ preco: { $gt: 30 } }</code> devolve os produtos acima de trinta reais. A diferença é de dois caracteres e não gera mensagem nenhuma. Quando o resultado de um filtro numérico for vazio e você tiver certeza de que existem valores, <strong>olhe as aspas antes de olhar o dado</strong>.</p>
+</div>
+
+<hr>
+
+<h2>7. Texto também tem ordem</h2>
+
+<p>Os mesmos operadores funcionam com texto, e a comparação é <strong>alfabética</strong>, letra por letra. Não é "por tamanho da palavra" nem "por relevância": é a ordem dos caracteres.</p>
+
+<pre class="term">loja> db.usuarios.find({ nome: { $gt: "B" } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja> db.usuarios.find({ nome: { $gte: "C" } })
+[
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p><code>Bruno</code> e <code>Carla</code> vêm depois de <code>B</code>; a Ana, não. Com <code>$gte: "C"</code>, o Bruno sai (B &lt; C) e a Carla entra — inclusive na borda, porque o "ou igual" vale também para texto. É assim que se faz "a partir da letra C" numa lista de nomes.</p>
+
+<p>Duas armadilhas de texto que valem o aviso. A primeira: <strong>maiúscula e minúscula são letras diferentes</strong> na ordem interna, e todas as maiúsculas vêm antes de todas as minúsculas. A segunda: <strong>letra acentuada fica depois das sem acento</strong> na ordem dos bytes. Por isso, num filtro de nomes, "Ávila" pode aparecer no fim da lista, e não no começo como você esperaria. Para ordenar "como humano" existe a opção de <em>collation</em>, assunto de outra aula; para filtrar, lembre que a régua do banco não é a régua do dicionário.</p>
+
+<hr>
+
+<h2>8. Preços e casas decimais</h2>
+
+<p>Preço é o caso em que a comparação numérica mais aparece na lojinha. Os produtos da Ana custam <code>49.9</code>, <code>29.9</code> e <code>5</code> — e a terceira vez que ela rodou o filtro, levou um susto: o Adesivo apareceu como <code>preco: 5</code>, sem o <code>.0</code>.</p>
+
+<pre class="term">loja> db.produtos.find({ preco: { $lt: 30 } })
+[
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa'
+  }
+]
+loja> db.produtos.find({ preco: { $gt: 5 } })
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  }
+]
+loja></pre>
+
+<p>Nada de errado: <code>5</code> e <code>5.0</code> são o mesmo número, e o <code>mongosh</code> imprime o mais curto. Mas atenção ao que isso significa no <strong>filtro</strong>: <code>{ preco: { $gt: 5 } }</code> deixa o Adesivo de fora (5 não é <em>maior</em> que 5). Se a Ana quisesse "cinco reais ou mais", teria de usar <code>$gte</code>.</p>
+
+<p>Uma nota sobre dinheiro, que vale para a vida toda: números com casas decimais no computador são aproximados, e somar muitos <code>49.9</code> acumula diferenças de frações de centavo. Para valores monetários de verdade, o conselho profissional é guardar <strong>centavos em número inteiro</strong> (<code>preco_centavos: 4990</code>) ou usar o tipo <code>Decimal128</code> do BSON. Para filtrar por faixa de preço, tanto faz; para somar mil notas fiscais, muda tudo.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala. Duas vêm do próprio shell (sintaxe) e uma é o silêncio que engana.</p>
+
+<div class="cenario">
+<strong>Erro 1 — dois-pontos faltando depois do operador</strong>
+<p>Este é o tropeço de digitação mais comum com operadores: escrever <code>$gt</code> e o número sem o dois-pontos no meio.</p>
+<pre class="file" data-file="errado.js">db.usuarios.find({ idade: { $gt 28 } })</pre>
+<pre class="out">SyntaxError: Unexpected token, expected "," (1:32)</pre>
+<p>"Token inesperado; esperava <code>,</code> na coluna 32". O <code>mongosh</code> leu <code>$gt</code>, esperou o dois-pontos que liga o operador ao valor, não achou e reclamou. Como é erro de <strong>sintaxe</strong>, nada foi enviado ao servidor. <strong>Como consertar:</strong> <code>{ idade: { $gt: 28 } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o operador no lugar do campo</strong>
+<p>Aqui a pessoa entendeu que existe um <code>$gt</code> e escreveu o filtro "de fora para dentro": o operador na chave de cima, o campo lá dentro.</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ $gt: { idade: 28 } })</pre>
+<pre class="out">Uncaught MongoServerError[BadValue]: unknown top level operator: $gt. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.</pre>
+<p>"Operador de nível superior desconhecido: <code>$gt</code>". No primeiro nível do filtro, o MongoDB só aceita operadores de <em>documento</em> — <code>$and</code>, <code>$or</code>, <code>$nor</code>, <code>$expr</code>. <code>$gt</code> é operador de <strong>campo</strong> e tem de ficar dentro das chaves do campo comparado. <strong>Como consertar:</strong> <code>{ idade: { $gt: 28 } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a comparação entre tipos não dá erro</strong>
+<p>O pior dos três, porque a tela não acusa nada. A Ana quis "mais de 30 anos" e escreveu o número entre aspas, porque veio de uma planilha onde tudo era texto:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ idade: { $gt: "30" } })</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>Nem erro, nem resultado: o <code>mongosh</code> só pula uma linha. O campo <code>idade</code> guarda números; <code>"30"</code> é texto; e os operadores de comparação não comparam tipos diferentes (seção 6). <strong>Como consertar:</strong> tire as aspas — <code>{ idade: { $gt: 30 } }</code> — e confira o resultado. Se continuar vazio, aí sim desconfie do dado.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de escrever a mesma faixa</h2>
+
+<p>Para a mesma pergunta ("idade entre 25 e 28, incluindo as pontas") há mais de uma escrita. Nem todas são equivalentes quando os valores são decimais, e é aí que mora o detalhe:</p>
+
+<pre class="file" data-file="formas.js">// 1) a forma direta: dois operadores no mesmo campo
+db.usuarios.find({ idade: { $gte: 25, $lte: 28 } })
+
+// 2) com $and explícito: dá no mesmo, e é mais verboso
+db.usuarios.find({ $and: [ { idade: { $gte: 25 } }, { idade: { $lte: 28 } } ] })
+
+// 3) "maior que 24 e menor que 29": só funciona com inteiros
+db.usuarios.find({ idade: { $gt: 24, $lt: 29 } })</pre>
+
+<p>A terceira forma é a que a Ana usava na planilha: em vez de "maior ou igual a 25", ela escrevia "maior que 24". Funciona enquanto os valores são inteiros — 24,999 não existe numa idade em anos. Mas, num campo de preço, "maior que 24" inclui 24,50, e a faixa fica errada por cinquenta centavos. <strong>Prefira sempre <code>$gte</code>/<code>$lte</code> com as bordas reais</strong>: a intenção fica escrita no código e não depende de o campo ser inteiro.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Operador</th></tr>
+<tr><td>"mais de X", X fora</td><td><code>$gt</code></td></tr>
+<tr><td>"X ou mais", X dentro</td><td><code>$gte</code></td></tr>
+<tr><td>"menos de X", X fora</td><td><code>$lt</code></td></tr>
+<tr><td>"X ou menos", X dentro</td><td><code>$lte</code></td></tr>
+<tr><td>Faixa fechada</td><td><code>$gte</code> + <code>$lte</code> no mesmo objeto</td></tr>
+<tr><td>Exatamente X</td><td><code>$eq</code>, ou o atalho <code>{ campo: X }</code></td></tr>
+<tr><td>Diferente de X</td><td><code>$ne</code> (aula <a href="op-igual.html">$eq e $ne</a>)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>O que devolve nesta coleção</th></tr>
+<tr><td><code>{ idade: { $gt: 28 } }</code></td><td>Bruno (34)</td></tr>
+<tr><td><code>{ idade: { $gte: 28 } }</code></td><td>Ana (28), Bruno (34)</td></tr>
+<tr><td><code>{ idade: { $lt: 28 } }</code></td><td>Carla (25)</td></tr>
+<tr><td><code>{ idade: { $lte: 28 } }</code></td><td>Ana (28), Carla (25)</td></tr>
+<tr><td><code>{ idade: { $gte: 25, $lte: 28 } }</code></td><td>Ana, Carla</td></tr>
+<tr><td><code>{ idade: { $gt: 25, $lt: 35 } }</code></td><td>Ana, Bruno</td></tr>
+<tr><td><code>{ idade: { $lt: 26, $gt: 30 } }</code></td><td>nada — faixa impossível</td></tr>
+<tr><td><code>{ idade: { $gt: "30" } }</code></td><td>nada — texto não se compara com número</td></tr>
+<tr><td><code>{ nome: { $gt: "B" } }</code></td><td>Bruno, Carla</td></tr>
+<tr><td><code>{ nome: { $gte: "C" } }</code></td><td>Carla</td></tr>
+<tr><td><code>{ preco: { $lt: 30 } }</code></td><td>Caneca, Adesivo</td></tr>
+<tr><td><code>{ estoque: { $lte: 0 } }</code></td><td>Caneca (estoque 0)</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem</th><th>Causa provável</th></tr>
+<tr><td><code>SyntaxError: Unexpected token, expected ","</code></td><td>Faltou o dois-pontos depois do operador (<code>$gt 28</code>)</td></tr>
+<tr><td><code>unknown top level operator: $gt</code></td><td>O operador ficou fora do campo comparado</td></tr>
+<tr><td>Lista vazia, sem erro</td><td>Valor com aspas (texto) comparado com campo numérico</td></tr>
+<tr><td>Lista vazia em faixa</td><td>Bordas invertidas, ou <code>$gt</code>/<code>$lt</code> onde era para incluir</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Quem aparece em <code>{ idade: { $gt: 28 } }</code>, com idades 28, 34 e 25?</p><label><input type="radio" name="q1"> Ana e Bruno</label><label><input type="radio" name="q1"> só a Ana</label><label><input type="radio" name="q1"> só o Bruno</label><label><input type="radio" name="q1"> ninguém</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. Qual filtro traz "28 anos ou menos"?</p><label><input type="radio" name="q2"> <code>{ idade: { $lte: 28 } }</code></label><label><input type="radio" name="q2"> <code>{ idade: { $lt: 28 } }</code></label><label><input type="radio" name="q2"> <code>{ idade: { $gte: 28 } }</code></label><label><input type="radio" name="q2"> <code>{ idade: { $gt: 28 } }</code></label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. O que acontece com <code>db.usuarios.find({ idade: { $gt: "30" } })</code>?</p><label><input type="radio" name="q3"> converte o texto em número e acha o Bruno</label><label><input type="radio" name="q3"> dá erro de tipo</label><label><input type="radio" name="q3"> devolve todos os documentos</label><label><input type="radio" name="q3"> devolve nada, sem erro: texto não se compara com número</label></div>
+
+<div class="exercise"><h3>Complete o filtro</h3><p>Traga os produtos que custam <strong>menos de</strong> 30 reais:</p><div class="ex-code">db.produtos.find({ preco: { <input data-answer="$lt" aria-label="operador menor que">: 30 } })</div></div>
+
+<div class="trymongosh" data-goal="cmd:\$gte\s*:\s*25 cmd:\$lte\s*:\s*34 outre:_id: 3,\s*nome: 'Carla' semerro">
+<p class="try-task"><strong>Missão final:</strong> traga os usuários com idade <strong>entre 25 e 34 anos, incluindo as duas pontas</strong>. A Carla (25) precisa aparecer. Use <code>$gte</code> e <code>$lte</code> no mesmo campo e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ idade: { $gt: 25 } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ idade: { $gte: 25, $lte: 34 } })</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$gt</code> = maior que (borda fora); <code>$gte</code> = maior ou igual (borda dentro).</li>
+  <li><code>$lt</code> = menor que; <code>$lte</code> = menor ou igual. O <code>e</code> final é o "ou igual".</li>
+  <li>Todos ficam <strong>dentro das chaves do campo</strong>: <code>{ idade: { $gt: 30 } }</code>.</li>
+  <li>Faixa = dois operadores no mesmo objeto, separados por vírgula: <code>{ $gte: 25, $lte: 34 }</code>. Não existe <code>$between</code>.</li>
+  <li>Faixa impossível devolve lista vazia, sem erro.</li>
+  <li>Os operadores só comparam valores <strong>do mesmo tipo</strong>: <code>$gt: "30"</code> num campo numérico devolve nada, silenciosamente.</li>
+  <li>Texto também tem ordem alfabética: <code>{ nome: { $gte: "C" } }</code> funciona. Maiúsculas e acentos têm regras próprias.</li>
+  <li><code>5</code> e <code>5.0</code> são o mesmo número; <code>{ $gt: 5 }</code> exclui o preço 5, <code>{ $gte: 5 }</code> inclui.</li>
+  <li>Erros comuns: dois-pontos faltando depois do operador e operador no lugar do campo.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

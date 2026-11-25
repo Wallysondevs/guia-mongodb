@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $in e $nin — um campo, vários valores | Guia MongoDB</title>
+<meta name="description" content="$in e $nin do MongoDB para quem nunca usou banco: filtrar por uma lista de valores aceitos, excluir uma lista, a diferença para $or, listas em tags e os erros reais do mongosh.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$in e $nin</span></h1>
+
+<p class="intro">A <strong>Ana</strong> precisou de uma lista de cidades. O site da lojinha ia fazer uma promoção só para clientes de <strong>São Paulo e Rio de Janeiro</strong>, e ela não queria duas consultas: queria uma, com as duas cidades dentro. Escrever <code>{ cidade: "São Paulo" }</code> traz metade; escrever dois filtros separados obriga a juntar os resultados na mão. O MongoDB tem um operador para exatamente isso: <code>$in</code> (<em>in</em>, "dentro de"), que aceita uma <strong>lista de valores</strong> e devolve os documentos que têm qualquer um deles. E tem o irmão dele, <code>$nin</code> ("não dentro de"), que faz o contrário: devolve quem não tem nenhum da lista. Nesta aula você aprende os dois, vê a saída real e descobre por que o <code>$nin</code> é o campeão de resultados inesperados.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A ideia de "qualquer um destes valores", com a analogia da lista na porta.</li>
+  <li>A anatomia de <code>{ cidade: { $in: ["São Paulo", "Rio de Janeiro"] } }</code>.</li>
+  <li>Como o <code>$in</code> funciona com texto, número e listas dentro do documento.</li>
+  <li>O <code>$nin</code> e a diferença entre "não está na lista" e "não tem o campo".</li>
+  <li>O que acontece com <code>$in</code> de um valor só e com a lista vazia.</li>
+  <li>Quando usar <code>$in</code> e quando o caso pede <code>$or</code>.</li>
+  <li>Que o <code>$in</code> aceita expressão regular, e o que isso resolve.</li>
+  <li>Os três erros reais: texto no lugar de lista, objeto no lugar de lista e operador no nível de cima.</li>
+  <li>Como escolher entre <code>$in</code>, <code>$or</code> e <code>$eq</code>.</li>
+  <li>O custo de uma lista comprida e por que ela não é de graça.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). As caixas "Experimente" rodam no seu navegador a partir do banco padrão: três usuários e três produtos.</p>
+
+<hr>
+
+<h2>1. A ideia: a lista na porta do clube</h2>
+
+<p>Pense na portaria de um clube numa festa com convidados de várias cidades. O porteiro tem uma <strong>folha</strong> com dez nomes. Chega uma pessoa, ele procura o nome na folha: se está lá, entra. Ele não faz dez perguntas ("você é o João? não. você é a Maria? não…") — ele faz <strong>uma</strong> pergunta contra a folha inteira: "seu nome está aqui?".</p>
+
+<p>O <code>$in</code> é essa folha. Você entrega uma <strong>lista</strong> de valores aceitos e o MongoDB testa cada documento contra a lista de uma vez. É diferente de encadear dez igualdades com "ou": o resultado é o mesmo, mas a escrita é uma só, e o banco consegue tratar aquilo como uma consulta única, com um plano só.</p>
+
+<p>O <code>$nin</code> é o mesmo porteiro com a instrução invertida: "quem <strong>não</strong> estiver na folha, entra". E aí aparece a mesma confusão da aula de <code>$ne</code>: quem não tem cidade nenhuma no documento não está na folha — então entra. Guarde esse detalhe; ele volta na seção 5.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na portaria do clube</th><th>No MongoDB</th></tr>
+<tr><td>A folha com dez nomes</td><td>A lista <code>["São Paulo", "Rio de Janeiro"]</code></td></tr>
+<tr><td>"Seu nome está na folha?"</td><td><code>{ cidade: { $in: [ … ] } }</code></td></tr>
+<tr><td>"Seu nome não está na folha?"</td><td><code>{ cidade: { $nin: [ … ] } }</code></td></tr>
+<tr><td>A pessoa que chegou sem documento nenhum</td><td>Documento sem o campo testado</td></tr>
+<tr><td>Dez perguntas separadas, uma por nome</td><td><code>$or</code> com dez filtros</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Lista entre colchetes, sempre</strong>
+<p>O valor do <code>$in</code> e do <code>$nin</code> é <strong>sempre um array</strong> — colchetes, com os valores separados por vírgula. Um valor solto, mesmo entre colchetes de menos, dá erro na hora (seção 9). É a diferença de forma mais importante desta aula.</p>
+</div>
+
+<hr>
+
+<h2>2. O <code>$in</code>: um campo, vários valores aceitos</h2>
+
+<p>A estrutura é a mesma dos operadores que você já conhece: o campo por fora, o objeto de condição por dentro. O que muda é o valor: em vez de um número ou um texto, um <strong>array de valores</strong>.</p>
+
+<pre class="file" data-file="in.js">db.usuarios.find({ cidade: { $in: ["São Paulo", "Rio de Janeiro"] } })</pre>
+
+<dl class="anatomy">
+  <dt>cidade</dt><dd>o <strong>campo</strong> testado, um só. O <code>$in</code> compara <em>este</em> campo com a lista inteira; para testar dois campos diferentes, veja a seção 7.</dd>
+  <dt>{ $in: … }</dt><dd>o <strong>objeto da condição</strong>, com o operador dentro — igual ao <code>$eq</code> e ao <code>$gt</code>.</dd>
+  <dt>$in</dt><dd>o operador <em>in</em>: "está dentro desta lista". O cifrão faz parte do nome.</dd>
+  <dt>[ … ]</dt><dd>os <strong>colchetes</strong> delimitam a lista de valores aceitos. Sem eles, o servidor responde <code>$in needs an array</code> (seção 9, Erro 1).</dd>
+  <dt>"São Paulo"</dt><dd>o <strong>primeiro valor aceito</strong>, com aspas porque é texto.</dd>
+  <dt>,</dt><dd>a <strong>vírgula</strong> que separa um valor do outro dentro da lista. Esquecê-la é erro de sintaxe.</dd>
+  <dt>"Rio de Janeiro"</dt><dd>o <strong>segundo valor aceito</strong>. Podem ser dois, três, cinquenta — a lista não tem limite prático, mas tem custo (seção 10).</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find({ cidade: { $in: ["São Paulo", "Rio de Janeiro"] } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Os três, porque os três moram numa das duas cidades. Repare no que o <code>$in</code> <strong>não</strong> faz: ele não devolve "os de São Paulo, depois os do Rio". A ordem da lista <em>não</em> ordena o resultado — quem ordena é o <code>sort()</code> (aula <a href="sort.html">sort()</a>). O <code>$in</code> só responde "este valor está na lista?" para cada documento.</p>
+
+<p>Com uma cidade só na lista, o resultado é o mesmo do <code>$eq</code> — e isso é útil quando a lista vem de uma variável que pode ter um item ou dez:</p>
+
+<pre class="term">loja> db.usuarios.find({ cidade: { $in: ["São Paulo"] } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja> db.usuarios.find({ cidade: { $in: [] } })
+
+loja></pre>
+
+<p>A lista vazia é o caso extremo: <code>$in: []</code> não aceita valor nenhum, então nenhum documento passa. Devolve lista vazia, sem erro. É um jeito seguro de escrever código que monta a lista em tempo de execução — se o usuário do site não marcou nenhuma cidade, o resultado é "nada", e não "tudo".</p>
+
+<div class="trymongosh" data-goal="cmd:\$in\s*: outre:_id: 2 semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo vêm só os paulistas. Use <code>$in</code> para trazer <strong>São Paulo e Rio de Janeiro</strong> na mesma consulta — o Bruno precisa aparecer.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: { $in: ["São Paulo", "Rio de Janeiro"] } })</pre>
+</div>
+
+<hr>
+
+<h2>3. Números e listas dentro do documento</h2>
+
+<p>O <code>$in</code> não é só para texto. Com números, ele substitui vários <code>$eq</code> ligados por "ou":</p>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $in: [25, 34] } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Bruno (34) e Carla (25), na ordem em que estão na coleção — e não na ordem da lista, que começava com 25. De novo: o <code>$in</code> não ordena nada.</p>
+
+<p>O caso mais interessante é quando o <strong>campo é uma lista</strong>. Cada usuário tem <code>tags</code>, um array de interesses. O que significa perguntar <code>{ tags: { $in: ["dev"] } }</code>? Significa: "algum item da lista do documento está na lista que eu passei?".</p>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $in: ["dev"] } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja> db.usuarios.find({ tags: { $in: ["dev", "design"] } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>No primeiro, Ana e Bruno (os dois têm <code>dev</code>). No segundo, os três, porque a Carla tem <code>design</code>. O <code>$in</code> funciona como um "contém <em>algum</em> destes itens" — e é por isso que ele é tão usado em sistemas de etiqueta: um produto pode ter várias tags, e você quer os que têm pelo menos uma das tags escolhidas.</p>
+
+<p>Para "contém <strong>todos</strong> estes itens" existe <code>$all</code> (aula <a href="op-size-all.html">$size e $all</a>), e para "contém exatamente esta lista, nesta ordem" existe o <code>$eq</code> com array (aula <a href="op-igual.html">$eq e $ne</a>, seção 7). Três perguntas parecidas, três operadores diferentes.</p>
+
+<hr>
+
+<h2>4. O <code>$nin</code>: nenhum destes valores</h2>
+
+<p>O <code>$nin</code> (<em>not in</em>) inverte o teste: o documento passa se o campo <strong>não</strong> tiver nenhum dos valores da lista. A forma é idêntica — só muda o nome do operador.</p>
+
+<pre class="file" data-file="nin.js">db.usuarios.find({ cidade: { $nin: ["São Paulo"] } })</pre>
+
+<dl class="anatomy">
+  <dt>cidade</dt><dd>o campo testado. Se o documento <strong>não tiver</strong> esse campo, ele também passa — o mesmo comportamento do <code>$ne</code>.</dd>
+  <dt>{ $nin: … }</dt><dd>o objeto da condição, no mesmo lugar de sempre: dentro das chaves do campo.</dd>
+  <dt>$nin</dt><dd>o operador <em>not in</em>: "não está dentro desta lista".</dd>
+  <dt>[ … ]</dt><dd>a <strong>lista de valores proibidos</strong>. O documento é rejeitado se o campo casar com <em>qualquer um</em> deles.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ cidade: { $nin: ["São Paulo"] } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja> db.produtos.find({ categoria: { $nin: ["casa"] } })
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  }
+]
+loja></pre>
+
+<p>Uma cidade proibida, um usuário de fora; uma categoria proibida, um produto de fora. É a leitura direta do operador. Com <strong>duas</strong> cidades proibidas, quem mora em qualquer uma delas já é rejeitado:</p>
+
+<pre class="file" data-file="file-teste.js">// ninguém de São Paulo nem do Rio
+db.usuarios.find({ cidade: { $nin: ["São Paulo", "Rio de Janeiro"] } })</pre>
+
+<p>Nesta coleção, esse filtro devolve uma lista vazia — todos moram numa das duas. Faz sentido: é a pergunta "quem mora em outra cidade?" numa base em que ninguém mora.</p>
+
+<div class="trymongosh" data-goal="cmd:\$nin\s*: outre:^\[\s*\{\s*_id: 2, semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo vêm os paulistas. Troque o operador para trazer <strong>quem não mora em São Paulo</strong>, usando <code>$nin</code> com uma lista.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: { $in: ["São Paulo"] } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: { $nin: ["São Paulo"] } })</pre>
+</div>
+
+<hr>
+
+<h2>5. A pegadinha: campo ausente passa no <code>$nin</code></h2>
+
+<p>Aqui está o motivo de o <code>$nin</code> ser o campeão de resultados inesperados. Só a Ana tem o campo <code>vip</code>. O Bruno e a Carla não têm. Agora pergunte "quem não é vip?", com a lista de valores proibidos contendo <code>true</code>:</p>
+
+<pre class="term">loja> db.usuarios.find({ vip: { $nin: [true] } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Bruno e Carla, como no <code>$ne</code>. O motivo é o mesmo: "o valor do campo não está na lista" é uma frase <strong>verdadeira</strong> para um documento que nem tem o campo. Não há valor nenhum para estar na lista, logo nada casa, logo o documento passa.</p>
+
+<p>Isso é coerente com o resto do MongoDB (campo ausente não casa com igualdade nenhuma), mas é fácil de esquecer do lado do <code>$nin</code>. Se a sua intenção é <em>"tem o campo e ele não está na lista"</em>, acrescente <code>$exists</code> no mesmo objeto:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>Pergunta</th><th>Quem entra</th></tr>
+<tr><td><code>{ vip: { $in: [true] } }</code></td><td>é vip</td><td>Ana</td></tr>
+<tr><td><code>{ vip: { $nin: [true] } }</code></td><td>não é vip (ou nem tem o campo)</td><td>Bruno, Carla</td></tr>
+<tr><td><code>{ vip: { $nin: [true], $exists: true } }</code></td><td>tem o campo e ele não é <code>true</code></td><td>ninguém, nesta coleção</td></tr>
+<tr><td><code>{ vip: { $exists: false } }</code></td><td>não tem o campo</td><td>Bruno, Carla</td></tr>
+</table>
+</div>
+
+<p>A terceira linha é a que salva relatórios: ela exclui os documentos sem o campo e responde só sobre quem tem o dado. A quarta é o oposto exato — "quem não tem o campo" (aula <a href="op-exists.html">$exists</a>). Saber distinguir "não é verdadeiro" de "não tem a informação" é metade do trabalho de quem cuida de dados.</p>
+
+<hr>
+
+<h2>6. <code>$in</code> × <code>$or</code>: qual usar</h2>
+
+<p>Dá para escrever a mesma pergunta com <code>$or</code> (aula <a href="op-and-or.html">$and e $or</a>), repetindo o campo em cada filtro:</p>
+
+<pre class="file" data-file="in-ou-or.js">// com $in: uma condição, uma lista
+db.usuarios.find({ cidade: { $in: ["São Paulo", "Rio de Janeiro"] } })
+
+// com $or: um filtro por valor, dentro de uma lista de filtros
+db.usuarios.find({ $or: [ { cidade: "São Paulo" }, { cidade: "Rio de Janeiro" } ] })</pre>
+
+<pre class="term">loja> db.usuarios.find({ $or: [ { cidade: "São Paulo" }, { cidade: "Rio de Janeiro" } ] })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Mesmos três documentos. A diferença é de <strong>forma</strong>, e ela decide qual usar:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Use</th><th>Por quê</th></tr>
+<tr><td>Vários valores para o <strong>mesmo</strong> campo</td><td><code>$in</code></td><td>Uma condição só; mais curto e mais fácil de ler</td></tr>
+<tr><td>Valores de <strong>campos diferentes</strong></td><td><code>$or</code></td><td><code>$in</code> testa um campo só</td></tr>
+<tr><td>Cada alternativa tem <strong>vários</strong> campos</td><td><code>$or</code></td><td>Cada item do <code>$or</code> é um filtro completo</td></tr>
+<tr><td>Uma das alternativas é <strong>faixa</strong> (<code>$gt</code>, <code>$lt</code>)</td><td><code>$or</code></td><td><code>$in</code> aceita valores, não operadores</td></tr>
+<tr><td>Alternativa com <strong>expressão regular</strong></td><td>os dois</td><td><code>$in</code> aceita regex na lista (seção 8)</td></tr>
+</table>
+</div>
+
+<p>O caso "cada alternativa tem vários campos" é o que decide de vez. Imagine "clientes de São Paulo com mais de 30 anos <em>ou</em> clientes do Rio com menos de 26". Não há <code>$in</code> que expresse isso: cada lado do "ou" é um filtro com duas condições. É <code>$or</code> com <code>$and</code> dentro.</p>
+
+<hr>
+
+<h2>7. <code>$in</code> com expressão regular</h2>
+
+<p>A lista do <code>$in</code> aceita <strong>expressões regulares</strong>, o que resolve buscas por prefixo sem precisar de dez valores escritos à mão. Uma expressão regular é um padrão de texto: <code>/^A/</code> quer dizer "começa com A".</p>
+
+<pre class="term">loja> db.usuarios.find({ nome: { $in: [/^A/, "Bruno"] } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja></pre>
+
+<p>Ana (porque o nome começa com A) e Bruno (porque está escrito na lista). É uma combinação poderosa, mas com um aviso: expressão regular <strong>não usa índice</strong> na maioria dos casos, então ela percorre os documentos um a um. Com três clientes, instantâneo; com três milhões, lento. A aula <a href="op-regex.html">$regex</a> explica o assunto inteiro.</p>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>As mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala. As duas primeiras são o mesmo erro com valores diferentes; a terceira é de posição.</p>
+
+<div class="cenario">
+<strong>Erro 1 — texto no lugar da lista</strong>
+<p>O tropeço clássico: esquecer os colchetes e passar um valor solto.</p>
+<pre class="file" data-file="errado.js">db.usuarios.find({ cidade: { $in: "São Paulo" } })</pre>
+<pre class="out">Uncaught MongoServerError[BadValue]: $in needs an array</pre>
+<p>"O <code>$in</code> precisa de um array." A mensagem é curta e direta. O servidor não tenta adivinhar que você queria uma lista de um item só: ele exige colchetes. <strong>Como consertar:</strong> <code>{ cidade: { $in: ["São Paulo"] } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — objeto no lugar da lista</strong>
+<p>Aqui a pessoa tentou passar uma condição dentro do <code>$in</code>, achando que ele aceita operadores:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ cidade: { $in: { $eq: "São Paulo" } } })</pre>
+<pre class="out">Uncaught MongoServerError[BadValue]: $in needs an array</pre>
+<p>Mesma mensagem, causa diferente: um objeto não é um array, mesmo que tenha um operador dentro. <strong>Como consertar:</strong> o <code>$in</code> recebe uma lista de <em>valores</em>, não de condições. Se a sua condição é um operador, você não precisa de <code>$in</code> — use o operador direto no campo: <code>{ cidade: { $eq: "São Paulo" } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$in</code> no nível de cima</strong>
+<p>Falta o campo: o operador ficou solto no filtro.</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ $in: ["São Paulo"] })</pre>
+<pre class="out">Uncaught MongoServerError[BadValue]: unknown top level operator: $in. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.</pre>
+<p>"Operador de nível superior desconhecido: <code>$in</code>". Sem o campo, o banco não tem onde procurar o valor. Só operadores de documento (<code>$and</code>, <code>$or</code>, <code>$nor</code>) podem ficar no nível de cima. <strong>Como consertar:</strong> diga o campo — <code>{ cidade: { $in: ["São Paulo"] } }</code>.</p>
+</div>
+
+<hr>
+
+<h2>9. Formas diferentes de dizer "qualquer um destes"</h2>
+
+<pre class="file" data-file="formas.js">// 1) $in: o jeito curto para o mesmo campo
+db.usuarios.find({ cidade: { $in: ["São Paulo", "Rio de Janeiro"] } })
+
+// 2) $or: um filtro por valor
+db.usuarios.find({ $or: [ { cidade: "São Paulo" }, { cidade: "Rio de Janeiro" } ] })
+
+// 3) $nin com a lista complementar: tudo menos as outras cidades
+db.usuarios.find({ cidade: { $nin: ["Campinas", "Santos"] } })</pre>
+
+<p>O terceiro jeito é uma armadilha disfarçada de esperteza. "Tudo menos Campinas e Santos" <strong>não é</strong> o mesmo que "São Paulo ou Rio": se amanhã aparecer um cliente de Curitiba, ele entra no <code>$nin</code> e não entra no <code>$in</code>. Quando a pergunta é "estas cidades", escreva a lista do que você quer; quando é "qualquer coisa menos estas", escreva a lista do que você recusa. As duas são válidas — desde que você saiba qual fez.</p>
+
+<hr>
+
+<h2>10. O custo de uma lista comprida</h2>
+
+<p>O <code>$in</code> parece mágica, mas ele é uma comparação por documento: para cada documento, o servidor testa o valor contra os itens da lista. Com dois itens, é quase de graça; com <strong>milhares</strong> de itens, começa a pesar — e o MongoDB tem limite de tamanho de documento (16 MB) que também vale para o filtro.</p>
+
+<p>Se a sua lista sai de outra coleção ("os <code>_id</code> dos clientes que compraram em janeiro"), o caminho recomendado é diferente: uma agregação com <code>$lookup</code>, que junta as duas coleções no servidor, em vez de trazer milhares de identificadores para o seu programa e devolvê-los numa lista gigante. A aula <a href="aggregate.html">aggregate()</a> mostra o caminho; para o tamanho da lojinha da Ana, o <code>$in</code> resolve com folga.</p>
+
+<p>Um detalhe de desempenho que vale desde já: com <strong>índice</strong> no campo, o <code>$in</code> pode usar o índice e fazer várias buscas pontuais em vez de varrer a coleção. Sem índice, ele varre. É a mesma história do <code>find()</code> — o índice é o que transforma "procurar em tudo" em "ir direto no lugar".</p>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>O que devolve nesta coleção</th></tr>
+<tr><td><code>{ cidade: { $in: ["São Paulo","Rio de Janeiro"] } }</code></td><td>Ana, Bruno, Carla</td></tr>
+<tr><td><code>{ cidade: { $in: ["São Paulo"] } }</code></td><td>Ana, Carla</td></tr>
+<tr><td><code>{ cidade: { $in: [] } }</code></td><td>nada — lista vazia não aceita valor</td></tr>
+<tr><td><code>{ idade: { $in: [25, 34] } }</code></td><td>Bruno, Carla</td></tr>
+<tr><td><code>{ tags: { $in: ["dev"] } }</code></td><td>Ana, Bruno — o array contém o item</td></tr>
+<tr><td><code>{ tags: { $in: ["dev","design"] } }</code></td><td>Ana, Bruno, Carla</td></tr>
+<tr><td><code>{ nome: { $in: [/^A/, "Bruno"] } }</code></td><td>Ana, Bruno — regex na lista</td></tr>
+<tr><td><code>{ cidade: { $nin: ["São Paulo"] } }</code></td><td>Bruno</td></tr>
+<tr><td><code>{ categoria: { $nin: ["casa"] } }</code></td><td>Camiseta</td></tr>
+<tr><td><code>{ vip: { $nin: [true] } }</code></td><td>Bruno, Carla — inclui quem não tem o campo</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem</th><th>Causa provável</th></tr>
+<tr><td><code>MongoServerError[BadValue]: $in needs an array</code></td><td>Valor solto ou objeto dentro do <code>$in</code>: use <code>[ … ]</code></td></tr>
+<tr><td><code>unknown top level operator: $in</code></td><td>Faltou o campo antes: <code>{ campo: { $in: … } }</code></td></tr>
+<tr><td>Lista vazia com <code>$nin</code></td><td>Não é erro: alguém tem o valor proibido, ou o campo não existe</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>{ cidade: { $in: ["São Paulo", "Rio de Janeiro"] } }</code> devolve?</p><label><input type="radio" name="q1"> só quem mora nas duas cidades</label><label><input type="radio" name="q1"> quem mora em qualquer uma das duas cidades</label><label><input type="radio" name="q1"> quem não mora em nenhuma das duas</label><label><input type="radio" name="q1"> dá erro, porque cidade não é lista</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual é a diferença entre <code>$in</code> e <code>$nin</code>?</p><label><input type="radio" name="q2"> <code>$in</code> é para número e <code>$nin</code> é para texto</label><label><input type="radio" name="q2"> <code>$nin</code> é mais lento e devolve em outra ordem</label><label><input type="radio" name="q2"> <code>$in</code> aceita valores da lista; <code>$nin</code> rejeita documentos que tenham qualquer um deles</label><label><input type="radio" name="q2"> nenhuma: são sinônimos</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Você quer "quem mora em São Paulo OU tem menos de 26 anos". Qual filtro?</p><label><input type="radio" name="q3"> <code>{ $or: [ { cidade: "São Paulo" }, { idade: { $lt: 26 } } ] }</code></label><label><input type="radio" name="q3"> <code>{ cidade: { $in: ["São Paulo"] }, idade: { $lt: 26 } }</code></label><label><input type="radio" name="q3"> <code>{ cidade: { $nin: ["São Paulo"] } }</code></label><label><input type="radio" name="q3"> <code>{ $in: ["São Paulo", 26] }</code></label></div>
+
+<div class="exercise"><h3>Complete o filtro</h3><p>Traga os produtos das categorias <code>casa</code> e <code>roupa</code> numa consulta só:</p><div class="ex-code">db.produtos.find({ categoria: { <input data-answer="$in" aria-label="operador de lista">: ["casa", "roupa"] } })</div></div>
+
+<div class="trymongosh" data-goal="cmd:\$nin\s*: outre:nome: 'Camiseta' semerro">
+<p class="try-task"><strong>Missão final:</strong> abaixo vêm os dois produtos de <code>casa</code>. Troque o filtro para trazer <strong>todos menos os de casa</strong>, usando <code>$nin</code> — a tela deve mostrar a Camiseta.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ categoria: "casa" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({ categoria: { $nin: ["casa"] } })</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$in</code> recebe <strong>uma lista</strong> de valores aceitos e devolve os documentos que têm qualquer um deles.</li>
+  <li><code>$nin</code> recebe uma lista de valores proibidos e devolve quem não tem nenhum deles.</li>
+  <li>O valor é <strong>sempre um array</strong>: <code>$in: "São Paulo"</code> dá <code>$in needs an array</code>.</li>
+  <li>Quando o campo é uma lista (como <code>tags</code>), o <code>$in</code> pergunta "contém algum destes itens?".</li>
+  <li>Campo ausente passa no <code>$nin</code>; junte <code>$exists: true</code> quando quiser só quem tem o campo.</li>
+  <li><code>$in: []</code> devolve lista vazia; <code>$in</code> com um item equivale ao <code>$eq</code>.</li>
+  <li>Para o mesmo campo, <code>$in</code> é mais curto que <code>$or</code>; para campos diferentes, use <code>$or</code>.</li>
+  <li>O <code>$in</code> não ordena o resultado pela ordem da lista — quem ordena é o <code>sort()</code>.</li>
+  <li>Listas curtas são baratas; listas de milhares de itens pedem agregação com <code>$lookup</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $and e $or — combinando condições | Guia MongoDB</title>
+<meta name="description" content="$and e $or do MongoDB explicados do zero: quando o E já vem de graça, quando o $and é obrigatório, como aninhar condições, a chave repetida que some e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$and e $or</span></h1>
+
+<p class="intro">A <strong>Ana</strong> chegou na pergunta que toda loja faz: <em>"quem são os clientes que moram em São Paulo <strong>e</strong> têm mais de 26 anos?"</em> — e, logo depois, a versão com "ou": <em>"quem mora no Rio <strong>ou</strong> tem menos de 26?"</em>. Até aqui você combinou condições com a vírgula dentro do filtro, e isso sempre quis dizer "E". Mas o "OU" não tem vírgula que resolva, e o "E" às vezes precisa ser escrito por extenso. Para esses dois casos existem <code>$and</code> e <code>$or</code>, os operadores que recebem uma <strong>lista de filtros</strong> em vez de um valor. Nesta aula você aprende quando o "E" já vem de graça, quando o <code>$and</code> é obrigatório, como aninhar um dentro do outro e por que a chave repetida no mesmo objeto é o erro mais silencioso de todos.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A diferença entre "E" e "OU" com exemplos do dia a dia da loja.</li>
+  <li>Que a vírgula dentro do filtro já significa "E" — e quando ela não basta.</li>
+  <li>O caso em que <code>$and</code> é <strong>obrigatório</strong>: duas condições no mesmo campo.</li>
+  <li>A anatomia de <code>{ $or: [ … ] }</code>, com a lista de filtros.</li>
+  <li>Como usar faixas e <code>$in</code> dentro de um <code>$or</code>.</li>
+  <li>Como aninhar <code>$and</code> dentro de <code>$or</code> (e o contrário).</li>
+  <li>A pegadinha da chave repetida: o filtro que desaparece sem aviso.</li>
+  <li>Por que um documento que casa com duas condições do <code>$or</code> aparece uma vez só.</li>
+  <li>Os três erros reais: <code>$or</code> com objeto, lista vazia e operador inventado.</li>
+  <li>Quando usar <code>$or</code>, <code>$in</code> ou a vírgula do "E".</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). As caixas "Experimente" rodam no seu navegador a partir do banco padrão: Ana (28, São Paulo, vip), Bruno (34, Rio) e Carla (25, São Paulo).</p>
+
+<hr>
+
+<h2>1. A ideia: a portaria com duas regras</h2>
+
+<p>Volte à portaria do clube. O segurança recebe duas instruções diferentes na mesma noite. Na primeira: <em>"só entra quem tem <strong>convite</strong> E está <strong>de terno</strong>"</em>. Quem tem convite mas está de bermuda fica de fora; quem está de terno mas não tem convite também. Para entrar, é preciso satisfazer <strong>as duas</strong> coisas. Na segunda instrução: <em>"entra quem tem <strong>convite</strong> OU quem é <strong>sócio</strong>"</em>. Aí basta uma: o sócio sem convite entra, o convidado sem carteirinha entra, e o sócio com convite entra também (e entra uma vez só, não duas).</p>
+
+<p>Essa é a diferença entre o "E" e o "OU" — e ela não é um detalhe de lógica: é a diferença entre uma lista de dez pessoas e uma de trezentas. O "E" <strong>restringe</strong>: cada condição a mais tira gente da lista. O "OU" <strong>amplia</strong>: cada alternativa a mais acrescenta gente. Trocar um pelo outro por engano é o erro de filtro mais comum em relatório — e o resultado parece plausível, o que o torna pior.</p>
+
+<p>No MongoDB, o "E" tem duas formas. A mais comum é a <strong>vírgula</strong> dentro do objeto de filtro: <code>{ cidade: "São Paulo", idade: 28 }</code> já quer dizer "as duas". A forma por extenso é <code>$and</code>, que recebe uma <strong>lista</strong> de filtros e exige todos. E o "OU" só tem uma forma: <code>$or</code>, também com uma lista de filtros, exigindo pelo menos um.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na portaria</th><th>No MongoDB</th></tr>
+<tr><td>"convite E terno"</td><td><code>{ convite: true, terno: true }</code> ou <code>{ $and: [ … ] }</code></td></tr>
+<tr><td>"convite OU sócio"</td><td><code>{ $or: [ { convite: true }, { socio: true } ] }</code></td></tr>
+<tr><td>A lista de exigências (todas valem)</td><td>O array dentro de <code>$and</code></td></tr>
+<tr><td>A lista de alternativas (basta uma)</td><td>O array dentro de <code>$or</code></td></tr>
+<tr><td>Quem satisfaz as duas alternativas ao mesmo tempo</td><td>Aparece <strong>uma vez</strong> no resultado</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Lista de filtros, não lista de valores</strong>
+<p>Dentro de <code>$and</code> e <code>$or</code> vão <strong>filtros completos</strong>, cada um com suas chaves: <code>[ { cidade: "São Paulo" }, { idade: { $lt: 26 } } ]</code>. Isso é diferente do <code>$in</code>, que recebe uma lista de <em>valores</em> de um único campo (aula <a href="op-in.html">$in e $nin</a>). Confundir os dois é o tropeço número um.</p>
+</div>
+
+<hr>
+
+<h2>2. O "E" que já vem de graça</h2>
+
+<p>Antes de escrever <code>$and</code>, vale lembrar: na maioria dos casos você não precisa dele. Duas chaves no mesmo objeto já significam "as duas condições".</p>
+
+<pre class="file" data-file="e-com-virgula.js">db.usuarios.find({ cidade: "São Paulo", idade: 28 })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find({ cidade: "São Paulo", idade: 28 })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+loja></pre>
+
+<p>Só a Ana: a Carla também é de São Paulo, mas tem 25 anos. A vírgula fez o trabalho do "E" sem precisar de operador nenhum. A mesma consulta escrita com <code>$and</code> dá o mesmo resultado, com mais cerimônia:</p>
+
+<pre class="term">loja> db.usuarios.find({ $and: [ { cidade: "São Paulo" }, { idade: 28 } ] })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+loja></pre>
+
+<p>Então quando o <code>$and</code> é necessário? Em três situações concretas, que a próxima seção mostra.</p>
+
+<hr>
+
+<h2>3. <code>$and</code>: quando a lista é a única saída</h2>
+
+<p>O caso mais importante é o das <strong>duas condições no mesmo campo</strong>. Em JavaScript, um objeto não pode ter a mesma chave duas vezes: <code>{ idade: { $gt: 20 }, idade: { $lt: 26 } }</code> fica com a segunda e <strong>descarta a primeira</strong>, sem aviso. Para testar o mesmo campo duas vezes, você precisa de dois objetos separados — e é aí que o <code>$and</code> entra.</p>
+
+<pre class="file" data-file="and.js">db.usuarios.find({ $and: [ { idade: { $gte: 25 } }, { idade: { $lte: 28 } } ] })</pre>
+
+<dl class="anatomy">
+  <dt>$and</dt><dd>o operador <em>and</em> ("e"). Ele fica no <strong>nível de cima</strong> do filtro, como chave — é um operador de documento, e não de campo.</dd>
+  <dt>[ … ]</dt><dd>a <strong>lista de filtros</strong>. Cada item é um filtro completo, com as próprias chaves. A lista precisa ter pelo menos um item; vazia, dá erro (seção 9).</dd>
+  <dt>{ idade: { $gte: 25 } }</dt><dd>o <strong>primeiro filtro</strong>: idade maior ou igual a 25.</dd>
+  <dt>,</dt><dd>separa um filtro do outro dentro da lista. Sem a vírgula, é erro de sintaxe.</dd>
+  <dt>{ idade: { $lte: 28 } }</dt><dd>o <strong>segundo filtro</strong>, no mesmo campo. Como estão em objetos diferentes, as duas condições convivem — e o documento só passa se as duas valerem.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ $and: [ { idade: { $gte: 25 } }, { idade: { $lte: 28 } } ] })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Ana e Carla, a faixa fechada [25, 28]. Repare que este mesmo resultado se obtém com dois operadores no mesmo objeto — <code>{ idade: { $gte: 25, $lte: 28 } }</code>, da aula <a href="op-numeros.html">$gt, $gte, $lt e $lte</a> — e essa é a forma mais curta. O <code>$and</code> brilha quando as duas condições no mesmo campo usam <strong>operadores diferentes que não se combinam</strong> num objeto só, ou quando cada lado é um filtro com várias chaves.</p>
+
+<p>As outras duas situações em que o <code>$and</code> é útil:</p>
+
+<ul>
+  <li><strong>Deixar a lista explícita para quem lê.</strong> Num filtro de dez condições, uma lista nomeada pode ser mais clara que dez chaves soltas — principalmente quando o filtro é montado por um programa, que vai empilhando condições numa array.</li>
+  <li><strong>Combinar com <code>$or</code> dentro.</strong> <code>$and: [ { $or: [ … ] }, { … } ]</code> é a forma de dizer "isto <strong>e</strong> (aquilo <strong>ou</strong> aqueloutro)". A seção 6 mostra o exemplo.</li>
+</ul>
+
+<div class="trymongosh" data-goal="cmd:\$and outre:nome: 'Ana' semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo vêm os dois paulistas. Use <code>$and</code> com dois filtros para trazer <strong>só quem é de São Paulo e tem mais de 26 anos</strong> — a resposta é a Ana.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ $and: [ { cidade: "São Paulo" }, { idade: { $gt: 26 } } ] })</pre>
+</div>
+
+<hr>
+
+<h2>4. <code>$or</code>: basta uma condição</h2>
+
+<p>O <code>$or</code> (<em>or</em>, "ou") recebe uma lista de filtros e devolve os documentos que passam em <strong>pelo menos um</strong> deles. A forma é a mesma do <code>$and</code> — a diferença está no que acontece quando só um lado vale.</p>
+
+<pre class="file" data-file="or.js">db.usuarios.find({ $or: [ { cidade: "Rio de Janeiro" }, { idade: { $lt: 26 } } ] })</pre>
+
+<dl class="anatomy">
+  <dt>$or</dt><dd>o operador <em>or</em> ("ou"), no nível de cima do filtro. Também é operador de documento: ele não fica dentro de um campo.</dd>
+  <dt>[ … ]</dt><dd>a <strong>lista de alternativas</strong>. Cada item é um filtro completo. A lista não pode ser vazia: <code>$or: []</code> dá erro.</dd>
+  <dt>{ cidade: "Rio de Janeiro" }</dt><dd>a <strong>primeira alternativa</strong>: mora no Rio. Quem casa com ela entra, mesmo que falhe na seguinte.</dd>
+  <dt>{ idade: { $lt: 26 } }</dt><dd>a <strong>segunda alternativa</strong>: tem menos de 26 anos. Quem casa com ela entra, mesmo morando em São Paulo.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ $or: [ { cidade: "Rio de Janeiro" }, { idade: { $lt: 26 } } ] })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Bruno entra pela cidade; Carla entra pela idade; Ana não entra por nenhuma das duas (é de São Paulo e tem 28). Cada documento foi testado contra as duas alternativas, e bastou uma. Note que o resultado <strong>não</strong> está agrupado por alternativa: a ordem é a da coleção, não a da sua lista.</p>
+
+<p>O <code>$or</code> aceita qualquer filtro dentro, inclusive operadores que você já conhece:</p>
+
+<pre class="term">loja> db.usuarios.find({ $or: [ { idade: 25 }, { idade: 34 } ] })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Duas igualdades no mesmo campo, dentro de um <code>$or</code>. Funciona — mas é exatamente o caso em que o <code>$in</code> é melhor: <code>{ idade: { $in: [25, 34] } }</code> diz a mesma coisa com menos cerimônia. Regra prática: <strong>mesmo campo, vários valores → <code>$in</code>; alternativas com campos ou operadores diferentes → <code>$or</code></strong>.</p>
+
+<div class="trymongosh" data-goal="cmd:\$or outre:_id: 2 semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo vêm os paulistas. Use <code>$or</code> para trazer <strong>quem mora no Rio OU tem menos de 26 anos</strong> — o Bruno precisa aparecer.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ $or: [ { cidade: "Rio de Janeiro" }, { idade: { $lt: 26 } } ] })</pre>
+</div>
+
+<hr>
+
+<h2>5. Faixas e listas dentro do <code>$or</code></h2>
+
+<p>Como cada item da lista é um filtro completo, você pode usar qualquer operador dentro dele: <code>$gt</code>, <code>$in</code>, <code>$in</code> com expressão regular, e até um filtro vazio. Alguns exemplos reais:</p>
+
+<pre class="file" data-file="or-composto.js">// quem é vip OU tem menos de 26 anos
+db.usuarios.find({ $or: [ { vip: true }, { idade: { $lt: 26 } } ] })
+
+// quem mora em qualquer uma destas cidades OU tem a tag dev
+db.usuarios.find({ $or: [ { cidade: { $in: ["São Paulo"] } }, { tags: "dev" } ] })</pre>
+
+<pre class="term">loja> db.usuarios.find({ $or: [ { vip: true }, { idade: { $lt: 26 } } ] })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Ana pelo <code>vip</code>, Carla pela idade. E existe um caso curioso que vale conhecer: um filtro vazio dentro do <code>$or</code> casa com <strong>todo mundo</strong>, porque "nenhuma condição" é sempre verdadeiro. O resultado é a coleção inteira, e isso pode ser usado de propósito (para ligar ou desligar um filtro em tempo de execução) ou por acidente (quando uma variável chega vazia).</p>
+
+<pre class="term">loja> db.usuarios.find({ $or: [ {}, { cidade: "Curitiba" } ] })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<hr>
+
+<h2>6. Aninhando: um dentro do outro</h2>
+
+<p>Perguntas de verdade raramente são só "E" ou só "OU". <em>"Quem mora em São Paulo <strong>e</strong> tem menos de 26 anos?"</em> mistura os dois. A solução é aninhar: um operador dentro do outro, como caixas.</p>
+
+<pre class="file" data-file="aninhado.js">db.usuarios.find({ $and: [ { $or: [ { cidade: "São Paulo" } ] }, { idade: { $lt: 26 } } ] })</pre>
+
+<pre class="term">loja> db.usuarios.find({ $and: [ { $or: [ { cidade: "São Paulo" } ] }, { idade: { $lt: 26 } } ] })
+[
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Só a Carla: paulista <em>e</em> com menos de 26. O <code>$or</code> com um item só é bobo de propósito (poderia ser <code>{ cidade: "São Paulo" }</code> direto), mas mostra a estrutura: a lista do <code>$and</code> tem dois filtros, e o primeiro deles é, ele próprio, um <code>$or</code>.</p>
+
+<p>O caminho inverso — <code>$or</code> com <code>$and</code> dentro — é o que resolve a pergunta composta da Ana: <em>"me traz os vip <strong>ou</strong> os paulistas com menos de 26 anos"</em>.</p>
+
+<pre class="file" data-file="vip-ou-jovem.js">db.usuarios.find({ $or: [
+  { vip: true },
+  { $and: [ { cidade: "São Paulo" }, { idade: { $lt: 26 } } ] }
+] })</pre>
+
+<p>Lendo de dentro para fora: o segundo item do <code>$or</code> é um <code>$and</code> com duas condições; o documento precisa ser de São Paulo <strong>e</strong> ter menos de 26 para satisfazer esse item. Depois, o <code>$or</code> aceita quem satisfizer o primeiro item (vip) <strong>ou</strong> o segundo. Nesta coleção, a Ana entra por ser vip e a Carla entra pelo segundo item.</p>
+
+<div class="note">
+<strong>Formate o código com cuidado</strong>
+<p>Filtro aninhado numa linha só é ilegível. Quebre em linhas, um filtro por linha, e alinhe os colchetes. O <code>mongosh</code> aceita várias linhas: ele mostra <code>...</code> até você fechar os parênteses. O banco não se importa com espaço nenhum — quem lê o código, sim.</p>
+</div>
+
+<div class="trymongosh" data-goal="cmd:\$or cmd:\$and outre:_id: 3,\s*nome: 'Carla' semerro">
+<p class="try-task"><strong>Missão final:</strong> abaixo vem só a Ana. Monte a pergunta composta <strong>vip OU (de São Paulo E com menos de 26 anos)</strong> — a Carla precisa entrar pela segunda condição.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ vip: true })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ $or: [ { vip: true }, { $and: [ { cidade: "São Paulo" }, { idade: { $lt: 26 } } ] } ] })</pre>
+</div>
+
+<hr>
+
+<h2>7. A pegadinha da chave repetida</h2>
+
+<p>Este é o erro mais silencioso desta aula, e ele não tem mensagem nenhuma. Em JavaScript, um objeto é um conjunto de chaves <strong>únicas</strong>: se você escrever a mesma chave duas vezes, a segunda vence e a primeira é descartada. O <code>mongosh</code> não reclama — ele só usa o que sobrou.</p>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $gt: 20 }, idade: { $lt: 26 } })
+[
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Parece a faixa (20, 26) — e o resultado até engana, porque a Carla satisfaz as duas condições. Mas o filtro que o banco recebeu foi <strong>só</strong> <code>{ idade: { $lt: 26 } }</code>: a condição <code>$gt: 20</code> sumiu no caminho. Se houvesse um cliente de 18 anos, ele apareceria — e ninguém entenderia por quê.</p>
+
+<p>A prova de que o primeiro pedaço desapareceu está na resposta com <code>$and</code>, que mantém as duas condições de verdade:</p>
+
+<pre class="term">loja> db.usuarios.find({ $and: [ { idade: { $gt: 20 } }, { idade: { $lt: 26 } } ] })
+[
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Mesma pessoa — porque, nesta coleção, ninguém tem menos de 20. O resultado idêntico é o que torna o erro perigoso: ele só aparece quando entra um dado novo. <strong>A regra é simples: duas condições no mesmo campo exigem <code>$and</code> ou um objeto de operadores com vírgula dentro</strong> (<code>{ idade: { $gt: 20, $lt: 26 } }</code>, que é a forma curta e correta).</p>
+
+<div class="warning">
+<strong>Sempre que repetir um campo, desconfie</strong>
+<p>Se você se pegar escrevendo <code>{ campo: … , campo: … }</code>, pare: a segunda vai apagar a primeira. Escolha entre juntar os operadores no mesmo objeto (<code>{ campo: { $gt: 1, $lt: 9 } }</code>) ou usar <code>$and</code>. O editor pode não avisar, o <code>mongosh</code> não avisa, e o banco faz o que sobrou sem reclamar.</p>
+</div>
+
+<hr>
+
+<h2>8. Documento que casa duas vezes aparece uma vez</h2>
+
+<p>Uma dúvida comum: se um documento satisfaz <strong>duas</strong> alternativas do <code>$or</code>, ele aparece duas vezes no resultado? Não. O <code>$or</code> é um teste de pertinência, como o <code>find()</code> normal: cada documento é avaliado uma vez e entra (ou não) na lista.</p>
+
+<pre class="term">loja> db.usuarios.find({ $or: [ { cidade: "São Paulo" }, { nome: "Ana" } ] })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>A Ana satisfaz as duas alternativas (é de São Paulo <em>e</em> se chama Ana) e aparece <strong>uma vez</strong>. A Carla satisfaz só a primeira. É a diferença entre um filtro e uma junção: o <code>$or</code> não duplica documentos, e você não precisa de "distinct" para limpar a lista.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala. Todas vêm do servidor, e todas apontam para o formato da lista.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$or</code> com objeto em vez de lista</strong>
+<p>Acontece quando há só uma condição e a pessoa "economiza" os colchetes:</p>
+<pre class="file" data-file="errado.js">db.usuarios.find({ $or: { cidade: "São Paulo" } })</pre>
+<pre class="out">Uncaught MongoServerError[BadValue]: $or argument must be an array</pre>
+<p>"O argumento do <code>$or</code> tem de ser um array." Um objeto com uma condição dentro não é uma lista de filtros. <strong>Como consertar:</strong> ponha colchetes — <code>{ $or: [ { cidade: "São Paulo" } ] }</code>. E, se é uma condição só, o <code>$or</code> nem é necessário: <code>{ cidade: "São Paulo" }</code> resolve.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — lista vazia</strong>
+<p>Este aparece quando um programa monta a lista de alternativas e nenhuma é adicionada:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ $or: [] })</pre>
+<pre class="out">Uncaught MongoServerError[BadValue]: $or argument must be a non-empty array</pre>
+<p>"O argumento do <code>$or</code> tem de ser um array <strong>não vazio</strong>." Faz sentido: um "ou" sem nenhuma alternativa não é uma pergunta. Repare que <code>$in: []</code> é aceito (devolve nada), mas <code>$or: []</code> não — são operadores diferentes, com regras diferentes. <strong>Como consertar:</strong> garanta pelo menos um filtro na lista, ou trate o caso "nenhuma alternativa" no seu programa antes de consultar.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — operador inventado dentro da lista</strong>
+<p>Aqui o problema não é a lista, e sim um item dela:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ $or: [ { cidade: "São Paulo" }, { $foo: 1 } ] })</pre>
+<pre class="out">Uncaught MongoServerError[BadValue]: unknown top level operator: $foo. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.</pre>
+<p>Dentro de cada item da lista vale a mesma regra do filtro normal: no nível de cima, só operadores de documento. <code>$foo</code> não existe e, mesmo que existisse um operador com esse nome, ele teria de estar dentro de um campo. <strong>Como consertar:</strong> use um operador real (a lista completa está na <a href="ref-operadores.html">referência de operadores</a>) e sempre dentro do campo certo.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de combinar condições</h2>
+
+<pre class="file" data-file="formas.js">// E: a vírgula dentro do filtro (o jeito curto)
+db.usuarios.find({ cidade: "São Paulo", idade: 28 })
+
+// E: com $and explícito, útil para o mesmo campo duas vezes
+db.usuarios.find({ idade: { $gt: 20, $lt: 30 } })
+db.usuarios.find({ $and: [ { idade: { $gt: 20 } }, { idade: { $lt: 30 } } ] })
+
+// OU: só existe com $or
+db.usuarios.find({ $or: [ { cidade: "Rio de Janeiro" }, { idade: { $lt: 26 } } ] })
+
+// OU de valores do mesmo campo: $in é mais curto
+db.usuarios.find({ $or: [ { idade: 25 }, { idade: 34 } ] })
+db.usuarios.find({ idade: { $in: [25, 34] } })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Escreva</th><th>Por quê</th></tr>
+<tr><td>Duas condições, campos diferentes</td><td><code>{ a: 1, b: 2 }</code></td><td>A vírgula já é "E"; <code>$and</code> seria cerimônia</td></tr>
+<tr><td>Duas condições, mesmo campo</td><td><code>{ campo: { $gt: 1, $lt: 9 } }</code></td><td>Um objeto de operadores; ou <code>$and</code> se preferir explícito</td></tr>
+<tr><td>Basta uma de várias, mesmo campo</td><td><code>{ campo: { $in: [ … ] } }</code></td><td>Mais curto que <code>$or</code> e o banco otimiza melhor</td></tr>
+<tr><td>Basta uma de várias, com filtros diferentes</td><td><code>{ $or: [ … ] }</code></td><td><code>$in</code> só testa um campo</td></tr>
+<tr><td>"E" com "OU" dentro</td><td><code>{ $and: [ { $or: [ … ] }, … ] }</code></td><td>Aninhamento: caixas dentro de caixas</td></tr>
+<tr><td>Nenhuma das condições</td><td><code>$nor</code> ou <code>$not</code></td><td>Assunto da aula <a href="op-not-nor.html">$not e $nor</a></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>O que devolve nesta coleção</th></tr>
+<tr><td><code>{ cidade: "São Paulo", idade: 28 }</code></td><td>Ana</td></tr>
+<tr><td><code>{ $and: [ { cidade: "São Paulo" }, { idade: 28 } ] }</code></td><td>Ana — o mesmo, por extenso</td></tr>
+<tr><td><code>{ $and: [ { idade: { $gte: 25 } }, { idade: { $lte: 28 } } ] }</code></td><td>Ana, Carla</td></tr>
+<tr><td><code>{ $or: [ { cidade: "Rio de Janeiro" }, { idade: { $lt: 26 } } ] }</code></td><td>Bruno, Carla</td></tr>
+<tr><td><code>{ $or: [ { vip: true }, { idade: { $lt: 26 } } ] }</code></td><td>Ana, Carla</td></tr>
+<tr><td><code>{ $or: [ { idade: 25 }, { idade: 34 } ] }</code></td><td>Bruno, Carla</td></tr>
+<tr><td><code>{ $and: [ { $or: [ { cidade: "São Paulo" } ] }, { idade: { $lt: 26 } } ] }</code></td><td>Carla</td></tr>
+<tr><td><code>{ $or: [ { cidade: "São Paulo" }, { nome: "Ana" } ] }</code></td><td>Ana (uma vez), Carla</td></tr>
+<tr><td><code>{ $or: [ {}, { cidade: "Curitiba" } ] }</code></td><td>os três — filtro vazio casa com tudo</td></tr>
+<tr><td><code>{ idade: { $gt: 20 }, idade: { $lt: 26 } }</code></td><td>Carla, mas o <code>$gt</code> foi <strong>descartado</strong></td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem</th><th>Causa provável</th></tr>
+<tr><td><code>$or argument must be an array</code></td><td>Faltaram os colchetes: <code>$or: { … }</code></td></tr>
+<tr><td><code>$or argument must be a non-empty array</code></td><td><code>$or: []</code> — precisa de pelo menos um filtro</td></tr>
+<tr><td><code>$and argument must be an array</code></td><td>Mesma coisa com <code>$and</code>: vai uma lista de filtros</td></tr>
+<tr><td><code>unknown top level operator: $foo</code></td><td>Operador inexistente (ou fora do campo) dentro da lista</td></tr>
+<tr><td>Resultado maior que o esperado, sem erro</td><td>Chave repetida: o filtro anterior foi descartado</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>{ cidade: "São Paulo", idade: 28 }</code> significa?</p><label><input type="radio" name="q1"> cidade é São Paulo <strong>ou</strong> idade é 28</label><label><input type="radio" name="q1"> cidade é São Paulo <strong>e</strong> idade é 28</label><label><input type="radio" name="q1"> cidade é São Paulo, ignorando a idade</label><label><input type="radio" name="q1"> dá erro: dois campos no mesmo filtro</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Quando o <code>$and</code> é realmente necessário?</p><label><input type="radio" name="q2"> sempre que houver mais de um campo</label><label><input type="radio" name="q2"> quando o filtro tem mais de três condições</label><label><input type="radio" name="q2"> quando você precisa de duas condições no mesmo campo, em objetos separados</label><label><input type="radio" name="q2"> quando a coleção está vazia</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Um documento satisfaz duas alternativas do <code>$or</code>. O que acontece?</p><label><input type="radio" name="q3"> aparece duas vezes no resultado</label><label><input type="radio" name="q3"> é descartado, porque é ambíguo</label><label><input type="radio" name="q3"> dá erro de duplicidade</label><label><input type="radio" name="q3"> aparece uma vez só</label></div>
+
+<div class="exercise"><h3>Complete o filtro</h3><p>Traga quem mora no Rio <strong>ou</strong> tem menos de 26 anos:</p><div class="ex-code">db.usuarios.find({ <input data-answer="$or" aria-label="operador ou">: [ { cidade: "Rio de Janeiro" }, { idade: { $lt: 26 } } ] })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>A <strong>vírgula</strong> dentro do filtro já significa "E": <code>{ cidade: "São Paulo", idade: 28 }</code>.</li>
+  <li><code>$and</code> recebe uma <strong>lista de filtros</strong> e exige todos; é obrigatório quando o mesmo campo aparece duas vezes.</li>
+  <li><code>{ idade: { $gt: 20 }, idade: { $lt: 26 } }</code> perde o primeiro filtro <strong>sem avisar</strong>: a chave repetida é sobrescrita.</li>
+  <li><code>$or</code> recebe uma lista de filtros e exige <strong>pelo menos um</strong>; a lista não pode ser vazia.</li>
+  <li>Dentro de <code>$or</code> e <code>$and</code> vai filtro completo, não valor solto — isso é o <code>$in</code>.</li>
+  <li>Mesmo campo com vários valores: prefira <code>$in</code>; alternativas com campos diferentes: <code>$or</code>.</li>
+  <li>Dá para aninhar: <code>$and</code> com <code>$or</code> dentro e <code>$or</code> com <code>$and</code> dentro.</li>
+  <li>Documento que casa com duas alternativas do <code>$or</code> aparece <strong>uma vez só</strong>.</li>
+  <li>Filtro vazio dentro do <code>$or</code> casa com todos os documentos.</li>
+  <li>Erros comuns: faltar os colchetes, lista vazia e operador inexistente dentro da lista.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

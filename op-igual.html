@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $eq e $ne — igual e diferente | Guia MongoDB</title>
+<meta name="description" content="$eq e $ne do MongoDB explicados para quem nunca usou banco: igualdade escrita por extenso, o diferente que inclui campo ausente, tipo de valor, arrays e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$eq e $ne</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já sabe filtrar com <code>{ cidade: "São Paulo" }</code> e achou isso elegante até o dia em que precisou do contrário: <em>"me traz todo mundo que <strong>não</strong> é de São Paulo"</em>. Ela tentou <code>{ cidade: "Não São Paulo" }</code>, tentou <code>{ cidade: != "São Paulo" }</code> e nada. O motivo é que o filtro que ela conhece é só <strong>metade</strong> da história: <code>{ campo: valor }</code> é um atalho para um operador chamado <code>$eq</code> (de <em>equal</em>, "igual"), e o irmão dele, <code>$ne</code> (de <em>not equal</em>, "não igual"), é quem responde "todo mundo menos esse". Nesta aula você aprende os dois, vê a saída real de cada um e descobre a pegadinha do <code>$ne</code> que faz muita gente contar errado: <strong>documento sem o campo também é "diferente"</strong>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Que <code>{ campo: valor }</code> é um atalho, e qual é o comando completo por trás dele.</li>
+  <li>A anatomia de <code>{ cidade: { $eq: "São Paulo" } }</code>, cifrão por cifrão.</li>
+  <li>Quando vale a pena escrever <code>$eq</code> por extenso e quando ele só atrapalha.</li>
+  <li>O <code>$ne</code>: como pedir "todos, menos os que têm este valor".</li>
+  <li>A pegadinha do campo ausente: por que <code>{ vip: { $ne: true } }</code> traz quem nem tem <code>vip</code>.</li>
+  <li>Por que <code>"28"</code> (texto) e <code>28</code> (número) são valores diferentes para o MongoDB.</li>
+  <li>O que acontece com acento e maiúscula: comparação exata, sem "quase".</li>
+  <li>Como o <code>$eq</code> se comporta quando o campo é uma lista.</li>
+  <li>Os três erros reais: operador no lugar do campo, dois-pontos faltando e vírgula faltando.</li>
+  <li>Como escolher entre o atalho, o <code>$eq</code> e o <code>$ne</code>.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). As caixas "Experimente" rodam no seu navegador, sempre a partir do banco padrão: Ana, Bruno e Carla.</p>
+
+<hr>
+
+<h2>1. A ideia: a lista na porta da festa</h2>
+
+<p>Imagine a porta de uma festa do bairro. O segurança tem uma lista de convidados e duas perguntas diferentes para fazer. A primeira: <em>"o nome Fulano está nesta lista?"</em> — ele procura, acha ou não acha, e libera ou barra. A segunda: <em>"quem <strong>não</strong> está nesta lista?"</em> — e aqui mora o problema, porque essa pergunta só faz sentido se você souber <strong>quem são as pessoas que poderiam estar</strong>. Um nome que ninguém conhece não está na lista; mas ele nem foi convidado para a festa.</p>
+
+<p>O <code>$eq</code> é a primeira pergunta: "este campo é exatamente este valor?". O <code>$ne</code> é a segunda: "este campo é qualquer coisa menos este valor?". A diferença entre os dois parece simétrica, mas não é — e a festa explica por quê. No MongoDB, um documento <strong>sem</strong> o campo também passa no teste do <code>$ne</code>, porque "não tem o valor X" é uma frase verdadeira sobre quem nem tem o campo. É por isso que o <code>$ne</code> costuma devolver <em>mais</em> documentos do que a pessoa espera.</p>
+
+<p>Existe ainda uma terceira peça, que a Ana já usava sem saber o nome: o atalho <code>{ campo: valor }</code>. Ele é <strong>açúcar sintático</strong> — uma escrita mais curta que o MongoDB traduz para <code>$eq</code> antes de executar. Saber disso muda a forma como você lê os filtros dos outros: todo <code>{ cidade: "São Paulo" }</code> que você vê por aí é um <code>$eq</code> disfarçado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na porta da festa</th><th>No MongoDB</th></tr>
+<tr><td>"O Fulano está na lista?"</td><td><code>{ nome: { $eq: "Ana" } }</code></td></tr>
+<tr><td>A mesma pergunta, respondida rápido</td><td><code>{ nome: "Ana" }</code> (o atalho)</td></tr>
+<tr><td>"Quem <em>não</em> é o Fulano?"</td><td><code>{ nome: { $ne: "Ana" } }</code></td></tr>
+<tr><td>A lista de convidados (o campo que existe)</td><td>O campo <code>nome</code> em todo documento</td></tr>
+<tr><td>A pessoa que nem foi convidada (campo ausente)</td><td>Documento sem o campo — e o <code>$ne</code> a inclui</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Operador é palavra que começa com cifrão</strong>
+<p>No MongoDB, tudo o que começa com <code>$</code> é um <strong>operador</strong>: uma palavra que o banco reconhece como instrução, não como nome de campo. Por isso os nomes dos seus campos nunca devem começar com <code>$</code> — e por isso <code>$eq</code> tem de ficar do lado do <em>valor</em>, dentro das chaves do campo.</p>
+</div>
+
+<hr>
+
+<h2>2. O <code>$eq</code>: a igualdade escrita por extenso</h2>
+
+<p>Este é o filtro completo. Ele diz, em três pedaços: "no campo <code>cidade</code>, o valor tem de ser <strong>igual</strong> a <code>São Paulo</code>".</p>
+
+<pre class="file" data-file="eq.js">db.usuarios.find({ cidade: { $eq: "São Paulo" } })</pre>
+
+<dl class="anatomy">
+  <dt>{ }</dt><dd>as <strong>chaves externas</strong> do filtro: o objeto que o <code>find()</code> recebe. Sem elas, o <code>find()</code> reclama que o filtro tem de ser um objeto (aula <a href="find.html">find()</a>, seção 7).</dd>
+  <dt>cidade</dt><dd>o <strong>nome do campo</strong> onde a comparação acontece, escrito exatamente como foi gravado. <code>Cidade</code> com C maiúsculo é outro campo — o MongoDB diferencia maiúsculas de minúsculas nos nomes.</dd>
+  <dt>:</dt><dd>a <strong>ligação</strong> entre o campo e a condição. É dois-pontos, nunca sinal de igual: você está comparando, não atribuindo.</dd>
+  <dt>{ $eq: … }</dt><dd>o <strong>objeto da condição</strong>. As chaves internas existem para separar "o campo" de "o teste". É aqui que o operador mora — não no lugar do campo.</dd>
+  <dt>$eq</dt><dd>o <strong>operador de igualdade</strong> (<em>equal</em>). O cifrão faz parte do nome; sem ele, o MongoDB acharia que você está procurando um campo chamado <code>eq</code>.</dd>
+  <dt>"São Paulo"</dt><dd>o <strong>valor comparado</strong>, com aspas porque é texto, e com o acento escrito do mesmo jeito que foi gravado. A comparação é exata: nem "Sao Paulo", nem "são paulo".</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find({ cidade: { $eq: "São Paulo" } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Ana e Carla, exatamente como no filtro curto. E aqui está a prova de que os dois são a mesma coisa — as duas chamadas, uma depois da outra:</p>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "São Paulo" })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja> db.usuarios.find({ cidade: { $eq: "São Paulo" } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Saídas idênticas. O MongoDB transforma <code>{ cidade: "São Paulo" }</code> em <code>{ cidade: { $eq: "São Paulo" } }</code> internamente — não é "parecido", é <strong>o mesmo filtro</strong>. Guarde isso: quando alguém disser "para igualdade simples, use o atalho", está falando de legibilidade, não de comportamento.</p>
+
+<hr>
+
+<h2>3. Se o atalho faz o mesmo, para que serve o <code>$eq</code>?</h2>
+
+<p>Boa pergunta. Em 90% dos filtros do dia a dia, o atalho é melhor: menos chaves, menos ruído, mais fácil de ler. O <code>$eq</code> aparece quando você precisa ser <strong>explícito</strong> por um destes motivos:</p>
+
+<ul>
+  <li><strong>Combinar operadores no mesmo campo.</strong> Quando já há um <code>$gt</code> ou um <code>$ne</code> na condição, todos precisam estar no mesmo objeto de operadores. Escrever <code>{ idade: { $gte: 25 }, idade: { $eq: 28 } }</code> não funciona (a chave <code>idade</code> repetida some — veja a aula <a href="op-and-or.html">$and e $or</a>); o jeito é <code>{ idade: { $gte: 25, $eq: 28 } }</code>.</li>
+  <li><strong>Deixar a intenção óbvia para quem lê.</strong> Num filtro grande, com dez condições, <code>$eq</code> deixa claro que ali não há nada de esperto — é só igualdade.</li>
+  <li><strong>Dentro de agregações e expressões.</strong> Em <code>$expr</code>, <code>$cond</code> e no <code>$project</code>, <code>$eq</code> é uma <em>expressão</em> que devolve <code>true</code>/<code>false</code>, e ali não existe atalho. É outro uso do mesmo nome, com aula própria em <a href="aggregate.html">aggregate()</a>.</li>
+  <li><strong>Ao traduzir código de outro banco.</strong> Quem vem de SQL chega com <code>WHERE cidade = 'São Paulo'</code> na cabeça; escrever <code>$eq</code> uma vez ajuda a fixar que o MongoDB separa "campo" de "condição".</li>
+</ul>
+
+<p>Fora esses casos, use o atalho. Este guia usa <code>{ campo: valor }</code> sempre que a comparação é simples e reserva o <code>$eq</code> para quando ele é necessário — como nas explicações desta página.</p>
+
+<hr>
+
+<h2>4. O <code>$ne</code>: "todos, menos os que têm este valor"</h2>
+
+<p>Agora o operador que a Ana precisava. O <code>$ne</code> (<em>not equal</em>, "não igual") inverte o teste: o documento passa se o campo <strong>não</strong> tiver aquele valor. A estrutura é idêntica à do <code>$eq</code> — muda só o nome do operador.</p>
+
+<pre class="file" data-file="ne.js">db.usuarios.find({ cidade: { $ne: "São Paulo" } })</pre>
+
+<dl class="anatomy">
+  <dt>cidade</dt><dd>o campo testado. Se o documento não tiver este campo, ele também passa — é a pegadinha da seção 5.</dd>
+  <dt>{ $ne: … }</dt><dd>o objeto da condição, com o operador de diferença dentro. Note que ele fica <strong>no mesmo lugar</strong> do <code>$eq</code>: dentro das chaves do campo.</dd>
+  <dt>$ne</dt><dd>o operador <em>not equal</em>. Ele não é "o contrário de <code>$eq</code>" em todos os sentidos: ele também aceita o campo ausente, o que o <code>$eq</code> nunca faz.</dd>
+  <dt>"São Paulo"</dt><dd>o valor que <strong>não</strong> pode aparecer. Tudo o que for diferente dele passa — inclusive valores de outro tipo, como um número.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ cidade: { $ne: "São Paulo" } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja></pre>
+
+<p>Só o Bruno, o único carioca. A Ana e a Carla ficaram de fora porque o campo delas tem exatamente o valor proibido. Repare que <strong>não houve erro</strong> e a lista não veio com "os outros dois de São Paulo": o <code>$ne</code> é um filtro como qualquer outro, aplicado documento por documento.</p>
+
+<p>Uma consequência prática que vale decorar: <code>$ne</code> é a resposta para "quem <strong>não</strong> é X", e não para "quem é o oposto de X". Se você perguntar "quem não mora em São Paulo" numa base em que todos moram em São Paulo, a resposta é uma <strong>lista vazia</strong> — e está certa.</p>
+
+<div class="trymongosh" data-goal="cmd:\$ne\s*: outre:^\[\s*\{\s*_id: 2, semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo vêm os paulistas. Troque o filtro para trazer <strong>só quem NÃO mora em São Paulo</strong>, usando <code>$ne</code>, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: { $ne: "São Paulo" } })</pre>
+</div>
+
+<hr>
+
+<h2>5. A pegadinha: campo ausente também é "diferente"</h2>
+
+<p>Este é o ponto que separa quem entendeu o <code>$ne</code> de quem só decorou. Na coleção, só a Ana tem o campo <code>vip</code>. O Bruno e a Carla não têm esse campo de jeito nenhum — não é <code>vip: false</code>, é <em>nada</em>. Agora pergunte: "quem não é vip?".</p>
+
+<pre class="term">loja> db.usuarios.find({ vip: { $ne: true } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja> db.usuarios.find({ vip: { $eq: false } })
+loja></pre>
+
+<p>Duas respostas para a mesma pergunta em português, e elas <strong>não</strong> são iguais. O <code>$ne: true</code> devolveu o Bruno e a Carla, porque nenhum dos dois tem o valor <code>true</code>. Já o <code>$eq: false</code> devolveu <strong>nada</strong> (a tela fica em branco, sem erro), porque <code>false</code> é um valor e nenhum documento tem esse valor no campo <code>vip</code>.</p>
+
+<p>É a diferença entre "não tem o crachá de vip" e "tem o crachá escrito não-vip". O MongoDB só sabe o que está gravado. Quem quer tratar ausência de campo tem dois caminhos: <code>$ne</code> (que inclui os ausentes) ou <code>$exists</code> (aula <a href="op-exists.html">$exists</a>), que pergunta especificamente "este campo existe?"</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Documento</th><th><code>{ vip: true }</code></th><th><code>{ vip: false }</code></th><th><code>{ vip: { $ne: true } }</code></th><th><code>{ vip: { $exists: true } }</code></th></tr>
+<tr><td>Ana (<code>vip: true</code>)</td><td>entra</td><td>não</td><td>não</td><td>entra</td></tr>
+<tr><td>Bruno (sem o campo)</td><td>não</td><td>não</td><td><strong>entra</strong></td><td>não</td></tr>
+<tr><td>Carla (sem o campo)</td><td>não</td><td>não</td><td><strong>entra</strong></td><td>não</td></tr>
+</table>
+</div>
+
+<div class="warning">
+<strong>O <code>$ne</code> não é o inverso do <code>$eq</code></strong>
+<p>Nesta coleção os dois até se comportam como inversos: o <code>$eq</code> trouxe 1 documento e o <code>$ne</code> trouxe 2, somando os três. Mas o <code>$ne</code> não é "o complemento" do <code>$eq</code>: ele também aceita os documentos em que o campo nem existe. Num filtro sobre um campo opcional, o <code>$ne</code> pode trazer mais gente do que você esperava — e o <code>$eq</code> nunca traz os ausentes. Quem quer os dois lados bem definidos precisa de <code>$ne</code> com <code>$exists: true</code> de um lado e <code>$exists: false</code> do outro.</p>
+</div>
+
+<hr>
+
+<h2>6. Tipo importa: <code>"28"</code> não é <code>28</code></h2>
+
+<p>O MongoDB compara <strong>valor e tipo</strong>. Um número gravado como número nunca é igual ao mesmo número escrito como texto, mesmo que os caracteres na tela sejam idênticos. A Ana descobriu isso quando colou um filtro de uma planilha:</p>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $eq: "28" } })
+
+loja> db.usuarios.find({ idade: { $eq: 28 } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+loja></pre>
+
+<p>Com aspas, nada; sem aspas, a Ana. O campo <code>idade</code> guarda um <strong>número</strong>, e <code>"28"</code> é um <strong>texto de dois caracteres</strong>. Não é "quase igual": é outro tipo, e a comparação de igualdade exige o mesmo tipo. Vale o mesmo para <code>true</code> (booleano, sem aspas) e para datas, que têm formato próprio.</p>
+
+<p>O acento segue a mesma lógica de exatidão, mas por outro motivo: a comparação é <strong>byte a byte</strong>. <code>"Sao Paulo"</code> não é <code>"São Paulo"</code>, e <code>"são paulo"</code> também não. Se a Ana gravar um cliente com o nome da cidade digitado errado, nenhum filtro trará esse cliente junto com os outros — e não haverá aviso. Comparação exata é rápida e previsível; a busca "parecida" existe, mas é outro assunto (aula <a href="op-regex.html">$regex</a>).</p>
+
+<pre class="term">loja> db.usuarios.find({ cidade: { $eq: "Sao Paulo" } })
+
+loja></pre>
+
+<p>Lista vazia, e o <code>mongosh</code> só pula uma linha. Este é o tipo de erro que não faz barulho: a consulta está sintaticamente perfeita, o banco respondeu rápido, e a resposta está errada. Sempre que um filtro de texto devolver nada, <strong>primeiro desconfie do acento e da maiúscula</strong> — depois do dado.</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Ana' cmd:\$eq:\s*28">
+<p class="try-task"><strong>Missão:</strong> a busca abaixo procura a idade como <strong>texto</strong> e não acha ninguém. Tire as aspas do <code>28</code> (deixe o número) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ idade: { $eq: "28" } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ idade: { $eq: 28 } })</pre>
+</div>
+
+<hr>
+
+<h2>7. Quando o campo é uma lista</h2>
+
+<p>Os campos <code>tags</code> guardam listas: a Ana tem <code>[ 'dev', 'leitura' ]</code>, o Bruno tem <code>[ 'dev', 'musica' ]</code>, a Carla tem <code>[ 'design' ]</code>. O <code>$eq</code> com lista tem dois comportamentos que surpreendem:</p>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $eq: "dev" } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja> db.usuarios.find({ tags: { $eq: ["dev", "leitura"] } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+loja></pre>
+
+<ul>
+  <li>Comparar com um <strong>valor solto</strong> (<code>"dev"</code>) pergunta "a lista <em>contém</em> este item?". Ana e Bruno têm <code>dev</code>; a Carla não.</li>
+  <li>Comparar com uma <strong>lista</strong> (<code>["dev", "leitura"]</code>) pergunta "a lista é <em>exatamente</em> esta, na mesma ordem?". Só a Ana. Se ela tivesse <code>["leitura", "dev"]</code>, não casaria — a ordem faz parte do valor.</li>
+</ul>
+
+<p>Para "contém qualquer um destes itens" existe <code>$in</code> (aula <a href="op-in.html">$in e $nin</a>); para "contém todos", <code>$all</code> (aula <a href="op-size-all.html">$size e $all</a>). O <code>$eq</code> com lista é o caso mais restrito dos três, e é bom saber que ele existe antes de usá-lo por engano.</p>
+
+<hr>
+
+<h2>8. Os dois no mesmo filtro</h2>
+
+<p>Dá para usar <code>$eq</code> e <code>$ne</code> no mesmo campo, e o MongoDB aplica os dois como um "E": o documento precisa satisfazer <em>todas</em> as condições do objeto. Se as duas se contradisserem, o resultado é uma lista vazia — sem erro:</p>
+
+<pre class="term">loja> db.usuarios.find({ nome: { $eq: "Ana", $ne: "Ana" } })
+
+loja> db.usuarios.find({ idade: { $ne: 28 } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>O primeiro comando é uma contradição dita em voz alta ("é a Ana e não é a Ana") e devolve nada — corretamente. O segundo é útil de verdade: "todo mundo que não tem 28 anos".</p>
+
+<p>Repare na diferença entre os dois filtros abaixo, que parecem a mesma coisa e não são:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>Pergunta em português</th><th>Quem entra</th></tr>
+<tr><td><code>{ idade: 28 }</code></td><td>tem 28 anos</td><td>Ana</td></tr>
+<tr><td><code>{ idade: { $ne: 28 } }</code></td><td>não tem 28 anos</td><td>Bruno, Carla</td></tr>
+<tr><td><code>{ idade: { $eq: 28, $ne: 30 } }</code></td><td>tem 28 e não tem 30</td><td>Ana</td></tr>
+<tr><td><code>{ idade: { $gte: 28 } }</code></td><td>tem 28 ou mais</td><td>Ana, Bruno</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala. Duas delas são erros de <strong>sintaxe</strong> (o shell recusa antes de enviar) e uma é erro do <strong>servidor</strong>.</p>
+
+<div class="cenario">
+<strong>Erro 1 — o operador no lugar do campo</strong>
+<p>A Ana entendeu que existe um <code>$eq</code> e escreveu o filtro "ao contrário": o operador por fora e o campo por dentro.</p>
+<pre class="file" data-file="errado.js">db.usuarios.find({ $eq: { cidade: "São Paulo" } })</pre>
+<pre class="out">Uncaught MongoServerError[BadValue]: unknown top level operator: $eq. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.</pre>
+<p>"Operador de nível superior desconhecido: <code>$eq</code>". O MongoDB olha as chaves do filtro e, quando uma delas começa com <code>$</code>, espera um operador <em>de documento</em> — como <code>$and</code> e <code>$or</code>, que vêm na aula <a href="op-and-or.html">$and e $or</a>. <code>$eq</code> não é um deles: ele só vale <strong>dentro</strong> do campo. A segunda frase da mensagem é uma dica para quem tem um campo cujo nome começa com cifrão. <strong>Como consertar:</strong> ponha o campo por fora — <code>{ cidade: { $eq: "São Paulo" } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — faltou a vírgula entre os operadores</strong>
+<p>Quem tenta combinar <code>$eq</code> e <code>$ne</code> no mesmo campo e esquece a vírgula:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ nome: { $eq: "Ana" } $ne: "Ana" } )</pre>
+<pre class="out">SyntaxError: Unexpected token, expected "," (1:40)</pre>
+<p>"Token inesperado; esperava uma <code>,</code>, na coluna 40." Entre um par e outro, dentro do mesmo objeto, <strong>sempre</strong> há vírgula. O <code>mongosh</code> ainda mostra a linha com um acento circunflexo embaixo do ponto exato — a coluna 40 é onde começa o <code>$ne</code>. <strong>Como consertar:</strong> <code>{ nome: { $eq: "Ana", $ne: "Ana" } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — dois-pontos no lugar do sinal de igual</strong>
+<p>O tropeço de quem vem de planilha, na versão do operador: escrever <code>$eq</code> sem os dois-pontos, como se fosse um sinal de comparação.</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ cidade: $eq "São Paulo" })</pre>
+<pre class="out">SyntaxError: Unexpected token, expected "," (1:31)</pre>
+<p>Para o JavaScript, <code>$eq "São Paulo"</code> é uma sequência sem sentido: falta o dois-pontos que liga o operador ao valor. O erro é de <strong>sintaxe</strong>, então nem chega ao servidor. <strong>Como consertar:</strong> <code>{ cidade: { $eq: "São Paulo" } }</code> — com chaves em volta do operador e dois-pontos depois dele.</p>
+</div>
+
+<div class="note">
+<strong>Por que a mensagem fala em "token" e "coluna"</strong>
+<p>O <code>mongosh</code> é um programa JavaScript. Antes de mandar qualquer coisa ao servidor, ele <strong>lê</strong> o seu comando e verifica se a escrita está válida. Quando não está, a resposta vem do próprio shell, com a posição do problema — é o mesmo tipo de erro que você veria em qualquer código JavaScript. Erros de sintaxe não custam nada ao banco: nada foi enviado.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de perguntar "é igual?"</h2>
+
+<p>Quatro escritas, três resultados distintos. Vale conhecer todas para não se perder lendo código alheio:</p>
+
+<pre class="file" data-file="formas.js">// 1) o atalho: igualdade simples (o mais comum)
+db.usuarios.find({ cidade: "São Paulo" })
+
+// 2) o mesmo filtro, com $eq explícito
+db.usuarios.find({ cidade: { $eq: "São Paulo" } })
+
+// 3) o diferente: todos, menos os paulistas
+db.usuarios.find({ cidade: { $ne: "São Paulo" } })
+
+// 4) o diferente, perguntando pelo campo: quem tem cidade e não é de São Paulo
+db.usuarios.find({ cidade: { $ne: "São Paulo", $exists: true } })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Quando usar</th></tr>
+<tr><td><code>{ campo: valor }</code></td><td>Igualdade simples. É o que se lê melhor e o que este guia usa por padrão.</td></tr>
+<tr><td><code>{ campo: { $eq: valor } }</code></td><td>Quando há outros operadores no mesmo objeto, ou quando você quer deixar a intenção explícita.</td></tr>
+<tr><td><code>{ campo: { $ne: valor } }</code></td><td>"Todo mundo menos esse". Lembre que ele inclui quem não tem o campo.</td></tr>
+<tr><td><code>{ campo: { $ne: valor, $exists: true } }</code></td><td>Quando você quer só quem tem o campo e não tem o valor — o "diferente" sem os ausentes.</td></tr>
+</table>
+</div>
+
+<p>No quarto caso, os dois operadores no mesmo objeto funcionam como um "E": o campo precisa existir <strong>e</strong> ser diferente do valor. É a única forma de excluir os documentos sem o campo sem precisar de <code>$and</code>.</p>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>O que devolve nesta coleção</th></tr>
+<tr><td><code>{ cidade: "São Paulo" }</code></td><td>Ana, Carla (2)</td></tr>
+<tr><td><code>{ cidade: { $eq: "São Paulo" } }</code></td><td>Ana, Carla (2) — idêntico ao atalho</td></tr>
+<tr><td><code>{ cidade: { $ne: "São Paulo" } }</code></td><td>Bruno (1)</td></tr>
+<tr><td><code>{ idade: { $eq: 28 } }</code></td><td>Ana (1)</td></tr>
+<tr><td><code>{ idade: { $eq: "28" } }</code></td><td>nada — texto não é número</td></tr>
+<tr><td><code>{ idade: { $ne: 28 } }</code></td><td>Bruno, Carla (2)</td></tr>
+<tr><td><code>{ vip: { $eq: true } }</code></td><td>Ana (1)</td></tr>
+<tr><td><code>{ vip: { $eq: false } }</code></td><td>nada — ninguém tem o valor <code>false</code></td></tr>
+<tr><td><code>{ vip: { $ne: true } }</code></td><td>Bruno, Carla (2) — inclui quem não tem o campo</td></tr>
+<tr><td><code>{ tags: { $eq: "dev" } }</code></td><td>Ana, Bruno (2) — a lista contém o item</td></tr>
+<tr><td><code>{ tags: { $eq: ["dev","leitura"] } }</code></td><td>Ana (1) — a lista é exatamente essa</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem</th><th>Causa provável</th></tr>
+<tr><td><code>unknown top level operator: $eq</code></td><td>O operador ficou fora do campo: <code>{ $eq: … }</code></td></tr>
+<tr><td><code>SyntaxError: Unexpected token, expected ","</code></td><td>Faltou vírgula entre dois operadores no mesmo objeto</td></tr>
+<tr><td><code>SyntaxError: Unexpected token</code> (com <code>$eq</code> sem <code>:</code>)</td><td>Faltou o dois-pontos entre o operador e o valor</td></tr>
+<tr><td>Lista vazia com filtro de texto</td><td>Acento, maiúscula ou tipo diferente: a comparação é exata</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>{ cidade: "São Paulo" }</code> significa, escrito por extenso?</p><label><input type="radio" name="q1"> <code>{ cidade: { $ne: "São Paulo" } }</code></label><label><input type="radio" name="q1"> <code>{ cidade: { $eq: "São Paulo" } }</code></label><label><input type="radio" name="q1"> <code>{ $eq: { cidade: "São Paulo" } }</code></label><label><input type="radio" name="q1"> <code>{ cidade: { $gt: "São Paulo" } }</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Na coleção, só a Ana tem <code>vip: true</code>; Bruno e Carla não têm o campo. O que <code>{ vip: { $ne: true } }</code> devolve?</p><label><input type="radio" name="q2"> só a Ana</label><label><input type="radio" name="q2"> ninguém</label><label><input type="radio" name="q2"> Bruno e Carla, porque não têm o valor <code>true</code></label><label><input type="radio" name="q2"> dá erro, porque o campo não existe nos três</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Por que <code>{ idade: { $eq: "28" } }</code> não encontra a Ana?</p><label><input type="radio" name="q3"> porque a Ana tem 28 e não 28.0</label><label><input type="radio" name="q3"> porque faltou o <code>$eq</code></label><label><input type="radio" name="q3"> porque a idade está em outro campo</label><label><input type="radio" name="q3"> porque <code>"28"</code> é texto e o campo guarda um número</label></div>
+
+<div class="exercise"><h3>Complete o filtro</h3><p>Traga todos os usuários que <strong>não</strong> moram no Rio de Janeiro:</p><div class="ex-code">db.usuarios.find({ cidade: { <input data-answer="$ne" aria-label="operador de diferença">: "Rio de Janeiro" } })</div></div>
+
+<div class="trymongosh" data-goal="cmd:\$ne outre:_id: 3,\s*nome: 'Carla' semerro">
+<p class="try-task"><strong>Missão final:</strong> abaixo vêm só a Ana (a única com <code>vip: true</code>). Troque o filtro para trazer <strong>quem não é vip</strong> — e note que a Carla, que nem tem o campo, aparece na lista.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ vip: { $eq: true } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ vip: { $ne: true } })</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>{ campo: valor }</code> é um atalho para <code>{ campo: { $eq: valor } }</code>: o resultado é exatamente o mesmo.</li>
+  <li>O operador fica <strong>dentro</strong> das chaves do campo; no nível de cima só valem operadores de documento, como <code>$and</code> e <code>$or</code>.</li>
+  <li><code>$ne</code> devolve "todos, menos os que têm este valor" — e a comparação é por <strong>valor e tipo</strong>.</li>
+  <li>Campo ausente passa no <code>$ne</code>: <code>{ vip: { $ne: true } }</code> traz quem nem tem <code>vip</code>.</li>
+  <li><code>{ vip: { $eq: false } }</code> não é o mesmo que "não é vip": <code>false</code> é um valor, e ausência não é valor.</li>
+  <li><code>"28"</code> (texto) nunca é igual a <code>28</code> (número); acento e maiúscula também contam.</li>
+  <li>Em campos de lista, <code>$eq</code> com valor solto pergunta "contém o item"; com lista, "é exatamente esta lista, nesta ordem".</li>
+  <li>Dois operadores no mesmo objeto valem como "E"; se se contradisserem, a resposta é lista vazia, sem erro.</li>
+  <li>Erros comuns: <code>$eq</code> no lugar do campo, vírgula faltando entre operadores e dois-pontos faltando depois do operador.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
