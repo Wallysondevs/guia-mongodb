@@ -101,7 +101,7 @@ loja> db.usuarios.getIndexes()
 
 <dl class="anatomy">
   <dt>db</dt><dd>o <strong>banco de dados atual</strong>, o que está aberto na sessão do <code>mongosh</code>. Aqui, <code>loja</code>. O nome dele aparece no começo do prompt.</dd>
-  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) cujos índices você quer ver. O ponto quer dizer "dentro de". Se a coleção não existir, o MongoDB devolve só o índice <code>_id_</code>, sem criar nada e sem reclamar.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) cujos índices você quer ver. O ponto quer dizer "dentro de". Se a coleção não existir, o comando <em>dá erro</em>: <code>MongoServerError[NamespaceNotFound]: ns does not exist: loja.naoexiste</code> — "esse nome não existe neste banco".</dd>
   <dt>.getIndexes</dt><dd>o <strong>método</strong> que lista os índices. Ele é de leitura: não cria, não apaga, não altera nada.</dd>
   <dt>()</dt><dd>os <strong>parênteses</strong> que executam o método. Sem eles, você está apenas <em>mostrando a função</em>, não rodando — e a saída vira uma parede de detalhes internos (seção 12).</dd>
 </dl>
@@ -527,6 +527,15 @@ db.usuarios.createIndexes([
 <tr><td><code>dropIndex(nome)</code></td><td><code>{ nIndexesWas, ok }</code></td><td>apagar um índice pelo nome</td></tr>
 <tr><td><code>dropIndexes()</code></td><td><code>{ nIndexesWas, ok }</code></td><td>apagar todos, menos o <code>_id_</code></td></tr>
 </table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:dropIndex\(\s*'cidade_1'\s*\) semerro outre:name: '_id_' \}\s*\]">
+<p class="try-task"><strong>Missão:</strong> crie o índice <code>cidade_1</code>, <strong>apague</strong> esse índice pelo nome e mostre a lista: ela tem de voltar a ter só o <code>_id_</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })
+db.usuarios.getIndexes()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })
+db.usuarios.dropIndex('cidade_1')
+db.usuarios.getIndexes()</pre>
 </div>
 
 <hr>
