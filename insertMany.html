@@ -148,11 +148,11 @@ loja>
 
 <p>Quando o mapa não cabe numa linha, o <code>mongosh</code> quebra em várias — e aí fica fácil ver a correspondência: <code>'0'</code> é o primeiro documento (Duda), <code>'1'</code> é o segundo (Eva). Os dois <code>ObjectId</code> terminam em <code>3e</code> e <code>3f</code>: são vizinhos porque foram gerados no mesmo instante, pelo mesmo contador. Isso não é coincidência, é o mecanismo que garante que não se repitam.</p>
 
-<p>Misturar os dois jeitos também funciona: um documento com <code>_id</code> informado e outro sem. O mapa mostra o número para um e o <code>ObjectId</code> para o outro. Não é uma boa prática misturar identificadores do mesmo tipo na mesma coleção — quem lê o código depois precisa lidar com dois formatos —, mas o banco aceita.</p>
+<p>Misturar os dois jeitos também funciona: um documento com <code>_id</code> informado e outro sem. O mapa mostra o número para um e o <code>ObjectId</code> para o outro. Não é boa prática misturar identificadores de tipos diferentes na mesma coleção — quem lê o código depois precisa lidar com dois formatos —, mas o banco aceita.</p>
 
 <hr>
 
-<h2>5. Um documento com problema: o padrão e a parada</h2>
+<h2>5. Um documento com problema: o que acontece no padrão</h2>
 
 <p>Digamos que a Ana montou a lista de três clientes e, sem perceber, repetiu o <code>_id</code> 1, que já é da Ana. O comportamento padrão do <code>insertMany()</code> é <strong>ordenado</strong> (<code>ordered: true</code>): ele grava na ordem da lista e, ao encontrar um erro, <strong>para</strong> ali. O que veio antes entrou; o que veio depois nem é tentado.</p>
 
@@ -205,7 +205,7 @@ loja>
 
 <hr>
 
-<h2>6. <code>ordered: false</code>: seguir depois do erro</h2>
+<h2>6. <code>ordered: false</code> — seguir depois do erro</h2>
 
 <p>O segundo argumento do <code>insertMany()</code> é um objeto de opções. A opção que interessa aqui é <code>ordered</code> ("ordenado"). Com <code>false</code>, o servidor <strong>continua</strong> depois de um erro: os documentos que dão certo entram, os que não dão são reportados no fim. A ordem deixa de ser garantida, e é por isso que o nome é esse.</p>
 

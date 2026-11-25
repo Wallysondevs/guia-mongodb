@@ -43,7 +43,7 @@
 
 <h2>1. A ideia: o armário, as gavetas e a etiqueta</h2>
 
-<p>Imagine o armário de aço do escritório da lojinha. Ele tem <strong>três gavetas</strong>: uma etiquetada "clientes", outra "produtos" e outra "pedidos". Cada gaveta guarda fichas de um tipo, e nenhuma ficha de cliente aparece na gaveta de produtos. Para trabalhar, você abre a gaveta certa — e, antes disso, confere a etiqueta. Se você abrir a gaveta errada, ela pode estar vazia, e isso não quer dizer que as fichas do cliente sumiram: quer dizer que você abriu a gaveta errada.</p>
+<p>Imagine o armário de aço do escritório da lojinha. Ele tem <strong>três gavetas</strong>: uma etiquetada "usuarios" (as fichas dos clientes), outra "produtos" e outra "pedidos". Cada gaveta guarda fichas de um tipo, e nenhuma ficha de cliente aparece na gaveta de produtos. Para trabalhar, você abre a gaveta certa — e, antes disso, confere a etiqueta. Se você abrir a gaveta errada, ela pode estar vazia, e isso não quer dizer que as fichas do cliente sumiram: quer dizer que você abriu a gaveta errada.</p>
 
 <p>No MongoDB a hierarquia é a mesma, com dois níveis. O <strong>servidor</strong> (<code>mongod</code>) é o armário inteiro. Dentro dele existem vários <strong>bancos de dados</strong> — cada um é um armário separado, com as suas próprias gavetas. E dentro de cada banco ficam as <strong>coleções</strong>, que são as gavetas, cheias de <strong>documentos</strong>, que são as fichas. O <code>show dbs</code> mostra a lista de armários; o <code>show collections</code> mostra as gavetas do armário em que você está.</p>
 
@@ -136,7 +136,7 @@ loja       24.00 KiB
 
 <div class="warning">
 <strong>Não use esse número para medir "quanto dado eu tenho"</strong>
-<p>O tamanho inclui arquivos internos, índices e espaço reservado. Um banco com um documento pode mostrar 8.00 KiB; um banco com mil documentos pode mostrar 40.00 KiB. Para saber quantos documentos existem, use <code>countDocuments()</code> (aula <a href="find.html">find()</a> mostra o caminho); para o tamanho real dos dados, existe <code>db.stats()</code>, que é assunto de nível intermediário.</p>
+<p>O tamanho inclui arquivos internos, índices e espaço reservado. Um banco com um documento pode mostrar 8.00 KiB; o mesmo banco, com mil documentos, mostra dezenas de KiB. Para saber quantos documentos existem, use <code>countDocuments()</code> (aula <a href="find.html">find()</a> mostra o caminho); para o tamanho real dos dados, existe <code>db.stats()</code>, que é assunto de nível intermediário.</p>
 </div>
 
 <hr>
