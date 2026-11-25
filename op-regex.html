@@ -268,7 +268,8 @@ plano("no meio  /loja/", { nome: /loja/ })</pre>
 
 <pre class="term">loja> load("custo.js")
 prefixo  /^loja/ -> IXSCAN | docsExamined=100 keysExamined=100 nReturned=100
-no meio  /loja/ -> IXSCAN | docsExamined=100 keysExamined=5000 nReturned=100</pre>
+no meio  /loja/ -> IXSCAN | docsExamined=100 keysExamined=5000 nReturned=100
+true</pre>
 
 <p>As duas buscas devolveram os mesmos 100 documentos, mas o trabalho foi bem diferente. Com o <code>^</code>, o banco examinou <strong>100 chaves</strong> do índice e parou: entrou na faixa "loja…" e saiu dela. Sem a âncora, examinou <strong>5.000 chaves</strong> — o índice inteiro — para achar as mesmas 100. Em coleção de cinco mil documentos, isso ainda é rápido; em cinco milhões, é a diferença entre uma resposta e um travamento.</p>
 
