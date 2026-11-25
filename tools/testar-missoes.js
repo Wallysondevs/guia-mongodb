@@ -528,15 +528,22 @@ function testarPagina(arq, sim) {
   });
   if (soltas.length)
     avi(nLinha(soltas[0].ini), soltas.length + " table.ref sem <div class=\"table-wrap\"> em volta: no celular ela empurra a página para o lado (o assets/style.css rola dentro do .table-wrap)");
-  // a seção "Referência" (quando existe) precisa ter material de referência dentro
-  const secRef = h2s.find((h) => /refer[êe]ncia/i.test(h.txt));
-  if (secRef) {
+  // a seção "Referência" (quando existe) precisa ter material de referência dentro.
+  // Só conta o <h2> que COMEÇA com "Referência" — "Referência", "Referências", "Referência rápida"
+  // (com o número da seção na frente, que é como o §2 numera). Título que só fala de referência no
+  // meio da frase ("8. Quando a referência quebra") ou que continua em prosa ("Referência ao
+  // documento apontado") não é a seção de referência e fica de fora.
+  const ehSecaoRef = (txt) => {
+    const t = normalizar(txt).replace(/^\d+\s*[.)]\s*/, "");
+    return /^referências?$/i.test(t) || /^referências?\s+r[áa]pida\b/i.test(t);
+  };
+  h2s.filter((h) => ehSecaoRef(h.txt)).forEach((secRef) => {
     const prox = h2s.find((h) => h.ini > secRef.ini);
     const ate = prox ? prox.ini : (content && content.fimEl !== null ? content.fimEl : src.length);
     const temRef = tabelasRef.some((t) => t.ini > secRef.ini && t.ini < ate) ||
       cenarios.some((c) => c.ini > secRef.ini && c.ini < ate);
     if (!temRef) fal(nLinha(secRef.ini), 'a seção "' + curto(secRef.txt, 40) + '" não tem nem table.ref nem div.cenario dentro');
-  }
+  });
   if (nFalhas() === n0) ok(1, "conteúdo ok para uma página de " + tipo + " (" + h2Conteudo.length + " h2 de conteúdo, " +
     anatomias.length + " dl.anatomy, " + termos.length + " pre.term, " + cenarios.length + " cenários, " +
     tabelasRef.length + " table.ref, " + mcs.length + " .mc, " + exs.length + " exercício" +
