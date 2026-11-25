@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $size e $all — tamanho e todos os itens | Guia MongoDB</title>
+<meta name="description" content="O $size do MongoDB conta itens da lista e o $all exige todos os valores. Veja a saída real, por que $size só aceita número e a diferença entre $all e $in.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$size e $all</span></h1>
+
+<p class="intro">A <strong>Ana</strong> estava montando duas listas para a lojinha de camisetas. Na primeira, queria os clientes com <strong>exatamente duas etiquetas</strong> no cadastro — os que já compraram de duas categorias diferentes. Na segunda, queria os que tinham ao mesmo tempo as etiquetas <code>dev</code> e <code>leitura</code>, porque ia lançar um kit para quem programa e lê. Duas perguntas sobre a mesma lista de etiquetas, e duas ferramentas diferentes: <code>$size</code> conta quantos itens a lista tem; <code>$all</code> verifica se todos os valores pedidos estão lá. Nesta aula você aprende os dois, vê por que o <code>$size</code> não aceita faixa ("pelo menos dois") e descobre o jeito certo de fazer essa pergunta cara.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o tamanho de um array e por que ele é uma pergunta diferente do conteúdo.</li>
+  <li>A anatomia de <code>{ tags: { $size: 2 } }</code>, parte por parte.</li>
+  <li>Por que <code>$size</code> aceita só número inteiro e recusa objetos como <code>{ $gt: 1 }</code>.</li>
+  <li>Como perguntar "pelo menos 2" usando <code>$expr</code> com <code>$size</code>.</li>
+  <li>A anatomia de <code>{ tags: { $all: [ … ] } }</code> e a regra dos colchetes.</li>
+  <li><code>$all</code> com um valor só, com expressão regular e com <code>$elemMatch</code>.</li>
+  <li>A diferença entre <code>$all</code> (todos) e <code>$in</code> (qualquer um), com exemplo que muda o resultado.</li>
+  <li>Os três erros reais desta aula: <code>$size</code> com faixa, <code>$size</code> com texto e <code>$all</code> sem lista.</li>
+  <li>O custo de cada um e por que <code>$size</code> não usa índice.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code>. O banco padrão tem três clientes: Ana (<code>dev</code>, <code>leitura</code>), Bruno (<code>dev</code>, <code>musica</code>) e Carla (<code>design</code>) — duas etiquetas, duas etiquetas e uma etiqueta. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: contar as etiquetas e conferir a coleção</h2>
+
+<p>Pense no fichário da lojinha com um envelope plástico colado em cada ficha, onde ficam as etiquetas de categoria. A ficha da Ana tem duas etiquetas: <code>dev</code> e <code>leitura</code>. A do Bruno também tem duas: <code>dev</code> e <code>musica</code>. A da Carla tem uma: <code>design</code>.</p>
+
+<p>Existem duas perguntas possíveis sobre esse envelope, e elas não se confundem. A primeira é de <strong>quantidade</strong>: "quantas etiquetas tem esta ficha?" — é o território do <code>$size</code>. A segunda é de <strong>conteúdo</strong>: "estas etiquetas específicas estão na ficha?" — é o território do <code>$all</code>. Uma ficha com duas etiquetas pode ter <code>dev</code> e <code>leitura</code>, ou <code>dev</code> e <code>musica</code>, ou <code>design</code> e <code>musica</code>: contar duas não diz quais são.</p>
+
+<p>A confusão clássica é achar que <code>$size</code> serve para "pelo menos". Ele não serve: ele conta <strong>igual</strong>. E a confusão seguinte é achar que <code>$all</code> é o mesmo que <code>$in</code>. Também não: <code>$in</code> aprova quando <em>qualquer um</em> dos valores aparece; <code>$all</code> exige que <em>todos</em> apareçam. Com três clientes, a diferença já muda o resultado — como você vai ver na seção 6.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No envelope de etiquetas</th><th>No MongoDB</th></tr>
+<tr><td>"esta ficha tem duas etiquetas"</td><td><code>{ tags: { $size: 2 } }</code></td></tr>
+<tr><td>"esta ficha não tem etiqueta nenhuma"</td><td><code>{ tags: { $size: 0 } }</code></td></tr>
+<tr><td>"esta ficha tem as etiquetas dev e leitura"</td><td><code>{ tags: { $all: ["dev", "leitura"] } }</code></td></tr>
+<tr><td>"esta ficha tem alguma etiqueta que começa com m"</td><td><code>{ tags: /^m/ }</code></td></tr>
+<tr><td>"esta ficha tem dev <em>ou</em> design"</td><td><code>{ tags: { $in: ["dev", "design"] } }</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Lista vazia é um caso legítimo</strong>
+<p>Um cliente cadastrado às pressas pode ter <code>tags: []</code> — lista existente e vazia. Ele passa em <code>{ tags: { $exists: true } }</code> e em <code>{ tags: { $size: 0 } }</code>, mas não passa em <code>{ tags: { $all: ["dev"] } }</code> nem em <code>{ tags: "dev" }</code>. Saber separar "não tem a lista" de "tem a lista vazia" evita relatório errado (aula <a href="op-exists.html">$exists</a>).</p>
+</div>
+
+<hr>
+
+<h2>2. <code>$size</code>: o número exato de itens</h2>
+
+<p>O <code>$size</code> ("tamanho", em inglês) é um operador de campo que recebe um <strong>número inteiro</strong> e aprova o documento quando o array daquele campo tem exatamente aquele número de elementos. É uma conta simples, e é justamente a simplicidade que engana: ele não aceita faixa, não aceita "maior que", não aceita texto.</p>
+
+<pre class="file" data-file="tamanho.js">db.usuarios.find({ tags: { $size: 2 } })</pre>
+
+<dl class="anatomy">
+  <dt>tags</dt><dd>o campo que guarda o array de etiquetas. O <code>$size</code> exige que o valor seja array; num campo de texto ou número, ele nunca casa.</dd>
+  <dt>: &#123; … &#125;</dt><dd>as chaves do objeto de operadores do campo, no mesmo lugar onde ficaria <code>{ tags: { $all: […] } }</code>.</dd>
+  <dt>$size</dt><dd>o operador de contagem. Ele olha o tamanho do array, não o conteúdo dos itens.</dd>
+  <dt>2</dt><dd>o número procurado, <strong>sem aspas</strong>. É contagem exata: uma etiqueta não passa, três também não. Escrever <code>"2"</code> entre aspas é erro (seção 8).</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find({ tags: { $size: 2 } }, { _id: 0, nome: 1, tags: 1 })
+[
+  { nome: 'Ana', tags: [ 'dev', 'leitura' ] },
+  { nome: 'Bruno', tags: [ 'dev', 'musica' ] }
+]</pre>
+
+<p>A Ana e o Bruno, cada um com duas etiquetas. A Carla fica de fora porque tem uma. Repare que a projeção deixa a saída curta e mostra o motivo da aprovação: dá para contar os itens com os olhos e conferir que o banco não errou.</p>
+
+<p>O caso do zero é útil e pouco lembrado: <code>{ tags: { $size: 0 } }</code> acha as fichas com a lista vazia. No banco padrão não há nenhuma — todos têm ao menos uma etiqueta —, então o resultado é a lista vazia:</p>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $size: 0 } })
+(linha em branco — nenhum documento)
+loja> db.usuarios.find({ tags: { $size: 1 } }, { _id: 0, nome: 1 })
+[ { nome: 'Carla' } ]</pre>
+
+<div class="trymongosh" data-goal="cmd:\$size\s*:\s*2 outre:^(?:(?!Carla)[\s\S])*$">
+<p class="try-task"><strong>Missão:</strong> o código abaixo traz quem tem <strong>uma</strong> etiqueta (a Carla). Troque o número para trazer quem tem <strong>exatamente duas</strong> etiquetas, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ tags: { $size: 1 } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ tags: { $size: 2 } })</pre>
+</div>
+
+<hr>
+
+<h2>3. <code>$size</code> só aceita número — e o jeito de pedir "pelo menos"</h2>
+
+<p>Este é o tropeço número um com <code>$size</code>: querer usar operador de comparação dentro dele. Parece lógico, porque em outros campos funciona, mas o <code>$size</code> não é uma comparação: é uma contagem que o servidor faz antes de comparar. Ele quer o número final.</p>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $size: { $gt: 1 } } })
+MongoServerError: Failed to parse $size. Expected a number in: $size: { $gt: 1 }
+loja> db.usuarios.find({ tags: { $size: "2" } })
+MongoServerError: Failed to parse $size. Expected a number in: $size: "2"
+loja> db.usuarios.find({ tags: { $size: -1 } })
+MongoServerError: Failed to parse $size. Expected a non-negative number in: $size: -1</pre>
+
+<p>As três mensagens dizem a mesma coisa com palavras diferentes: "esperava um número" e, no caso do negativo, "esperava um número não negativo" — porque não existe lista com menos um item. Não há como "consertar" a primeira sem mudar de ferramenta.</p>
+
+<p>Para perguntar <strong>"pelo menos duas etiquetas"</strong>, o caminho é o <code>$expr</code>, que permite calcular com o valor do próprio documento. Dentro dele, <code>$size</code> é uma <em>expressão</em> (repare no <code>"$tags"</code>, o nome do campo com cifrão na frente) e aí sim dá para comparar:</p>
+
+<pre class="file" data-file="pelo-menos.js">db.usuarios.find({ $expr: { $gt: [ { $size: "$tags" }, 1 ] } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ $expr: { $gt: [ { $size: "$tags" }, 1 ] } }, { _id: 0, nome: 1, tags: 1 })
+[
+  { nome: 'Ana', tags: [ 'dev', 'leitura' ] },
+  { nome: 'Bruno', tags: [ 'dev', 'musica' ] }
+]</pre>
+
+<p>A leitura é: "documentos em que o tamanho de <code>tags</code> é maior que 1". Para "exatamente uma", troque <code>$gt</code> por <code>$eq</code> e o resultado passa a ser só a Carla — mas aí o <code>$size</code> simples já resolvia com menos peças. Use <code>$expr</code> só quando a pergunta for de faixa.</p>
+
+<div class="warning">
+<strong><code>$expr</code> é mais lento</strong>
+<p>O <code>$expr</code> avalia uma expressão por documento e, na maioria dos casos, não usa índice. Em coleção pequena, você não sente. Em coleção grande, é a diferença entre uma resposta instantânea e uma varredura. Se "pelo menos N itens" for uma pergunta frequente da sua aplicação, vale gravar um campo <code>qtd_tags</code> e manter esse número atualizado — aí o filtro volta a ser igualdade simples, que usa índice.</p>
+</div>
+
+<hr>
+
+<h2>4. <code>$all</code>: todos estes valores estão na lista</h2>
+
+<p>O <code>$all</code> ("todos", em inglês) recebe uma <strong>lista de valores</strong> e aprova o documento quando <em>cada um</em> deles está presente no array do campo. A ordem não importa e valores repetidos não atrapalham. É a ferramenta certa para "tem as duas etiquetas".</p>
+
+<pre class="file" data-file="todos.js">db.usuarios.find({ tags: { $all: ["dev", "leitura"] } })</pre>
+
+<dl class="anatomy">
+  <dt>tags</dt><dd>o campo com o array de etiquetas. Como no <code>$size</code>, precisa ser array de verdade.</dd>
+  <dt>: &#123; … &#125;</dt><dd>as chaves do objeto de operadores do campo.</dd>
+  <dt>$all</dt><dd>o operador. Ele não é uma igualdade com a lista: ele confere item por item, procurando cada valor pedido.</dd>
+  <dt>[ … ]</dt><dd>os colchetes são <strong>obrigatórios</strong>. Cada item da lista é um valor a ser encontrado. Sem colchetes, o MongoDB recusa (seção 8).</dd>
+  <dt>"dev", "leitura"</dt><dd>os dois valores exigidos. Todos precisam aparecer: se faltar um, o documento fica de fora.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $all: ["dev", "leitura"] } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<p>Só a Ana. O Bruno tem <code>dev</code> mas não tem <code>leitura</code>; a Carla não tem nenhum dos dois. Quando a lista pedida tem <strong>um</strong> item só, o <code>$all</code> vira o mesmo que a igualdade:</p>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $all: ["dev"] } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' } ]
+loja> db.usuarios.find({ tags: "dev" }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' } ]</pre>
+
+<p>Os dois devolvem o mesmo. Nesse caso, prefira a forma curta: ela diz a mesma coisa com menos peças. O <code>$all</code> ganha valor a partir de dois valores.</p>
+
+<hr>
+
+<h2>5. <code>$all</code> com expressão regular</h2>
+
+<p>Dentro do <code>$all</code> cabem expressões regulares, e aí a pergunta fica mais interessante: "tem uma etiqueta que começa com <code>mu</code> <strong>e</strong> outra que começa com <code>de</code>?". Os dois padrões precisam ter pelo menos um item correspondente na lista — e, se forem padrões diferentes, o banco aceita que sejam itens diferentes.</p>
+
+<pre class="file" data-file="all-regex.js">db.usuarios.find({ tags: { $all: [ /^mu/, /^de/ ] } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $all: [ /^mu/, /^de/ ] } }, { _id: 0, nome: 1, tags: 1 })
+[ { nome: 'Bruno', tags: [ 'dev', 'musica' ] } ]</pre>
+
+<p>O Bruno é o único que tem <code>musica</code> (casa com <code>/^mu/</code>) e <code>dev</code> (casa com <code>/^de/</code>) ao mesmo tempo. A Ana tem <code>dev</code> (casa com <code>/^de/</code>) e <code>leitura</code> (não casa com <code>/^mu/</code>) — fica de fora. A Carla tem só <code>design</code>, que casa com <code>/^de/</code> mas não com <code>/^mu/</code>. A aula <a href="op-regex.html">$regex</a> explica os padrões em detalhe.</p>
+
+<p>Existe uma variação ainda mais poderosa: <code>$all</code> com um <code>$elemMatch</code> dentro. Ela serve quando a lista guarda <strong>documentos</strong> e você precisa exigir uma combinação de campos:</p>
+
+<pre class="term">loja> db.pedidos.find({ itens: { $all: [ { $elemMatch: { qtd: { $gt: 1 } } } ] } }, { _id: 0, cliente: 1 })
+[ { cliente: 'Bruno' } ]</pre>
+
+<p>Na prática, o <code>$all</code> com um único <code>$elemMatch</code> é o mesmo que usar o <code>$elemMatch</code> direto (aula <a href="op-elemMatch.html">$elemMatch</a>) — e o direto é mais legível. A forma com <code>$all</code> só compensa quando há vários <code>$elemMatch</code> na lista, exigindo combinações diferentes no mesmo array.</p>
+
+<div class="trymongosh" data-goal="cmd:\$all\s*:\s*\[&quot;dev&quot;\s*,\s*&quot;leitura&quot;\] outre:^\s*\[\s*\{\s*_id: 1,(?:(?!_id:)[\s\S])*$">
+<p class="try-task"><strong>Missão:</strong> o código abaixo traz quem tem a etiqueta <code>dev</code> (Ana e Bruno). Troque o <code>$all</code> para exigir <strong>dev e leitura</strong>, de modo que sobre só a Ana, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ tags: { $all: ["dev"] } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ tags: { $all: ["dev", "leitura"] } })</pre>
+</div>
+
+<hr>
+
+<h2>6. <code>$all</code> × <code>$in</code>: todos ou qualquer um</h2>
+
+<p>Os dois recebem uma lista de valores e os dois falam de arrays, mas a régua é oposta. <code>$in</code> aprova quando <strong>pelo menos um</strong> dos valores aparece; <code>$all</code> exige que <strong>todos</strong> apareçam. Com dois valores que estão em fichas diferentes, o resultado se separa na hora:</p>
+
+<pre class="file" data-file="all-vs-in.js">db.usuarios.find({ tags: { $in: ["dev", "design"] } })
+db.usuarios.find({ tags: { $all: ["dev", "design"] } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $in: ["dev", "design"] } }, { _id: 0, nome: 1, tags: 1 })
+[
+  { nome: 'Ana', tags: [ 'dev', 'leitura' ] },
+  { nome: 'Bruno', tags: [ 'dev', 'musica' ] },
+  { nome: 'Carla', tags: [ 'design' ] }
+]
+loja> db.usuarios.find({ tags: { $all: ["dev", "design"] } })
+(linha em branco — nenhum documento)</pre>
+
+<p>O <code>$in</code> trouxe os três (quem tem <code>dev</code> ou quem tem <code>design</code>). O <code>$all</code> não trouxe ninguém, porque ninguém tem as duas etiquetas juntas. Nenhum dos dois está errado: são perguntas diferentes.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>Pergunta</th><th>Resultado no banco padrão</th></tr>
+<tr><td><code>{ tags: { $in: ["dev", "design"] } }</code></td><td>tem dev <strong>ou</strong> design?</td><td>Ana, Bruno, Carla</td></tr>
+<tr><td><code>{ tags: { $all: ["dev", "design"] } }</code></td><td>tem dev <strong>e</strong> design?</td><td>ninguém</td></tr>
+<tr><td><code>{ tags: { $all: ["dev", "musica"] } }</code></td><td>tem dev e musica?</td><td>Bruno</td></tr>
+<tr><td><code>{ tags: "dev" }</code></td><td>tem o valor dev?</td><td>Ana, Bruno</td></tr>
+<tr><td><code>{ tags: { $all: [] } }</code></td><td>lista de exigências vazia</td><td>ninguém (lista vazia de requisitos não casa)</td></tr>
+</table>
+</div>
+
+<p>Uma ajudinha para memorizar: <code>$in</code> combina com "ou" (como o <code>OR</code> do SQL), <code>$all</code> combina com "e". Se você escrever <code>$all</code> pensando "qualquer um", o resultado vem vazio e você vai culpar o banco.</p>
+
+<hr>
+
+<h2>7. Quando dá errado</h2>
+
+<p>As três mensagens abaixo são reais, copiadas do <code>mongosh</code> contra o MongoDB 8.0. As duas primeiras são de tipo de argumento; a terceira é de forma (faltaram os colchetes).</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$size</code> com operador de comparação</strong>
+<p>O caso mais comum, porque a sintaxe parece natural:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.find({ tags: { $size: { $gt: 1 } } })</pre>
+<pre class="out">MongoServerError: Failed to parse $size. Expected a number in: $size: { $gt: 1 }</pre>
+<p>"Failed to parse <code>$size</code>" é "não consegui interpretar o <code>$size</code>"; "expected a number" é "esperava um número". O conserto depende do que você quer:</p>
+<pre class="file" data-file="certo1.js">db.usuarios.find({ tags: { $size: 2 } })
+db.usuarios.find({ $expr: { $gt: [ { $size: "$tags" }, 1 ] } })</pre>
+<p>A primeira linha pede o número exato; a segunda pede "pelo menos 2", com o <code>$expr</code> que a seção 3 explicou.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>$size</code> com o número entre aspas</strong>
+<p>Quando o valor vem de um formulário, chega como texto. Repassar o texto direto não funciona:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ tags: { $size: "2" } })</pre>
+<pre class="out">MongoServerError: Failed to parse $size. Expected a number in: $size: "2"</pre>
+<p>O conserto é converter antes de montar o filtro — no seu programa, com <code>parseInt</code>, ou no shell, com <code>NumberInt</code>:</p>
+<pre class="file" data-file="certo2.js">db.usuarios.find({ tags: { $size: 2 } })</pre>
+<p>O mesmo erro aparece com número negativo: <code>$size: -1</code> devolve <code>Failed to parse $size. Expected a non-negative number in: $size: -1</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$all</code> sem os colchetes</strong>
+<p>O <code>$all</code> sempre recebe uma lista, mesmo quando há um valor só:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ tags: { $all: "dev" } })</pre>
+<pre class="out">MongoServerError: $all needs an array</pre>
+<p>"<code>$all</code> needs an array" é "<code>$all</code> precisa de uma lista". Basta colocar o valor entre colchetes:</p>
+<pre class="file" data-file="certo3.js">db.usuarios.find({ tags: { $all: ["dev"] } })</pre>
+<p>E, como o <code>$all</code> de um valor só equivale à igualdade, o mais curto ainda é <code>{ tags: "dev" }</code>.</p>
+</div>
+
+<hr>
+
+<h2>8. Formas diferentes de contar e de exigir</h2>
+
+<p>Quase toda pergunta sobre listas tem mais de um caminho. Este quadro ajuda a escolher sem tentativa e erro:</p>
+
+<pre class="file" data-file="formas.js">// contar: exatamente 2 itens
+db.usuarios.find({ tags: { $size: 2 } })
+
+// contar: pelo menos 2 itens (faixa, exige $expr)
+db.usuarios.find({ $expr: { $gt: [ { $size: "$tags" }, 1 ] } })
+
+// exigir todos os valores
+db.usuarios.find({ tags: { $all: ["dev", "leitura"] } })
+
+// exigir qualquer um dos valores
+db.usuarios.find({ tags: { $in: ["dev", "leitura"] } })
+
+// exigir por padrão de texto em algum item
+db.usuarios.find({ tags: /^dev/ })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Operador</th><th>Aceita faixa?</th><th>Usa índice?</th></tr>
+<tr><td>tem exatamente N itens?</td><td><code>$size: N</code></td><td>não</td><td>não</td></tr>
+<tr><td>tem N ou mais itens?</td><td><code>$expr</code> com <code>$size</code></td><td>sim</td><td>em geral não</td></tr>
+<tr><td>tem todos estes valores?</td><td><code>$all: [ … ]</code></td><td>—</td><td>pode usar índice multichave</td></tr>
+<tr><td>tem algum destes valores?</td><td><code>$in: [ … ]</code></td><td>—</td><td>pode usar índice multichave</td></tr>
+<tr><td>tem um valor exato?</td><td><code>{ tags: "dev" }</code></td><td>—</td><td>sim, o mais eficiente</td></tr>
+</table>
+</div>
+
+<p>Sobre o custo, vale ser direto: <code>$size</code> não usa índice, porque índice não guarda o tamanho do array — ele guarda os valores. O banco precisa abrir cada documento e contar. <code>$all</code> e <code>$in</code> conseguem usar um índice multichave no campo do array, porque a pergunta é sobre valores que estão indexados. Em coleção pequena, nada disso aparece no relógio; em coleção com milhões de fichas, é a diferença entre esperar e desistir.</p>
+
+<hr>
+
+<h2>9. Referência rápida de <code>$size</code> e <code>$all</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>Resultado no banco padrão</th></tr>
+<tr><td><code>{ tags: { $size: 2 } }</code></td><td>Ana, Bruno</td></tr>
+<tr><td><code>{ tags: { $size: 1 } }</code></td><td>Carla</td></tr>
+<tr><td><code>{ tags: { $size: 0 } }</code></td><td>nenhum (ninguém tem lista vazia)</td></tr>
+<tr><td><code>{ tags: { $all: ["dev", "leitura"] } }</code></td><td>Ana</td></tr>
+<tr><td><code>{ tags: { $all: ["dev"] } }</code></td><td>Ana, Bruno</td></tr>
+<tr><td><code>{ tags: { $all: ["dev", "design"] } }</code></td><td>nenhum</td></tr>
+<tr><td><code>{ tags: { $all: [ /^mu/, /^de/ ] } }</code></td><td>Bruno</td></tr>
+<tr><td><code>{ $expr: { $gt: [ { $size: "$tags" }, 1 ] } }</code></td><td>Ana, Bruno</td></tr>
+<tr><td><code>{ itens: { $all: [ { $elemMatch: { qtd: { $gt: 1 } } } ] } }</code></td><td>o pedido do Bruno</td></tr>
+<tr><td><code>db.usuarios.countDocuments({ tags: { $size: 2 } })</code></td><td><code>2</code></td></tr>
+</table>
+</div>
+
+<p>Dois cuidados de leitura que economizam tempo. O primeiro: <code>$size</code> conta itens, não caracteres — para contar letras de um texto, a ferramenta é <code>$expr</code> com <code>$strLenCP</code>. O segundo: <code>$all</code> com um array vazio <code>[]</code> não devolve todos os documentos; devolve nenhum, porque não há exigência a satisfazer e o operador não foi feito para isso. Se você quer "tem lista vazia", use <code>$size: 0</code>.</p>
+
+<div class="trymongosh" data-goal="cmd:\$all outre:^(?:(?!_id: 1)[\s\S])*$">
+<p class="try-task"><strong>Missão:</strong> o código abaixo usa <code>$in</code> e traz Ana e Bruno, porque basta ter <strong>um</strong> dos valores. Troque para <code>$all</code>, exigindo as <strong>duas</strong> etiquetas juntas — deve sobrar só o Bruno — e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ tags: { $in: ["dev", "musica"] } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ tags: { $all: ["dev", "musica"] } })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que <code>db.usuarios.find({ tags: { $size: 2 } })</code> devolve?</p><label><input type="radio" name="q1"> os clientes com duas etiquetas ou mais</label><label><input type="radio" name="q1"> os clientes com pelo menos uma etiqueta</label><label><input type="radio" name="q1"> erro, porque <code>$size</code> exige um operador de comparação</label><label><input type="radio" name="q1"> os clientes com exatamente duas etiquetas: Ana e Bruno</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Qual a diferença entre <code>$all</code> e <code>$in</code>?</p><label><input type="radio" name="q2"> <code>$all</code> só funciona em campo de texto</label><label><input type="radio" name="q2"> <code>$all</code> exige todos os valores; <code>$in</code> aceita qualquer um deles</label><label><input type="radio" name="q2"> <code>$in</code> exige todos os valores; <code>$all</code> aceita qualquer um</label><label><input type="radio" name="q2"> os dois fazem a mesma coisa</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Como perguntar "tem duas etiquetas ou mais"?</p><label><input type="radio" name="q3"> <code>{ $expr: { $gt: [ { $size: "$tags" }, 1 ] } }</code></label><label><input type="radio" name="q3"> <code>{ tags: { $size: { $gte: 2 } } }</code></label><label><input type="radio" name="q3"> <code>{ tags: { $size: 2+ } }</code></label><label><input type="radio" name="q3"> <code>{ tags: { $all: 2 } }</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.find({ tags: { <input data-answer="$all">: ["dev", "leitura"] } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$size: N</code> conta os itens do array e aprova só quando o número é <strong>exatamente</strong> N.</li>
+  <li><code>$size</code> aceita apenas inteiro não negativo: <code>{ $gt: 1 }</code>, <code>"2"</code> e <code>-1</code> dão erro real do servidor.</li>
+  <li>Para faixa ("pelo menos dois"), use <code>$expr</code> com <code>$size</code> — mais lento, e sem índice.</li>
+  <li><code>$all: [ … ]</code> exige que <strong>todos</strong> os valores estejam no array, em qualquer ordem.</li>
+  <li><code>$all</code> com um valor só equivale à igualdade; com regex, cada padrão precisa casar em algum item.</li>
+  <li><code>$all</code> × <code>$in</code>: "todos" contra "qualquer um". Trocar um pelo outro muda o resultado.</li>
+  <li><code>$all</code> com <code>$elemMatch</code> dentro serve para exigir combinações de campos em listas de documentos.</li>
+  <li>Erros reais: <code>Failed to parse $size. Expected a number</code>, <code>Expected a non-negative number</code> e <code>$all needs an array</code>.</li>
+  <li><code>$size</code> não usa índice; <code>$all</code> e <code>$in</code> podem usar índice multichave no campo do array.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

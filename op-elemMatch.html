@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $elemMatch — condições no mesmo item | Guia MongoDB</title>
+<meta name="description" content="O $elemMatch do MongoDB sem enrolação: exigir que duas condições caiam no mesmo item da lista, usar com valores simples e trazer só o item que casou na projeção.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$elemMatch</span></h1>
+
+<p class="intro">A <strong>Ana</strong> quis saber quais pedidos da lojinha de camisetas incluíam uma <strong>caneca</strong> em quantidade <strong>2</strong> — era a promoção de inverno. Escreveu o filtro com dois campos, <code>"itens.produto"</code> e <code>"itens.qtd"</code>, e o resultado veio com um pedido a mais: o da Carla, que comprou uma caneca (quantidade 1) e uma camiseta (quantidade 2). O MongoDB tinha respondido outra pergunta: "existe algum item que seja caneca?" <strong>e</strong> "existe algum item com quantidade 2?" — sem exigir que fosse o mesmo item. O operador que exige o <strong>mesmo item</strong> é o <code>$elemMatch</code> ("casa com um elemento"). Nesta aula você vê o erro acontecendo, entende por que ele acontece e aprende a usar o operador em documentos, em listas de valores simples e até na projeção.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é uma lista de documentos dentro de um documento (o caso do campo <code>itens</code>).</li>
+  <li>Por que dois filtros com ponto no mesmo campo podem casar com <strong>itens diferentes</strong>.</li>
+  <li>A anatomia do <code>{ itens: { $elemMatch: { … } } }</code>, parte por parte.</li>
+  <li>A regra de ouro: as condições dentro do <code>$elemMatch</code> valem para um único item.</li>
+  <li>Como usar com valores simples, aplicando <code>$eq</code>, <code>$regex</code>, <code>$in</code>, <code>$not</code> e <code>$size</code> a cada etiqueta.</li>
+  <li>Por que <code>$elemMatch</code> num caminho com ponto (<code>"itens.qtd"</code>) devolve lista vazia.</li>
+  <li>Como usar <code>$elemMatch</code> na projeção para devolver só o item que casou.</li>
+  <li>Os três erros reais desta aula: <code>$elemMatch</code> com texto, com número e na projeção de caminho aninhado.</li>
+  <li>A diferença entre <code>$elemMatch</code>, <code>$all</code> e <code>$in</code> — e quando cada um resolve.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code>. O banco padrão tem dois pedidos: o da Ana (Camiseta, qtd 1) e o do Bruno (Caneca, qtd 2). Para mostrar o problema do "item errado", a aula insere antes um terceiro pedido — o da Carla, com dois itens — e o comando de inserção aparece no código. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: a caixa dentro da ficha</h2>
+
+<p>No caderno de pedidos da Ana, cada página é um pedido, e cada pedido tem uma <strong>caixa</strong> grampeada com a lista de itens. A caixa é uma lista: dentro dela, cada item tem nome do produto, quantidade e preço. A ficha do pedido tem um campo só para a caixa — no MongoDB, esse campo é <code>itens</code> e o valor dele é um array de documentos.</p>
+
+<p>Quando a Ana pergunta "tem caneca?", ela está perguntando se <em>algum</em> item da caixa é caneca. Quando pergunta "tem quantidade 2?", pergunta se <em>algum</em> item tem quantidade 2. As duas perguntas são independentes, e é aí que mora o problema: se a ficha da Carla tem uma caneca de quantidade 1 e uma camiseta de quantidade 2, as duas perguntas respondem "sim" — e o pedido dela aparece na lista, mesmo sem ter caneca nenhuma de quantidade 2.</p>
+
+<p>O <code>$elemMatch</code> muda a pergunta para: "existe <strong>um único item</strong> que é caneca <em>e</strong> tem quantidade 2?". Ele força as condições a caírem no mesmo elemento da lista. É a diferença entre perguntar "alguém na sala fala inglês?" e "alguém na sala fala inglês e espanhol?" — na primeira, duas pessoas diferentes bastam; na segunda, precisa ser a mesma pessoa.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No caderno de pedidos</th><th>No MongoDB</th></tr>
+<tr><td>A página do pedido</td><td>O documento da coleção <code>pedidos</code></td></tr>
+<tr><td>A caixa grampeada com a lista</td><td>O campo <code>itens</code>, um array de documentos</td></tr>
+<tr><td>Um item dentro da caixa</td><td>Um objeto do array: <code>{ produto: 'Caneca', qtd: 2, preco: 29.9 }</code></td></tr>
+<tr><td>"tem caneca em quantidade 2 no <strong>mesmo</strong> item?"</td><td><code>{ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } }</code></td></tr>
+<tr><td>"tem caneca e tem quantidade 2, não importa onde?"</td><td><code>{ "itens.produto": "Caneca", "itens.qtd": 2 }</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Lista de documentos é o formato mais comum do MongoDB</strong>
+<p>Item de pedido, linha de nota fiscal, histórico de mensagens, endereços de um cliente: quase tudo que "tem vários" dentro de um registro vira array de documentos. Saber filtrar dentro dele é o que separa quem usa o banco de quem só olha.</p>
+</div>
+
+<hr>
+
+<h2>2. O problema: duas condições, dois itens diferentes</h2>
+
+<p>Primeiro, o pedido da Carla entra no caderno. Ele tem dois itens: uma caneca de quantidade 1 e uma camiseta de quantidade 2.</p>
+
+<pre class="file" data-file="pedido-carla.js">db.pedidos.insertOne({ _id: 3, cliente: "Carla", status: "pendente", itens: [
+  { produto: "Caneca", qtd: 1, preco: 29.9 },
+  { produto: "Camiseta", qtd: 2, preco: 49.9 }
+] })</pre>
+
+<p>Agora a busca ingênua — copiar o caminho com ponto em cada condição:</p>
+
+<pre class="file" data-file="ingenuo.js">db.pedidos.find({ "itens.produto": "Caneca", "itens.qtd": 2 })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.pedidos.find({ "itens.produto": "Caneca", "itens.qtd": 2 })
+[
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+  },
+  {
+    _id: 3,
+    cliente: 'Carla',
+    status: 'pendente',
+    itens: [
+      { produto: 'Caneca', qtd: 1, preco: 29.9 },
+      { produto: 'Camiseta', qtd: 2, preco: 49.9 }
+    ]
+  }
+]</pre>
+
+<p>O pedido do Bruno é o certo: caneca, quantidade 2. O da Carla entrou por engano — e o <code>find()</code> não errou, quem errou foi a pergunta. O caminho <code>"itens.produto"</code> e o caminho <code>"itens.qtd"</code> são avaliados <strong>separadamente</strong>, cada um percorrendo a lista inteira. O banco achou "Caneca" no primeiro item e "2" no segundo item, e aprovou. Ele não tem como adivinhar que você queria os dois no mesmo lugar.</p>
+
+<p>Some a isso o segundo problema: o pedido volta com <strong>a lista inteira</strong>, inclusive o item que não interessa. Quem lê a saída precisa garimpar. As duas dores — item errado e lista cheia — têm a mesma solução.</p>
+
+<hr>
+
+<h2>3. <code>$elemMatch</code>: as condições no mesmo item</h2>
+
+<p>O <code>$elemMatch</code> é um operador de campo que recebe um <strong>documento de condições</strong> e aprova o array quando <em>pelo menos um</em> dos seus elementos satisfaz <strong>todas</strong> elas. É exatamente o "mesmo item" que faltava.</p>
+
+<pre class="file" data-file="elemMatch.js">db.pedidos.find({ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } })</pre>
+
+<dl class="anatomy">
+  <dt>itens</dt><dd>o campo que guarda a lista. O <code>$elemMatch</code> só faz sentido em campo que é array; em campo comum ele nunca casa (a seção 9 mostra como isso se disfarça de "não achei nada").</dd>
+  <dt>: &#123; … &#125;</dt><dd>as chaves do objeto de operadores do campo, no mesmo lugar onde ficaria <code>{ itens: { $size: 2 } }</code>.</dd>
+  <dt>$elemMatch</dt><dd>o operador. Ele percorre a lista item por item e para no primeiro que satisfizer <strong>todas</strong> as condições de dentro.</dd>
+  <dt>{ produto: "Caneca", qtd: 2 }</dt><dd>as condições, como se fossem o filtro de um documento comum. A vírgula continua significando <strong>E</strong>, mas agora o "E" vale dentro do mesmo item.</dd>
+  <dt>produto: "Caneca"</dt><dd>a primeira condição, aplicada ao campo <code>produto</code> do item.</dd>
+  <dt>qtd: 2</dt><dd>a segunda condição, aplicada ao campo <code>qtd</code> <strong>do mesmo item</strong>. É essa palavra "mesmo" que muda tudo.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.find({ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } })
+[
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+  }
+]</pre>
+
+<p>Só o Bruno. A Carla foi descartada porque, no item dela que é caneca, a quantidade é 1; e no item que tem quantidade 2, o produto é camiseta. Nenhum item sozinho satisfaz as duas condições.</p>
+
+<div class="trymongosh" data-goal="cmd:\$elemMatch outre:^(?:(?!Carla)[\s\S])*$">
+<p class="try-task"><strong>Missão:</strong> o código abaixo insere o pedido da Carla (caneca de qtd 1 + camiseta de qtd 2) e usa os dois caminhos com ponto — por isso a Carla aparece. Use <code>$elemMatch</code> para exigir as duas condições <strong>no mesmo item</strong>, deixando só o Bruno, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.insertOne({ _id: 3, cliente: "Carla", status: "pendente", itens: [ { produto: "Caneca", qtd: 1, preco: 29.9 }, { produto: "Camiseta", qtd: 2, preco: 49.9 } ] })
+db.pedidos.find({ "itens.produto": "Caneca", "itens.qtd": 2 })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.insertOne({ _id: 3, cliente: "Carla", status: "pendente", itens: [ { produto: "Caneca", qtd: 1, preco: 29.9 }, { produto: "Camiseta", qtd: 2, preco: 49.9 } ] })
+db.pedidos.find({ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } })</pre>
+</div>
+
+<hr>
+
+<h2>4. O mesmo item, não o mesmo documento</h2>
+
+<p>Vale repetir a regra com outras palavras, porque ela é a razão de existir do operador. Sem <code>$elemMatch</code>, cada par <code>campo: valor</code> do filtro é testado contra o documento inteiro, e o caminho com ponto "achata" a lista: o banco junta todos os valores de <code>itens.produto</code> numa sequência e todos os de <code>itens.qtd</code> em outra. As duas sequências são independentes.</p>
+
+<p>Com <code>$elemMatch</code>, o banco muda a ordem do trabalho: ele pega <strong>um item</strong>, testa todas as condições nele, e só então passa para o próximo item. Se nenhum item passar em tudo, o documento fica de fora. É por isso que a pergunta "caneca com quantidade maior que 1" funciona com <code>$elemMatch</code> e falha com caminho solto.</p>
+
+<pre class="term">loja> db.pedidos.find({ itens: { $elemMatch: { qtd: { $gt: 1 } } } }, { _id: 0, cliente: 1 })
+[ { cliente: 'Bruno' }, { cliente: 'Carla' } ]</pre>
+
+<p>Aqui o resultado tem os dois, e está certo: o Bruno tem um item com quantidade 2, e a Carla também (a camiseta). A condição é uma só, então quem tem qualquer item acima de 1 entra. O <code>$elemMatch</code> não exige que a lista tenha um item só — ele exige que <em>as condições de dentro</em> caiam no mesmo item.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>Pergunta de verdade</th><th>Pedido da Carla (caneca 1 + camiseta 2)</th></tr>
+<tr><td><code>{ "itens.produto": "Caneca", "itens.qtd": 2 }</code></td><td>tem caneca? tem quantidade 2?</td><td><strong>entra</strong> (itens diferentes)</td></tr>
+<tr><td><code>{ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } }</code></td><td>tem <em>um item</em> caneca com quantidade 2?</td><td>fica fora</td></tr>
+<tr><td><code>{ itens: { $elemMatch: { qtd: { $gt: 1 } } } }</code></td><td>tem um item com quantidade acima de 1?</td><td>entra (a camiseta)</td></tr>
+<tr><td><code>{ "itens.qtd": { $gt: 1 } }</code></td><td>algum valor de quantidade acima de 1?</td><td>entra</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. <code>$elemMatch</code> em listas de valores simples</h2>
+
+<p>Nem toda lista guarda documentos. As etiquetas dos clientes são listas de texto: <code>[ 'dev', 'leitura' ]</code>. Nessas, o <code>$elemMatch</code> recebe <strong>operadores</strong> e aplica cada um a cada item. A utilidade aparece quando você quer compor duas condições sobre a mesma etiqueta — coisa que o caminho solto não consegue.</p>
+
+<pre class="file" data-file="etiquetas.js">db.usuarios.find({ tags: { $elemMatch: { $eq: "dev" } } })
+db.usuarios.find({ tags: { $elemMatch: { $in: ["musica", "leitura"] } } })
+db.usuarios.find({ tags: { $elemMatch: { $regex: "^d", $ne: "dev" } } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $elemMatch: { $eq: "dev" } } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' } ]
+loja> db.usuarios.find({ tags: { $elemMatch: { $in: ["musica", "leitura"] } } }, { _id: 0, nome: 1 })
+[ { nome: 'Ana' }, { nome: 'Bruno' } ]
+loja> db.usuarios.find({ tags: { $elemMatch: { $regex: "^d", $ne: "dev" } } }, { _id: 0, nome: 1, tags: 1 })
+[ { nome: 'Carla', tags: [ 'design' ] } ]</pre>
+
+<p>A terceira linha é a que ensina: "uma etiqueta que começa com <code>d</code> e não é <code>dev</code>". A Ana e o Bruno têm <code>dev</code>, que começa com d mas <strong>é</strong> <code>dev</code> — falham na segunda condição. A Carla tem <code>design</code>, que começa com d e não é dev — passa. Sem o <code>$elemMatch</code>, seria impossível amarrar as duas condições à mesma etiqueta.</p>
+
+<p>Já <code>$size</code> dentro do <code>$elemMatch</code> não faz o que parece: ele perguntaria pelo tamanho <em>do item</em>, e um texto não tem tamanho de lista. O resultado, sem erro nenhum, é a lista vazia:</p>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $elemMatch: { $size: 1 } } })
+(linha em branco — nenhum documento)</pre>
+
+<p>Para contar itens da lista, o operador é o <code>$size</code> no campo, sem <code>$elemMatch</code> — assunto da aula <a href="op-size-all.html">$size e $all</a>.</p>
+
+<div class="trymongosh" data-goal="cmd:\$ne\s*:\s*&quot;dev&quot; outre:^(?:(?!_id: 1)[\s\S])*$">
+<p class="try-task"><strong>Missão:</strong> o código abaixo acha qualquer etiqueta que comece com <code>d</code> e devolve os três clientes. Acrescente a condição que exclui a etiqueta <code>dev</code>, de modo que sobre só a Carla, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ tags: { $elemMatch: { $regex: "^d" } } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ tags: { $elemMatch: { $regex: "^d", $ne: "dev" } } })</pre>
+</div>
+
+<hr>
+
+<h2>6. O caminho com ponto não é uma lista</h2>
+
+<p>Este é um tropeço que parece erro de digitação e não é. A Ana tentou economizar escrevendo <code>$elemMatch</code> direto no caminho de um campo de dentro:</p>
+
+<pre class="file" data-file="caminho.js">db.pedidos.find({ "itens.qtd": { $elemMatch: { $gt: 1 } } })</pre>
+
+<pre class="term">loja> db.pedidos.find({ "itens.qtd": { $elemMatch: { $gt: 1 } } })
+(linha em branco — nenhum documento)</pre>
+
+<p>Zero documentos, e o Bruno tem quantidade 2. O motivo: <code>$elemMatch</code> exige que o valor do campo <strong>seja um array de verdade</strong>. <code>itens.qtd</code> não é um campo que guarda lista — é um <em>caminho</em> que passa por dentro de <code>itens</code> e chega a vários valores de <code>qtd</code>. O banco não monta uma lista intermediária para satisfazer o operador. Ele olha o valor do caminho, conclui que não é array e não casa com nada.</p>
+
+<p>A correção é subir um nível: o <code>$elemMatch</code> vai no campo <code>itens</code> (que é a lista) e a condição sobre <code>qtd</code> fica dentro:</p>
+
+<pre class="file" data-file="caminho-certo.js">db.pedidos.find({ itens: { $elemMatch: { qtd: { $gt: 1 } } } })</pre>
+
+<p>Regra prática: o <code>$elemMatch</code> sempre pertence ao campo que <strong>guarda</strong> a lista, nunca ao caminho que atravessa a lista. Se o seu filtro tem <code>$elemMatch</code> depois de um ponto, pare e suba um nível.</p>
+
+<hr>
+
+<h2>7. <code>$elemMatch</code> na projeção: devolver só o item que casou</h2>
+
+<p>Filtrar resolve o "pedido errado". Para resolver o "lista cheia", o <code>$elemMatch</code> também funciona no segundo argumento do <code>find()</code>, o da projeção (aula <a href="projecao.html">Projeção</a>). Ali ele não decide <em>quais documentos</em> voltam — decide <em>quais itens</em> aparecem dentro do array.</p>
+
+<pre class="file" data-file="projecao.js">db.pedidos.find({ _id: 3 }, { cliente: 1, itens: { $elemMatch: { qtd: 2 } } })</pre>
+
+<dl class="anatomy">
+  <dt>find(&#123; _id: 3 &#125;, …)</dt><dd>o primeiro argumento é o filtro: pega o pedido da Carla. A projeção nunca muda quem entra na lista, só o que aparece de cada documento.</dd>
+  <dt>&#123; cliente: 1, itens: … &#125;</dt><dd>o segundo argumento é a projeção. <code>cliente: 1</code> inclui o campo; o <code>_id</code> vem junto por padrão, a menos que você peça <code>_id: 0</code>.</dd>
+  <dt>itens: &#123; $elemMatch: &#123; qtd: 2 &#125; &#125;</dt><dd>aqui o <code>$elemMatch</code> filtra os <strong>elementos do array</strong>: só os itens com <code>qtd: 2</code> aparecem no resultado. Se nenhum item casar, o campo <code>itens</code> nem é mostrado no documento.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.find({ _id: 3 }, { cliente: 1, itens: { $elemMatch: { qtd: 2 } } })
+[
+  {
+    _id: 3,
+    cliente: 'Carla',
+    itens: [ { produto: 'Camiseta', qtd: 2, preco: 49.9 } ]
+  }
+]</pre>
+
+<p>A caneca de quantidade 1 desapareceu da saída. E veja o que acontece com uma projeção sem filtro de documento, pedindo o item acima de 1 em <em>todos</em> os pedidos:</p>
+
+<pre class="term">loja> db.pedidos.find({}, { itens: { $elemMatch: { qtd: { $gt: 1 } } } })
+[
+  { _id: 1 },
+  { _id: 2, itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ] }
+]</pre>
+
+<p>O pedido 1 continua na lista, mas sem o campo <code>itens</code>: nenhum item dele casou. Isso é diferente de filtrar — o documento não foi removido do resultado, só ficou sem a lista. Se você quer <em>só</em> os pedidos que têm item acima de 1, precisa das duas coisas: o <code>$elemMatch</code> no filtro <strong>e</strong> na projeção.</p>
+
+<div class="warning">
+<strong>Projeção com <code>$elemMatch</code> tem limites</strong>
+<p>Ela devolve <strong>no máximo um item</strong> por documento — o primeiro que casar. Não serve para "trazer todos os itens acima de 1". Para isso, o caminho é <code>$filter</code> na agregação (nível 2) ou <code>$unwind</code> seguido de <code>$match</code>.</p>
+</div>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>As três mensagens abaixo são reais, copiadas do <code>mongosh</code> contra o MongoDB 8.0. Repare que nenhuma delas aparece quando o problema é lógico — nesse caso o banco devolve lista vazia ou resultado a mais, sem avisar.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$elemMatch</code> com texto no lugar do objeto</strong>
+<p>Parece natural escrever o valor direto, como se fosse igualdade:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.find({ tags: { $elemMatch: "dev" } })</pre>
+<pre class="out">MongoServerError: $elemMatch needs an Object</pre>
+<p>"<code>$elemMatch</code> needs an Object" é "<code>$elemMatch</code> precisa de um objeto". Ele quer as condições dentro de chaves. O conserto é dizer qual operador se aplica ao item:</p>
+<pre class="file" data-file="certo1.js">db.usuarios.find({ tags: { $elemMatch: { $eq: "dev" } } })</pre>
+<p>Se você já quer igualdade simples e não precisa de duas condições, <code>{ tags: "dev" }</code> faz o mesmo com menos peças.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — número no lugar do objeto</strong>
+<p>A mesma mensagem, gerada por outro descuido: passar um número.</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ tags: { $elemMatch: 1 } })</pre>
+<pre class="out">MongoServerError: $elemMatch needs an Object</pre>
+<p>Nem texto, nem número, nem lista: o argumento é sempre um objeto de condições. Para perguntar "tem exatamente 1 item?", o operador é <code>{ tags: { $size: 1 } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$elemMatch</code> com número na projeção de caminho aninhado</strong>
+<p>Na projeção, o operador também exige um objeto, e há um detalhe extra: ele não aceita caminho com ponto.</p>
+<pre class="file" data-file="errado3.js">db.pedidos.find({}, { "itens.qtd": { $elemMatch: 1 } })</pre>
+<pre class="out">MongoServerError: elemMatch: Invalid argument, object required, but got int</pre>
+<p>"Invalid argument, object required, but got int" é "argumento inválido: precisava de um objeto e veio um inteiro". Se você corrigir só o número e deixar o caminho, o banco reclama do caminho em seguida. O certo é projetar o campo que guarda a lista:</p>
+<pre class="file" data-file="certo3.js">db.pedidos.find({}, { itens: { $elemMatch: { qtd: { $gt: 1 } } } })</pre>
+</div>
+
+<hr>
+
+<h2>9. <code>$elemMatch</code>, <code>$all</code> e <code>$in</code>: quem resolve o quê</h2>
+
+<p>Os três operadores mexem com listas, e a diferença entre eles é a pergunta que cada um faz. Confundir os três é o erro mais comum da aula de arrays.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>Pergunta</th><th>Exemplo</th><th>Sobre o pedido da Carla</th></tr>
+<tr><td><code>$in</code></td><td>algum item é um destes valores?</td><td><code>{ tags: { $in: ["dev", "design"] } }</code></td><td>—</td></tr>
+<tr><td><code>$all</code></td><td>todos estes valores estão na lista?</td><td><code>{ tags: { $all: ["dev", "musica"] } }</code></td><td>—</td></tr>
+<tr><td><code>$elemMatch</code></td><td>algum <strong>item</strong> satisfaz todas as condições?</td><td><code>{ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } }</code></td><td>fica fora</td></tr>
+<tr><td>caminho com ponto</td><td>as condições valem, cada uma onde estiver?</td><td><code>{ "itens.produto": "Caneca", "itens.qtd": 2 }</code></td><td>entra por engano</td></tr>
+</table>
+</div>
+
+<p>Uma forma de guardar: <code>$in</code> e <code>$all</code> falam de <strong>valores</strong> da lista; <code>$elemMatch</code> fala de <strong>um item</strong> da lista. Quando a lista guarda documentos e você precisa cruzar dois campos do mesmo item, só o <code>$elemMatch</code> serve. Quando a lista guarda valores simples e você só quer saber "contém isto?", o caminho curto (<code>{ tags: "dev" }</code>) já resolve.</p>
+
+<p>Sobre custo: o <code>$elemMatch</code> percorre os itens de cada documento até achar um que sirva, e não usa índice multichave tão bem quanto uma igualdade simples. Em coleção pequena, irrelevante. Em coleção grande, o índice no campo do array ajuda, mas o ideal é indexar o par que você filtra (por exemplo <code>{ "itens.produto": 1, "itens.qtd": 1 }</code>) e aceitar que o <code>$elemMatch</code> ainda vai conferir item por item. O nível 2 trata disso em <a href="indice-composto.html">Índice Composto</a>.</p>
+
+<div class="warning">
+<strong>Em campo que não é lista, <code>$elemMatch</code> devolve vazio</strong>
+<p><code>db.usuarios.find({ cliente: { $elemMatch: { $eq: "Ana" } } })</code> não dá erro — devolve lista vazia, porque <code>cliente</code> não existe em <code>usuarios</code> e, mesmo se existisse, seria texto, não array. Sempre que um <code>$elemMatch</code> devolver vazio, a primeira suspeita é "esse campo é lista mesmo?". Confira com <code>db.colecao.findOne()</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida do <code>$elemMatch</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>Resultado no banco da aula</th></tr>
+<tr><td><code>{ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } }</code></td><td>Bruno (1 pedido)</td></tr>
+<tr><td><code>{ itens: { $elemMatch: { qtd: { $gt: 1 } } } }</code></td><td>Bruno e Carla</td></tr>
+<tr><td><code>{ itens: { $elemMatch: { qtd: { $not: { $lt: 2 } } } } }</code></td><td>Bruno</td></tr>
+<tr><td><code>{ tags: { $elemMatch: { $eq: "dev" } } }</code></td><td>Ana e Bruno</td></tr>
+<tr><td><code>{ tags: { $elemMatch: { $regex: "^d", $ne: "dev" } } }</code></td><td>Carla</td></tr>
+<tr><td><code>{ "itens.qtd": { $elemMatch: { $gt: 1 } } }</code></td><td>nenhum — caminho com ponto não é lista</td></tr>
+<tr><td><code>{ itens: { $elemMatch: { $size: 1 } } }</code></td><td>nenhum — <code>$size</code> conta itens da lista, não do item</td></tr>
+<tr><td><code>find(filtro, { itens: { $elemMatch: { qtd: 2 } } })</code></td><td>o documento com <strong>só</strong> o item que casou</td></tr>
+</table>
+</div>
+
+<p>Uma dica de escrita: quando o filtro com <code>$elemMatch</code> fica grande, coloque cada condição numa linha. O <code>mongosh</code> aceita o comando quebrado, e o prompt de continuação (<code>...</code>) mostra que ele ainda está esperando o fechamento:</p>
+
+<pre class="term">loja> db.pedidos.find({ itens: { $elemMatch: {
+...   produto: "Caneca",
+...   qtd: { $gte: 1 }
+... } } }, { _id: 0, cliente: 1 })
+[ { cliente: 'Bruno' }, { cliente: 'Carla' } ]</pre>
+
+<div class="trymongosh" data-goal="cmd:\$not outre:cliente: 'Bruno'">
+<p class="try-task"><strong>Missão:</strong> o código abaixo acha pedidos com item de quantidade menor que 2 (o da Ana). Use <code>$not</code> <em>dentro</em> do <code>$elemMatch</code> para inverter a condição e trazer o pedido do Bruno, que tem quantidade 2.</p>
+<pre class="script" data-file="mongosh">db.pedidos.find({ itens: { $elemMatch: { qtd: { $lt: 2 } } } })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.find({ itens: { $elemMatch: { qtd: { $not: { $lt: 2 } } } } })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o <code>$elemMatch</code> garante que o caminho com ponto não garante?</p><label><input type="radio" name="q1"> que o campo é um array vazio</label><label><input type="radio" name="q1"> que todas as condições valem para o <strong>mesmo item</strong> da lista</label><label><input type="radio" name="q1"> que o documento tem todos os campos do filtro</label><label><input type="radio" name="q1"> que a lista tem exatamente dois itens</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que <code>db.pedidos.find({ "itens.qtd": { $elemMatch: { $gt: 1 } } })</code> devolve?</p><label><input type="radio" name="q2"> os pedidos com item acima de 1</label><label><input type="radio" name="q2"> erro de sintaxe</label><label><input type="radio" name="q2"> lista vazia, porque o caminho com ponto não é um array</label><label><input type="radio" name="q2"> todos os pedidos</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Como devolver, de um pedido, <strong>só o item</strong> com <code>qtd: 2</code>?</p><label><input type="radio" name="q3"> <code>find({ _id: 3 }, { itens: { $elemMatch: { qtd: 2 } } })</code></label><label><input type="radio" name="q3"> <code>find({ itens: { $elemMatch: { qtd: 2 } } })</code></label><label><input type="radio" name="q3"> <code>find({ _id: 3 }, { "itens.qtd": 2 })</code></label><label><input type="radio" name="q3"> <code>find({ _id: 3 }).elemMatch({ qtd: 2 })</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos.find({ itens: { <input data-answer="$elemMatch">: { produto: "Caneca", qtd: 2 } } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Lista de documentos dentro de um documento é o formato normal do MongoDB: cada pedido tem sua caixa de <code>itens</code>.</li>
+  <li>Dois filtros com caminho no mesmo array (como <code>"itens.produto"</code> e <code>"itens.qtd"</code>) podem casar com itens <strong>diferentes</strong> — e trazer o pedido errado.</li>
+  <li><code>$elemMatch</code> exige que todas as condições de dentro valham para <strong>um único item</strong> da lista.</li>
+  <li>O <code>$elemMatch</code> pertence ao campo que guarda a lista; depois de um ponto no caminho, ele não funciona e devolve vazio.</li>
+  <li>Em listas de valores simples, dentro do <code>$elemMatch</code> vão operadores: <code>$eq</code>, <code>$in</code>, <code>$regex</code>, <code>$ne</code>, <code>$not</code>.</li>
+  <li>Na projeção, <code>$elemMatch</code> devolve só o primeiro item que casou — e deixa o documento sem o campo se nenhum casar.</li>
+  <li><code>$in</code> pergunta por valores, <code>$all</code> exige todos os valores, <code>$elemMatch</code> cruza condições no mesmo item.</li>
+  <li>Erros reais: <code>$elemMatch needs an Object</code> (texto ou número) e <code>elemMatch: Invalid argument, object required, but got int</code> na projeção.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
