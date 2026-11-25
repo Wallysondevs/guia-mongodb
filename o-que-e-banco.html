@@ -73,7 +73,7 @@ Ana,Camiseta,1,49.90,entregue
 Bruno,Caneca,2,29.90,pendente
 Ana,Adesivo,3,5.00,entregue</pre>
 
-<p>Funciona para três linhas. O problema aparece quando a loja cresce, e ele aparece em quatro frentes:</p>
+<p>Funciona para três linhas. O problema aparece quando a loja cresce, em quatro frentes:</p>
 
 <ul>
   <li><strong>Duas pessoas, uma planilha.</strong> A Ana abre no notebook, a irmã abre no celular. Cada uma edita uma cópia. Na hora de juntar, ninguém sabe qual é a boa. Um banco de dados é um só, e todos falam com ele pelo servidor.</li>
@@ -113,7 +113,7 @@ loja> db.usuarios.countDocuments()
 
 <div class="note">
 <strong>O que é o <code>test&gt;</code> do começo</strong>
-<p>Quando o <code>mongosh</code> abre sem você dizer o banco, ele entra no banco <code>test</code>, que serve para rascunho. É por isso que o primeiro comando do guia é sempre <code>use loja</code>: para você não criar as suas coleções no lugar errado sem perceber.</p>
+<p>Quando o <code>mongosh</code> abre sem você dizer o banco, ele entra no <code>test</code>, que serve para rascunho. Por isso o primeiro comando do guia é sempre <code>use loja</code>: para não criar coleções no lugar errado.</p>
 </div>
 
 <hr>
@@ -346,15 +346,17 @@ loja> db.stats()
   db: 'loja',
   collections: Long('3'),
   views: Long('0'),
-  objects: Long('9'),
-  avgObjSize: 89.7,
-  dataSize: 807,
+  objects: Long('8'),
+  avgObjSize: 96.375,
+  dataSize: 771,
   storageSize: 12288,
-  indexes: Long('9'),
+  indexes: Long('3'),
+  indexSize: 12288,
+  totalSize: 24576,
   ...
 }</pre>
 
-<p>No <code>db.stats()</code>, <code>collections: Long('3')</code> são as três coleções, <code>objects: Long('9')</code> são os nove documentos somados (3 usuários + 3 produtos + 2 pedidos + o Diego que ficou da seção 8) e <code>indexes: Long('9')</code> são os índices — um por coleção, mais os que o servidor cria por conta própria. O <code>...</code> no fim é nosso: a saída real continua com mais campos.</p>
+<p>No <code>db.stats()</code>, <code>collections: Long('3')</code> são as três coleções; <code>objects: Long('8')</code> são os oito documentos somados (3 usuários + 3 produtos + 2 pedidos); <code>dataSize: 771</code> são os bytes de dado e <code>storageSize: 12288</code> os bytes que o disco reservou. <code>indexes: Long('3')</code> são os índices: um por coleção, o do campo <code>_id</code>, que o MongoDB cria sozinho. O <code>...</code> é nosso: a saída real continua com os campos de disco.</p>
 
 <div class="table-wrap">
 <table class="ref">

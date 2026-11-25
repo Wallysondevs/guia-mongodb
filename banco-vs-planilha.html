@@ -85,13 +85,13 @@
 
 <p><strong>Problema 1 — duas cópias.</strong> A planilha é um arquivo. Duas pessoas com o arquivo aberto são duas cópias. Quem salvar por último vence, e o trabalho do outro desaparece sem aviso. No banco, as duas pessoas falam com o <em>mesmo</em> servidor: uma inserção não apaga a outra. Duas atualizações no mesmo documento são resolvidas uma de cada vez, e o servidor confirma cada uma.</p>
 
-<p><strong>Problema 2 — a coluna vale para todos.</strong> Na planilha, "Telefone 2" é uma coluna inteira. Se só 3 dos 600 clientes têm dois telefones, 597 células ficam vazias — e vazio é ambíguo: é "não tem" ou "ninguém preencheu"? No documento, o campo <code>telefone2</code> simplesmente não existe nas fichas que não precisam dele. Quem lê sabe a diferença entre "não tem o campo" e "tem o campo vazio".</p>
+<p><strong>Problema 2 — a coluna vale para todos.</strong> Na planilha, "Telefone 2" é uma coluna inteira. Se só 3 dos 600 clientes têm dois telefones, 597 células ficam vazias — e vazio é ambíguo: é "não tem" ou "ninguém preencheu"? No documento, o campo <code>telefone2</code> não existe nas fichas que não precisam dele. Quem lê sabe a diferença entre "não tem o campo" e "tem o campo vazio".</p>
 
-<p><strong>Problema 3 — achar é varrer.</strong> A planilha acha com <kbd>Ctrl</kbd>+<kbd>L</kbd>, uma célula por vez, ou com filtro automático, que você precisa remontar a cada vez. O banco acha por critério, sempre, e pode usar um índice — um atalho que ele mantém atualizado para não varrer tudo (aula "Índices").</p>
+<p><strong>Problema 3 — achar é varrer.</strong> A planilha acha com <kbd>Ctrl</kbd>+<kbd>F</kbd>, uma célula por vez, ou com filtro automático, que você precisa remontar a cada vez. O banco acha por critério, sempre, e pode usar um índice — um atalho que ele mantém atualizado para não varrer tudo (aula "Índices").</p>
 
 <pre class="file" data-file="planilha.txt">o que a Ana fazia na planilha          o que ela faz no MongoDB
 ------------------------------------   ----------------------------------------
-Ctrl+L e rolar até achar               db.usuarios.find({ cidade: "São Paulo" })
+Ctrl+F e rolar até achar               db.usuarios.find({ cidade: "São Paulo" })
 Filtrar, copiar, colar em outra aba    db.usuarios.distinct("cidade")
 Editar a célula e salvar               db.usuarios.updateOne({...}, { $set: {...} })
 Arrastar a fórmula para as 600 linhas  db.usuarios.updateMany({}, { $inc: {...} })
@@ -152,7 +152,7 @@ loja> db.usuarios.find({ nome: { $in: ["Diego", "Elisa"] } })
 
 <h2>5. Segunda diferença: pedir em vez de rolar</h2>
 
-<p>O filtro é a resposta ao <kbd>Ctrl</kbd>+<kbd>L</kbd>. Você descreve a condição e o servidor devolve as fichas. Para comparar números (maior, menor), usa-se um <strong>operador</strong>: <code>$gt</code> é "maior que" (<em>greater than</em>), <code>$lt</code> é "menor que".</p>
+<p>O filtro é a resposta ao <kbd>Ctrl</kbd>+<kbd>F</kbd>. Você descreve a condição e o servidor devolve as fichas. Para comparar números (maior, menor), usa-se um <strong>operador</strong>: <code>$gt</code> é "maior que" (<em>greater than</em>), <code>$lt</code> é "menor que".</p>
 
 <pre class="file" data-file="maiores.js">db.usuarios.find({ idade: { $gt: 30 } })</pre>
 
