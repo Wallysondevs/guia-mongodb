@@ -99,4 +99,6 @@ function executar(codigo) {
   return { ok: true, saida: imprimir(achados), erro: "" };
 }
 
-module.exports = { executar, resetar, banco: () => db };
+const API = { executar, resetar, banco: () => db };
+if (typeof module !== "undefined" && module.exports) module.exports = API;   // Node (o testador)
+if (typeof window !== "undefined") window.__mongoshsim = API;                // navegador (duplo de teste)

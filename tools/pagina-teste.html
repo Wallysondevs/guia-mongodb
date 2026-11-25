@@ -47,6 +47,7 @@
 
 <p>Há uma segunda ideia importante: o <code>find()</code> não muda nada. Ele não grava, não apaga, não corrige. É um comando de leitura, e você pode rodá-lo mil vezes sem medo. A Ana pode perguntar “quem mora em São Paulo?” a tarde inteira que o fichário continua igual. Isso é diferente do <code>insertOne()</code>, que acrescenta uma ficha, e do <code>updateOne()</code>, que reescreve uma ficha existente. Nesta aula só lemos.</p>
 
+<div class="table-wrap">
 <table class="ref">
 <tr><th>No dia a dia da Ana</th><th>No MongoDB</th></tr>
 <tr><td>“Me dá todas as fichas da gaveta.”</td><td><code>db.usuarios.find({})</code></td></tr>
@@ -54,6 +55,7 @@
 <tr><td>“Quantas fichas de São Paulo existem?”</td><td><code>db.usuarios.countDocuments({ cidade: "São Paulo" })</code></td></tr>
 <tr><td>“Me mostra só o nome, não a ficha toda.”</td><td><code>db.usuarios.find({ cidade: "São Paulo" }, { nome: 1, _id: 0 })</code></td></tr>
 </table>
+</div>
 
 <h2>2. O primeiro find()</h2>
 
@@ -201,6 +203,7 @@ MongoServerError: unknown operator: $maior
 
 <p>Guarde esta tabela: é o suficiente para 90% das buscas do começo. Todos os exemplos usam a coleção <code>usuarios</code> da Ana, com os campos <code>nome</code>, <code>idade</code>, <code>cidade</code>, <code>tags</code> e <code>vip</code>.</p>
 
+<div class="table-wrap">
 <table class="ref">
 <tr><th>Você quer…</th><th>Escreva</th><th>O que volta</th></tr>
 <tr><td>todos os documentos</td><td><code>db.usuarios.find({})</code></td><td>lista completa</td></tr>
@@ -211,6 +214,7 @@ MongoServerError: unknown operator: $maior
 <tr><td>só alguns campos</td><td><code>db.usuarios.find({}, { nome: 1, _id: 0 })</code></td><td>lista de nomes</td></tr>
 <tr><td>a contagem</td><td><code>db.usuarios.countDocuments({})</code></td><td><code>3</code></td></tr>
 </table>
+</div>
 
 <p>Duas observações de custo, para você já ir pensando como gente grande: o <code>find({})</code> sem filtro lê a coleção inteira, e numa coleção de milhões de documentos isso é lento de propósito; e o <code>countDocuments({})</code> também percorre tudo, enquanto <code>estimatedDocumentCount()</code> usa as estatísticas e responde na hora, com um número que pode estar alguns segundos atrasado. Para o fichário da Ana nada disso pesa — três fichas —, mas o hábito de filtrar antes de baixar é o que separa quem consulta de quem trava o servidor.</p>
 
@@ -230,6 +234,7 @@ MongoServerError: unknown operator: $maior
 
 <p>Por último, a diferença entre <code>find()</code> e <code>findOne()</code>. O <code>findOne()</code> devolve <strong>um documento</strong>, e não uma lista — é o que você quer quando sabe que o campo é único, como o <code>_id</code>. Se houver mais de um documento que casa com o filtro, ele devolve o primeiro que encontrar, sem avisar que existiam outros. Trocar um pelo outro por engano é uma fonte clássica de erro: o código espera uma lista, recebe um documento, e a primeira operação de “para cada item” falha.</p>
 
+<div class="table-wrap">
 <table class="ref">
 <tr><th>Forma</th><th>Quando usar</th><th>O que devolve</th></tr>
 <tr><td><code>{ cidade: "São Paulo" }</code></td><td>o caso comum, valor exato</td><td>lista</td></tr>
@@ -237,6 +242,7 @@ MongoServerError: unknown operator: $maior
 <tr><td><code>{ cidade: /Paulo/ }</code></td><td>busca “contém” (lenta sem índice)</td><td>lista</td></tr>
 <tr><td><code>findOne({ _id: 1 })</code></td><td>quando só pode existir um</td><td>um documento</td></tr>
 </table>
+</div>
 
 <h2>Exercícios</h2>
 

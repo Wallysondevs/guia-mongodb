@@ -14,7 +14,10 @@
  *                   p.intro com "Ana", .note "Você vai aprender", assets/site.js antes de </body>
  *   3. conteúdo     >=2 h2 de conteúdo (fora Exercícios/Resumo), >=1 dl.anatomy, >=2 pre.term,
  *                   >=3 div.cenario, >=1 table.ref, <h2>Resumo</h2>, >=3 .mc, >=1 .exercise,
- *                   >=2 caixas .trymongosh (>=1 nas páginas ref-*.html, §2 do CONTRIBUINDO)
+ *                   >=2 caixas .trymongosh. O contrato completo é da AULA; o §2 do CONTRIBUINDO
+ *                   dá composição própria a index.html (capa), ref-*.html (tabelas) e
+ *                   projeto-*.html (passo a passo) — para elas só as exigências daquele tipo
+ *                   valem, e o resumo diz qual tipo foi aplicado.
  *   4. caixas       uma pre.script e uma pre.solucao; data-goal conhecido, com valor e regex que compila
  *   5. metas        o SCRIPT INICIAL falha a meta e a SOLUÇÃO cumpre, rodando de verdade no
  *                   assets/mongoshsim.js (require; se não carregar no Node, roda num sandbox com um
@@ -25,7 +28,7 @@
  *   7. links        todo *.html de href tem de existir no disco E estar na NIVEIS de assets/site.js
  *   8. placeholders @@, PREENCHER, DESCREVER, ALT1, ERR1, lorem, TODO
  *   9. privacidade  nome do dono da máquina, pasta pessoal real, pasta do superusuário, os IPs da VPS,
- *                   ip-172-*, MAC e SSID/BSSID
+ *                   hostname interno da nuvem, MAC e SSID/BSSID
  *  10. tamanho      aviso quando o texto visível tem menos de 2.200 palavras (CONTRIBUINDO §"Tamanho")
  *
  * Código de saída: 0 = tudo ok; 1 = alguma FALHA; 2 = uso errado / página inexistente.
@@ -352,7 +355,7 @@ const PROIBIDOS = [
   { re: new RegExp(j("\\/ro", "ot") + "\\b", "i"), nome: "a pasta do superusuário (use /home/ana)" },
   { re: new RegExp(j("155\\.138\\.", "199\\.189")), nome: "um IP da VPS" },
   { re: new RegExp(j("3\\.16\\.", "51\\.254")), nome: "um IP da VPS" },
-  { re: /ip-172/i, nome: "um hostname interno da nuvem" },
+  { re: new RegExp(j("ip-", "172"), "i"), nome: "um hostname interno da nuvem" },
   { re: /\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b/i, nome: "um endereço MAC" },
   { re: /\bb?ssid\b/i, nome: "SSID/BSSID da rede wifi" },
   { re: /\/home\/(?!ana\b|seu-nome\b)[a-z][a-z0-9_-]*/i, nome: "uma pasta pessoal que não é a da Ana", generico: true }
@@ -381,11 +384,21 @@ function testarPagina(arq, sim) {
   const avi = (linha, msg) => itens.push({ grav: "aviso", linha, msg });
   const ok = (linha, msg) => itens.push({ grav: "ok", linha, msg });
   const nFalhas = () => itens.reduce((n, i) => n + (i.grav === "FALHA" ? 1 : 0), 0);
-  const interna = src.slice; // (só para deixar claro que as buscas usam o src preparado)
-  void interna;
 
-  const ehRef = /^ref-/i.test(nomePag);
-  const minCaixas = ehRef ? 1 : 2;
+  /* O contrato de AULA vale para as aulas. A capa (index.html), as páginas de referência
+     (ref-*.html) e os projetos (projeto-*.html) têm composição própria no §2 do CONTRIBUINDO. */
+  const tipo = /^index\.html$/i.test(nomePag) ? "capa"
+    : /^ref-/i.test(nomePag) ? "referência"
+    : /^projeto-/i.test(nomePag) ? "projeto"
+    : "aula";
+  const REGRAS = {
+    "aula": { intro: 1, note: 1, h1hl: 1, h2: 2, anatomy: 1, term: 2, cenario: 3, ref: 1, resumo: 1, mc: 3, exercicio: 1, caixas: 2, palavras: 1 },
+    "projeto": { intro: 1, note: 1, h1hl: 1, h2: 2, anatomy: 1, term: 1, cenario: 0, ref: 1, resumo: 0, mc: 0, exercicio: 0, caixas: 2, palavras: 1 },
+    "referência": { intro: 0, note: 0, h1hl: 0, h2: 1, anatomy: 1, term: 1, cenario: 0, ref: 1, resumo: 0, mc: 0, exercicio: 0, caixas: 1, palavras: 0 },
+    "capa": { intro: 0, note: 0, h1hl: 0, h2: 1, anatomy: 0, term: 0, cenario: 0, ref: 0, resumo: 0, mc: 0, exercicio: 0, caixas: 1, palavras: 0 }
+  };
+  const R = REGRAS[tipo];
+  const minCaixas = R.caixas;
 
   /* ------------------------------------------------------------ 1. cabeçalho */
   let n0 = nFalhas();
@@ -459,24 +472,29 @@ function testarPagina(arq, sim) {
   else {
     if (h1s.length > 1) fal(nLinha(h1s[1].ini), h1s.length + " <h1> na página (um só)");
     const dentro = src.slice(h1s[0].fimTag, h1s[0].fimEl ?? src.length);
-    if (!/<span\b[^>]*class\s*=\s*"[^"]*\bhl\b/i.test(dentro))
+    if (R.h1hl && !/<span\b[^>]*class\s*=\s*"[^"]*\bhl\b/i.test(dentro))
       fal(nLinha(h1s[0].ini), 'o <h1> não tem o destaque: <span class="hl">…</span>');
   }
   const intro = listar(tags, "p", (at) => temClasse(at, "intro"))[0];
-  if (!intro) fal(1, 'falta <p class="intro"> (a Ana e o problema dela)');
-  else if (!/Ana/.test(textoVisivel(src.slice(intro.fimTag, intro.fimEl ?? src.length))))
+  if (R.intro && !intro) fal(1, 'falta <p class="intro"> (a Ana e o problema dela)');
+  else if (R.intro && !/Ana/.test(textoVisivel(src.slice(intro.fimTag, intro.fimEl ?? src.length))))
     fal(nLinha(intro.ini), 'o p.intro não fala da Ana (o guia inteiro é a vida dela)');
   const notas = listar(tags, "div", (at) => temClasse(at, "note"));
   const notaAprender = notas.find((n) => /Você vai aprender/i.test(textoVisivel(src.slice(n.fimTag, n.fimEl ?? src.length))));
-  if (!notaAprender)
+  if (R.note && !notaAprender)
     fal(notas.length ? nLinha(notas[0].ini) : 1, 'falta a <div class="note"><strong>Você vai aprender</strong>…');
   const scriptSite = listar(tags, "script", (at) => (at["src"] || "").trim() === "assets/site.js")[0];
   const fimBody = src.toLowerCase().lastIndexOf("</body>");
   if (!scriptSite) fal(1, 'falta <script src="assets/site.js"></script> no fim do <body>');
   else if (fimBody >= 0 && scriptSite.ini > fimBody)
     fal(nLinha(scriptSite.ini), "o assets/site.js está DEPOIS de </body> (tem de vir antes)");
-  if (nFalhas() === n0) ok(1, "estrutura ok (layout > sidebar + main > content, 2 pagers, h1.hl, intro da Ana, " +
-    "note \"Você vai aprender\", site.js no fim)");
+  if (nFalhas() === n0) {
+    const exigido = ["layout > sidebar + main > content", "2 pagers", "site.js no fim"];
+    if (R.h1hl) exigido.push("h1.hl");
+    if (R.intro) exigido.push("intro da Ana");
+    if (R.note) exigido.push('note "Você vai aprender"');
+    ok(1, "estrutura ok (" + exigido.join(", ") + ")");
+  }
 
   /* ------------------------------------------------------------- 3. conteúdo */
   n0 = nFalhas();
@@ -485,24 +503,31 @@ function testarPagina(arq, sim) {
     txt: textoVisivel(src.slice(h.fimTag, h.fimEl ?? src.length))
   }));
   const h2Conteudo = h2s.filter((h) => !/^(exerc[íi]cios|resumo)\b/i.test(h.txt));
-  if (h2Conteudo.length < 2)
-    fal(1, "só " + h2Conteudo.length + " <h2> de conteúdo (o §2 pede pelo menos 2 seções numeradas, fora Exercícios e Resumo)");
+  if (h2Conteudo.length < R.h2)
+    fal(1, "só " + h2Conteudo.length + " <h2> de conteúdo (o §2 pede pelo menos " + R.h2 + ", fora Exercícios e Resumo)");
   const anatomias = listar(tags, "dl", (at) => temClasse(at, "anatomy"));
-  if (!anatomias.length) fal(1, 'falta a anatomia do comando: <dl class="anatomy"><dt>db</dt><dd>…</dd>…');
+  if (anatomias.length < R.anatomy) fal(1, 'falta a anatomia do comando: <dl class="anatomy"><dt>db</dt><dd>…</dd>…');
   const termos = listar(tags, "pre", (at) => temClasse(at, "term"));
-  if (termos.length < 2)
-    fal(termos.length ? nLinha(termos[0].ini) : 1, termos.length + " pre.term (o guia mostra a saída REAL de pelo menos 2 comandos por aula)");
+  if (termos.length < R.term)
+    fal(termos.length ? nLinha(termos[0].ini) : 1, termos.length + " pre.term (o guia mostra a saída REAL de pelo menos " + R.term + " comando(s))");
   const cenarios = listar(tags, "div", (at) => temClasse(at, "cenario"));
-  if (cenarios.length < 3)
+  if (cenarios.length < R.cenario)
     fal(cenarios.length ? nLinha(cenarios[0].ini) : 1,
-      cenarios.length + " div.cenario (o §2 pede 3 \"Quando dá errado\", com a mensagem real do mongosh)");
+      cenarios.length + " div.cenario (o §2 pede " + R.cenario + " \"Quando dá errado\", com a mensagem real do mongosh)");
   const tabelasRef = listar(tags, "table", (at) => temClasse(at, "ref"));
-  if (!tabelasRef.length) fal(1, 'falta a tabela de referência rápida: <table class="ref">');
-  if (!h2s.some((h) => /^resumo\b/i.test(h.txt))) fal(1, 'falta o <h2>Resumo</h2>');
+  if (tabelasRef.length < R.ref) fal(1, 'falta a tabela de referência rápida: <table class="ref">');
+  if (R.resumo && !h2s.some((h) => /^resumo\b/i.test(h.txt))) fal(1, 'falta o <h2>Resumo</h2>');
   const mcs = listar(tags, "div", (at) => temClasse(at, "mc"));
-  if (mcs.length < 3) fal(mcs.length ? nLinha(mcs[0].ini) : 1, mcs.length + " .mc (a aula termina com 3 perguntas de múltipla escolha)");
+  if (mcs.length < R.mc) fal(mcs.length ? nLinha(mcs[0].ini) : 1, mcs.length + " .mc (a aula termina com " + R.mc + " perguntas de múltipla escolha)");
   const exs = listar(tags, "div", (at) => temClasse(at, "exercise"));
-  if (!exs.length) fal(1, 'falta o <div class="exercise"> (o exercício de completar, com data-answer)');
+  if (R.exercicio && !exs.length) fal(1, 'falta o <div class="exercise"> (o exercício de completar, com data-answer)');
+  // a tabela de referência precisa caber no celular: o assets/style.css só rola dentro de .table-wrap
+  const soltas = tabelasRef.filter((t) => {
+    const anterior = tags.map((x, i) => ({ x, i })).filter(({ x }) => x.ini < t.ini && temClasse(x.at, "table-wrap") && !x.fecha).pop();
+    return !anterior || (anterior.x.fimEl !== null && anterior.x.fimEl < t.ini);
+  });
+  if (soltas.length)
+    avi(nLinha(soltas[0].ini), soltas.length + " table.ref sem <div class=\"table-wrap\"> em volta: no celular ela empurra a página para o lado (o assets/style.css rola dentro do .table-wrap)");
   // a seção "Referência" (quando existe) precisa ter material de referência dentro
   const secRef = h2s.find((h) => /refer[êe]ncia/i.test(h.txt));
   if (secRef) {
@@ -512,9 +537,10 @@ function testarPagina(arq, sim) {
       cenarios.some((c) => c.ini > secRef.ini && c.ini < ate);
     if (!temRef) fal(nLinha(secRef.ini), 'a seção "' + curto(secRef.txt, 40) + '" não tem nem table.ref nem div.cenario dentro');
   }
-  if (nFalhas() === n0) ok(1, "conteúdo ok (" + h2Conteudo.length + " h2 de conteúdo, " + anatomias.length + " dl.anatomy, " +
-    termos.length + " pre.term, " + cenarios.length + " cenários, " + tabelasRef.length + " table.ref, " +
-    mcs.length + " .mc, " + exs.length + " exercício, Resumo)");
+  if (nFalhas() === n0) ok(1, "conteúdo ok para uma página de " + tipo + " (" + h2Conteudo.length + " h2 de conteúdo, " +
+    anatomias.length + " dl.anatomy, " + termos.length + " pre.term, " + cenarios.length + " cenários, " +
+    tabelasRef.length + " table.ref, " + mcs.length + " .mc, " + exs.length + " exercício" +
+    (R.resumo ? ", Resumo" : "") + ")");
 
   /* --------------------------------------------------------------- 4. caixas */
   n0 = nFalhas();
@@ -532,7 +558,8 @@ function testarPagina(arq, sim) {
     });
   });
   if (caixas.length < minCaixas)
-    fal(1, caixas.length + " caixa(s) .trymongosh (o §2 pede " + (ehRef ? "pelo menos 1 nas páginas de referência" : "pelo menos 2 por aula") + ")");
+    fal(1, caixas.length + " caixa(s) .trymongosh (uma página de " + tipo + " pede pelo menos " +
+      R.caixas + " — §2 do CONTRIBUINDO)");
 
   caixas.forEach((cx, k) => {
     const nome = "caixa " + (k + 1), L = cx.linha;
@@ -678,10 +705,10 @@ function testarPagina(arq, sim) {
 
   /* ------------------------------------------------------------- 10. tamanho */
   const palavras = contarPalavras(textoVisivel(src));
-  if (palavras < PALAVRAS_MIN)
+  if (R.palavras && palavras < PALAVRAS_MIN)
     avi(1, "texto visível com " + palavras + " palavras (o guia pede " + PALAVRAS_MIN + "+; menos de 2.200 é reprovado na revisão)");
 
-  return { itens: itens.sort((a, b) => a.linha - b.linha), palavras, caixas: caixas.length, ehRef };
+  return { itens: itens.sort((a, b) => a.linha - b.linha), palavras, caixas: caixas.length, tipo };
 }
 
 /* ============================================================== principal ==== */
@@ -726,7 +753,7 @@ function main() {
       console.log("  " + (it.grav + "      ").slice(0, 6) + " linha " + it.linha + ": " + String(it.msg).replace(/\n/g, "↵"));
     }
     console.log("  -> " + c.ok + " ok, " + c.FALHA + " FALHA, " + c.aviso + " aviso · " +
-      r.caixas + " caixa(s) · " + r.palavras + " palavras");
+      r.caixas + " caixa(s) · " + r.palavras + " palavras · página de " + r.tipo);
     totOk += c.ok; totFalha += c.FALHA; totAviso += c.aviso;
     if (c.FALHA) ruins.push(p);
   }
