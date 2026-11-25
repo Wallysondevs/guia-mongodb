@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — usuários e roles (papéis) explicados | Guia MongoDB</title>
+<meta name="description" content="Usuários e roles do MongoDB: criar conta em admin ou no banco da aplicação, as roles embutidas (read, readWrite, dbAdmin), papéis sob medida e os erros reais traduzidos.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">usuários e roles</span></h1>
+
+<p class="intro">Na aula anterior a <strong>Ana</strong> fechou a porta do servidor e criou um único administrador. Agora aparece o problema do dia a dia: o site da lojinha precisa ler o catálogo, a planilha de estoque precisa gravar, o sobrinho que faz o relatório precisa só consultar — e ninguém deveria poder apagar os pedidos por engano. Para isso existem duas peças: o <strong>usuário</strong> (a conta com senha) e a <strong>role</strong> (o papel, a lista de portas que aquele crachá abre). Nesta aula você cria contas no lugar certo, escolhe o papel certo e vê as mensagens reais quando erra o nome do papel ou tenta fazer mais do que devia.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que um usuário “mora” num banco e o que muda entre <code>admin</code> e <code>loja</code>.</li>
+  <li>A anatomia completa do <code>db.createUser()</code>, campo por campo.</li>
+  <li>As roles embutidas que resolvem 90% dos casos e o que cada uma realmente permite.</li>
+  <li>Como listar contas com <code>db.getUsers()</code> e uma só com <code>db.getUser()</code>.</li>
+  <li>Como criar um papel sob medida, ligado a uma coleção e a ações específicas.</li>
+  <li>Dar e tirar papéis sem recriar a conta (<code>grantRolesToUser</code>, <code>revokeRolesFromUser</code>).</li>
+  <li>Trocar senha e remover um usuário que saiu da loja.</li>
+  <li>Como testar o que cada conta pode, em vez de acreditar na documentação.</li>
+  <li>Os erros reais: papel que não existe, usuário repetido, falta de autorização.</li>
+  <li>O princípio do menor privilégio aplicado à Ana, ao Bruno e ao site.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0.4</strong> com o <code>mongosh</code> 2.5.6, num servidor de testes com <code>--auth</code> ligado. Os usuários são sempre criados a partir de uma sessão autenticada como administrador — no caso, <code>ana_admin</code>, que tem <code>userAdminAnyDatabase</code>. As caixas “Experimente” usam o simulador do guia; nelas o catálogo de quem-pode-o-quê é uma coleção comum, porque o simulador não tem servidor de autenticação. É a mesma consulta que você fará no seu banco de gente.</p>
+
+<hr>
+
+<h2>1. A ideia: o crachá e a lista de portas</h2>
+
+<p>Pense num prédio de escritórios. Na portaria você recebe um <strong>crachá</strong> com seu nome e foto: isso é o usuário. O crachá sozinho não abre nada — o que abre portas é o que está gravado nele: “sala 12, arquivo, copa”. Essa lista é a <strong>role</strong>. O síndico pode mudar a lista sem trocar o crachá: dá acesso à sala 14, tira o arquivo. E pode cancelar o crachá inteiro quando você sai do prédio.</p>
+
+<p>No MongoDB é igual, com uma diferença importante: o crachá é emitido <strong>por um banco</strong>. Um usuário criado no banco <code>loja</code> pertence a <code>loja</code>; um criado em <code>admin</code> pertence ao <code>admin</code> e pode receber listas que valem para o servidor inteiro. É por isso que a string de conexão tem o <code>authSource</code>: ele diz em qual portaria o crachá foi emitido.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No prédio</th><th>No MongoDB</th></tr>
+<tr><td>O crachá com nome e foto</td><td>O usuário, guardado em <code>system.users</code> do banco onde foi criado</td></tr>
+<tr><td>A lista de salas gravada no crachá</td><td>A lista de roles do usuário</td></tr>
+<tr><td>“Sala 12”</td><td><code>{ role: "readWrite", db: "loja" }</code></td></tr>
+<tr><td>A portaria que emitiu o crachá</td><td>O banco do usuário — o tal do <code>authSource</code></td></tr>
+<tr><td>O síndico que altera a lista</td><td>Quem tem <code>userAdmin</code> ou <code>userAdminAnyDatabase</code></td></tr>
+<tr><td>O livro de ocorrências da portaria</td><td>O log do servidor (aula <a href="logs.html">Lendo os Logs</a>)</td></tr>
+</table>
+</div>
+
+<p>Repare que “role” não é senha nem permissão solta: é um <strong>pacote nomeado de permissões</strong>. Quando você dá <code>readWrite</code> no banco <code>loja</code>, está entregando um pacote com <code>find</code>, <code>insert</code>, <code>update</code>, <code>remove</code>, <code>createIndex</code> e mais uma dúzia de ações — todas restritas ao banco <code>loja</code>. Pacotes são mais fáceis de auditar do que uma lista de 20 permissões por pessoa.</p>
+
+<hr>
+
+<h2>2. Usuário mora num banco: <code>admin</code> × <code>loja</code></h2>
+
+<p>Essa é a confusão número um de quem vem de outros sistemas. Não existe “usuário do MongoDB” global como existe “usuário do MySQL”. Existe <strong>usuário do banco X</strong>. O mesmo nome pode existir em bancos diferentes, com senhas diferentes, e são contas diferentes.</p>
+
+<pre class="file" data-file="mongosh">use admin
+db.createUser({ user: "ana_admin", pwd: "SenhaForte123", roles: ["userAdminAnyDatabase"] })
+
+use loja
+db.createUser({ user: "ana_app", pwd: "outraSenha1", roles: [{ role: "readWrite", db: "loja" }] })</pre>
+
+<pre class="term">admin> use admin
+switched to db admin
+admin> db.createUser({ user: "ana_admin", pwd: "SenhaForte123", roles: ["userAdminAnyDatabase"] })
+{ ok: 1 }
+admin> use loja
+switched to db loja
+loja> db.createUser({ user: "ana_app", pwd: "outraSenha1", roles: [{ role: "readWrite", db: "loja" }] })
+{ ok: 1 }</pre>
+
+<p>A diferença prática aparece na hora de conectar. O <code>ana_admin</code> exige <code>authSource=admin</code>; o <code>ana_app</code>, <code>authSource=loja</code>. Trocar um pelo outro produz o mesmo <code>Authentication failed.</code> — o servidor procura o nome no banco errado e, por segurança, não diz se o usuário existe:</p>
+
+<pre class="term">$ mongosh "mongodb://ana_app:outraSenha1@127.0.0.1:27017/loja?authSource=admin"
+MongoServerError: Authentication failed.</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Onde criar</th><th>Serve para</th><th><code>authSource</code></th><th>Exemplo de papel</th></tr>
+<tr><td><code>admin</code></td><td>Contas de administração do servidor inteiro</td><td><code>admin</code></td><td><code>userAdminAnyDatabase</code>, <code>clusterMonitor</code>, <code>root</code></td></tr>
+<tr><td><code>loja</code></td><td>Contas da aplicação, presas a um banco</td><td><code>loja</code></td><td><code>read</code>, <code>readWrite</code>, <code>dbAdmin</code></td></tr>
+<tr><td><code>admin</code> com papel de outro banco</td><td>Uma conta que enxerga vários bancos</td><td><code>admin</code></td><td><code>{ role: "readWrite", db: "loja" }</code></td></tr>
+</table>
+</div>
+
+<p>A terceira linha confunde muita gente e é útil: o <em>usuário</em> fica em <code>admin</code>, mas o <em>papel</em> aponta para <code>loja</code>. Assim você tem uma conta para o site que lê e grava só na loja, sem precisar de uma conta por banco.</p>
+
+<hr>
+
+<h2>3. Anatomia do <code>createUser()</code></h2>
+
+<p>Já usamos o comando duas vezes; agora vale abrir cada parte, porque os erros desta aula moram nos detalhes.</p>
+
+<pre class="file" data-file="cria-usuario.js">db.getSiblingDB("loja").createUser({
+  user: "ana_app",
+  pwd: "outraSenha1",
+  roles: [ { role: "readWrite", db: "loja" } ]
+})</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual da sessão. Tudo que vem depois acontece nele — inclusive <em>onde o usuário nasce</em>.</dd>
+  <dt>.getSiblingDB("loja")</dt><dd>“me dá outro banco deste mesmo servidor”: troca o alvo para <code>loja</code> sem mudar o banco da sessão. É o jeito de criar um usuário em outro banco a partir de uma sessão autenticada em <code>admin</code>. Se você escrever <code>use loja</code> antes, pode chamar <code>db.createUser</code> direto.</dd>
+  <dt>.createUser</dt><dd>o método que grava a conta. Ele calcula o hash da senha (SCRAM-SHA-256 e, por compatibilidade, SCRAM-SHA-1) e guarda em <code>system.users</code>.</dd>
+  <dt>({ … })</dt><dd>parênteses chamam o método; o objeto entre chaves é o documento com os dados da conta. Vírgula entre os campos; nenhuma vírgula sobrando no último.</dd>
+  <dt>user</dt><dd>o nome de login. Sem espaço e sem acento. Nomes claros economizam reunião: <code>ana_app</code> diz “conta da aplicação”, <code>ana_admin</code> diz “conta de administração”.</dd>
+  <dt>pwd</dt><dd>a senha em texto puro só neste momento. Depois, nem com <code>showCredentials</code> você lê a senha: o que volta é o <em>hash</em> (sal e chave derivada).</dd>
+  <dt>roles</dt><dd>lista de papéis. Aceita a forma curta (texto, que vale para o banco do usuário) ou a forma longa (<code>{ role, db }</code>), que deixa explícito em qual banco o papel vale. Prefira sempre a forma longa em código que outra pessoa vai ler.</dd>
+  <dt>"readWrite"</dt><dd>o nome do papel. Nome errado não vira papel vazio: o comando falha inteiro com <code>Could not find role</code> (seção 10).</dd>
+</dl>
+
+<div class="warning">
+<strong>Senha em texto puro no histórico</strong>
+<p>O <code>pwd</code> vai em texto puro no comando, então ele fica no histórico do shell e no log de consultas lentas se a consulta demorar. Em servidor de verdade, crie a conta a partir de um script que lê a senha de uma variável de ambiente, e não de uma linha digitada. A aula <a href="boas-praticas.html">Boas Práticas</a> volta ao assunto.</p>
+</div>
+
+<hr>
+
+<h2>4. As roles embutidas: o cardápio que já vem pronto</h2>
+
+<p>O MongoDB instala 20 papéis prontos. Você não precisa decorar todos, mas precisa conhecer os que aparecem em toda conversa. Este é o cardápio real deste servidor, pedido com <code>rolesInfo</code>:</p>
+
+<pre class="file" data-file="mongosh">print(db.adminCommand({ rolesInfo: 1, showBuiltinRoles: true }).roles.map(r =&gt; r.role).join(", "))</pre>
+
+<pre class="term">admin> print(db.adminCommand({ rolesInfo: 1, showBuiltinRoles: true }).roles.map(r =&gt; r.role).join(", "))
+readWrite, readWriteAnyDatabase, readAnyDatabase, read, userAdminAnyDatabase, dbAdminAnyDatabase, dbAdmin, root, directShardOperations, restore, hostManager, enableSharding, dbOwner, userAdmin, clusterManager, clusterAdmin, __queryableBackup, clusterMonitor, backup, __system</pre>
+
+<p>Os nomes com <code>__</code> (dois underscores) são internos: não dê a ninguém. Os outros se organizam em quatro famílias, que é como você deve pensar:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Família</th><th>Papel</th><th>O que permite</th><th>Para quem</th></tr>
+<tr><td rowspan="2">Dados</td><td><code>read</code></td><td>Ler documentos e listar coleções do banco</td><td>Relatórios, dashboards, o sobrinho</td></tr>
+<tr><td><code>readWrite</code></td><td>Ler e gravar documentos, criar índices</td><td>A aplicação da loja</td></tr>
+<tr><td rowspan="2">Estrutura</td><td><code>dbAdmin</code></td><td>Criar e apagar coleções, índices, validar dados</td><td>Quem cuida do esquema</td></tr>
+<tr><td><code>dbOwner</code></td><td><code>dbAdmin</code> + <code>readWrite</code> + <code>userAdmin</code> no banco</td><td>Dono de um banco específico</td></tr>
+<tr><td rowspan="2">Pessoas</td><td><code>userAdmin</code></td><td>Criar e gerenciar usuários <strong>do banco atual</strong></td><td>Quem cadastra gente</td></tr>
+<tr><td><code>userAdminAnyDatabase</code></td><td>O mesmo, em qualquer banco</td><td>O administrador da Ana</td></tr>
+<tr><td rowspan="2">Servidor</td><td><code>clusterMonitor</code></td><td>Ler métricas: <code>serverStatus</code>, <code>currentOp</code>, <code>replSetGetStatus</code></td><td>Ferramenta de monitoramento</td></tr>
+<tr><td><code>root</code></td><td>Tudo, inclusive desligar e configurar</td><td>Emergência; nunca na aplicação</td></tr>
+</table>
+</div>
+
+<p>Para ver o que um papel entrega de verdade, existe <code>getRole</code> com <code>showPrivileges</code>. A saída é longa — vale conhecer o formato:</p>
+
+<pre class="file" data-file="mongosh">db.getSiblingDB("loja").getRole("readWrite", { showPrivileges: true })</pre>
+
+<pre class="term">loja> db.getSiblingDB("loja").getRole("readWrite", { showPrivileges: true })
+{
+  db: 'loja',
+  role: 'readWrite',
+  roles: [],
+  privileges: [
+    {
+      resource: { db: 'loja', collection: '' },
+      actions: [
+        'changeStream', 'collStats', 'compactStructuredEncryptionData',
+        'convertToCapped', 'createCollection', 'createIndex',
+        'createSearchIndexes', 'dbHash', 'dbStats', 'dropCollection',
+        'dropIndex', 'find', 'insert', 'killCursors', 'listCollections',
+        'listIndexes', 'remove', 'renameCollectionSameDB', 'update'
+      ]
+    },
+    { resource: { db: 'loja', collection: 'system.js' }, actions: [ … ] }
+  ],
+  inheritedRoles: [],
+  inheritedPrivileges: [ … ],
+  isBuiltin: true
+}</pre>
+
+<p>Duas lições nessa saída. A primeira: <em>privilégio</em> é o par <strong>recurso + ação</strong>. O recurso é “o banco <code>loja</code>, qualquer coleção” (repare na string vazia em <code>collection: ''</code>); a ação é <code>find</code>, <code>insert</code> etc. A segunda: <code>dropCollection</code> e <code>dropIndex</code> estão lá — ou seja, <code>readWrite</code> <strong>apaga coleções</strong>. Se a aplicação só precisa inserir e ler, um papel sob medida (próxima seção) é mais seguro.</p>
+
+<div class="tip">
+<strong>Dica de leitura</strong>
+<p>Quando aparecer <code>not authorized … to execute command { createIndex: … }</code>, olhe a lista de ações do papel do usuário e procure <code>createIndex</code>. É assim que se resolve autorização: comparando a ação pedida com a lista de ações do papel, não adivinhando.</p>
+</div>
+
+<hr>
+
+<h2>5. Listar contas: <code>getUsers()</code> e <code>getUser()</code></h2>
+
+<p>A conta é um documento como outro qualquer; você pode consultá-la. <code>db.getUsers()</code> lista as contas do banco atual:</p>
+
+<pre class="file" data-file="mongosh">db.getSiblingDB("loja").getUsers()</pre>
+
+<pre class="term">admin> db.getSiblingDB("loja").getUsers()
+{
+  users: [
+    {
+      _id: 'loja.ana_app',
+      userId: UUID('343e3a93-5725-4425-9a96-03405a62fe31'),
+      user: 'ana_app',
+      db: 'loja',
+      roles: [ { role: 'readWrite', db: 'loja' } ],
+      mechanisms: [ 'SCRAM-SHA-1', 'SCRAM-SHA-256' ]
+    }
+  ],
+  ok: 1
+}</pre>
+
+<p>O <code>_id</code> segue o padrão <code>banco.nome</code> — é a prova visual de que o crachá pertence ao banco. <code>mechanisms</code> mostra como aquele usuário pode provar identidade: os dois SCRAM, a menos que você tenha configurado certificado.</p>
+
+<p>Para uma conta só, <code>db.getUser("nome")</code>, que devolve o documento direto (sem a lista) ou <code>null</code>:</p>
+
+<pre class="term">admin> db.getSiblingDB("loja").getUser("ana_app")
+{
+  _id: 'loja.ana_app',
+  userId: UUID('343e3a93-5725-4425-9a96-03405a62fe31'),
+  user: 'ana_app',
+  db: 'loja',
+  roles: [ { role: 'readWrite', db: 'loja' } ],
+  mechanisms: [ 'SCRAM-SHA-1', 'SCRAM-SHA-256' ]
+}
+admin> db.getSiblingDB("loja").getUser("naoexiste")
+null</pre>
+
+<p>Atenção ao <code>null</code>: não é erro, é “não achei”. Um <code>if</code> que só olha exceção vai tratar conta inexistente como conta existente. Já <code>dropUser</code> com nome errado <em>dá</em> erro — o servidor não deixa você apagar o que não existe:</p>
+
+<pre class="term">admin> db.getSiblingDB("loja").dropUser("naoexiste")
+Uncaught:
+MongoServerError: User 'naoexiste@loja' not found</pre>
+
+<div class="trymongosh" data-goal="cmd:find\(\{\},\s*\{\s*nome:\s*1">
+<p class="try-task"><strong>Missão:</strong> a aplicação só precisa do nome, mas a consulta abaixo devolve o documento inteiro. Use uma <strong>projeção</strong> para trazer apenas <code>nome</code> (e esconder o <code>_id</code>). É o que se faz para não levar senha, token ou dado pessoal para a tela.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}, { nome: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>6. Papéis sob medida: <code>createRole()</code></h2>
+
+<p>Os papéis prontos são bons, mas grossos. A conta do relatório não precisa de <code>readWrite</code> (que apaga coleção): precisa de <code>find</code> em <em>uma</em> coleção. Para isso existe papel personalizado, criado com <code>createRole</code>:</p>
+
+<pre class="file" data-file="papel-sob-medida.js">db.getSiblingDB("loja").createRole({
+  role: "le_usuarios",
+  privileges: [
+    { resource: { db: "loja", collection: "usuarios" }, actions: ["find"] }
+  ],
+  roles: []
+})</pre>
+
+<dl class="anatomy">
+  <dt>role</dt><dd>o nome do papel novo. Convenção útil: verbo + alvo, em minúsculas — <code>le_usuarios</code> (“lê usuários”). Nome de papel é único dentro do banco.</dd>
+  <dt>privileges</dt><dd>a lista de <strong>recurso + ação</strong>. Um papel pode ter várias entradas; cada uma libera ações num recurso.</dd>
+  <dt>resource</dt><dd>o alvo. Com <code>db</code> e <code>collection</code> preenchidos, vale para uma coleção; com <code>collection: ""</code>, para o banco inteiro.</dd>
+  <dt>actions</dt><dd>as ações liberadas naquele recurso, como <code>find</code>, <code>insert</code>, <code>update</code>, <code>remove</code>. Uma lista; um papel com <code>find</code> e <code>update</code> lê e altera, mas não insere nem apaga.</dd>
+  <dt>roles</dt><dd>papéis que este papel <strong>herda</strong>. Vazio significa “começa do zero”. Herdar é atalho: dá para montar <code>le_tudo_da_loja</code> a partir de três papéis de coleção.</dd>
+</dl>
+
+<pre class="term">admin> db.getSiblingDB("loja").createRole({
+...   role: "le_usuarios",
+...   privileges: [ { resource: { db: "loja", collection: "usuarios" }, actions: ["find"] } ],
+...   roles: []
+... })
+{ ok: 1 }
+admin> db.getSiblingDB("loja").getRole("le_usuarios")
+{
+  _id: 'loja.le_usuarios',
+  role: 'le_usuarios',
+  db: 'loja',
+  roles: [],
+  inheritedRoles: [],
+  isBuiltin: false
+}</pre>
+
+<p>Note <code>isBuiltin: false</code>: é a marca de papel feito em casa. E note também o que <strong>não</strong> aparece: <code>getRole</code> sem <code>showPrivileges</code> não mostra as ações — só a estrutura. Para conferir o que você criou, peça com a opção.</p>
+
+<p>Os papéis de um banco se listam com <code>getRoles()</code>, e a saída mostra só os personalizados:</p>
+
+<pre class="term">admin> db.getSiblingDB("loja").getRoles()
+{
+  roles: [
+    {
+      _id: 'loja.le_usuarios',
+      role: 'le_usuarios',
+      db: 'loja',
+      roles: [],
+      isBuiltin: false,
+      inheritedRoles: []
+    }
+  ],
+  ok: 1
+}</pre>
+
+<div class="note">
+<strong>O custo de um papel sob medida</strong>
+<p>Cada papel novo é mais uma peça para explicar, documentar e revisar. Para a loja da Ana, dois papéis personalizados — <code>le_usuarios</code> e <code>grava_pedidos</code> — resolvem. Vinte papéis personalizados viram um sistema paralelo que ninguém entende. Comece pelos embutidos; crie papel novo quando a diferença for de <strong>coleção</strong> ou de <strong>ação destrutiva</strong>, não por gosto.</p>
+</div>
+
+<hr>
+
+<h2>7. Dar e tirar papéis sem recriar a conta</h2>
+
+<p>A vida muda: o sobrinho passou a cuidar do estoque, a estagiária virou efetiva. Recriar a conta significa nova senha, nova configuração no servidor da aplicação. O certo é ajustar a lista de papéis:</p>
+
+<pre class="file" data-file="mongosh">db.getSiblingDB("loja").grantRolesToUser("ana_app", ["le_usuarios"])</pre>
+
+<pre class="term">admin> db.getSiblingDB("loja").grantRolesToUser("ana_app", ["le_usuarios"])
+{ ok: 1 }
+admin> db.getSiblingDB("loja").getUsers()
+{
+  users: [
+    {
+      _id: 'loja.ana_app',
+      userId: UUID('7896b522-0309-43ce-bbda-31af5d13c64e'),
+      user: 'ana_app',
+      db: 'loja',
+      roles: [
+        { role: 'readWrite', db: 'loja' },
+        { role: 'le_usuarios', db: 'loja' }
+      ],
+      mechanisms: [ 'SCRAM-SHA-1', 'SCRAM-SHA-256' ]
+    }
+  ],
+  ok: 1
+}</pre>
+
+<p>Para o caminho contrário, <code>revokeRolesFromUser</code> — e as duas operações existem também para papéis (<code>grantPrivilegesToRole</code>, <code>revokePrivilegesFromRole</code>), quando o ajuste é no papel e não na pessoa:</p>
+
+<pre class="term">admin> db.getSiblingDB("loja").revokeRolesFromUser("ana_app", ["le_usuarios"])
+{ ok: 1 }</pre>
+
+<p>Quando a mudança é grande, <code>updateUser</code> troca a lista inteira de uma vez. É mais perigoso (esqueceu um papel, o usuário perde acesso), mas é o único jeito de <em>remover</em> tudo que sobrou:</p>
+
+<pre class="term">admin> db.getSiblingDB("loja").updateUser("ana_app", {
+...   roles: [ { role: "readWrite", db: "loja" }, { role: "clusterMonitor", db: "admin" } ]
+... })
+{ ok: 1 }</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Quero…</th><th>Comando</th><th>Efeito</th></tr>
+<tr><td>somar um papel</td><td><code>grantRolesToUser(usuario, [papeis])</code></td><td>Mantém os existentes e acrescenta</td></tr>
+<tr><td>tirar um papel</td><td><code>revokeRolesFromUser(usuario, [papeis])</code></td><td>Remove só os citados</td></tr>
+<tr><td>definir a lista exata</td><td><code>updateUser(usuario, { roles: [ … ] })</code></td><td>Substitui a lista inteira</td></tr>
+<tr><td>somar permissão a um papel</td><td><code>grantPrivilegesToRole(papel, [priv])</code></td><td>Afeta todos que têm o papel</td></tr>
+<tr><td>trocar a senha</td><td><code>updateUser(usuario, { pwd: "…" })</code></td><td>Invalida a senha antiga na hora</td></tr>
+<tr><td>apagar a conta</td><td><code>dropUser(usuario)</code></td><td>O nome some; a senha deixa de funcionar</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:addToSet[\s\S]*admin;;semerro">
+<p class="try-task"><strong>Missão:</strong> dê ao Bruno o “papel” <code>admin</code> na lista <code>tags</code>, <strong>sem apagar</strong> as tags que ele já tem (<code>dev</code> e <code>musica</code>). Use um operador de conjunto, não um <code>$set</code> com lista nova.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Bruno" }, { $set: { tags: ["admin"] } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Bruno" }, { $addToSet: { tags: "admin" } })</pre>
+</div>
+
+<p>Repare no resultado do <code>$addToSet</code> com <code>db.usuarios.findOne({ nome: "Bruno" })</code>: as três tags convivem. É a diferença entre “acrescentar um papel” e “trocar a lista de papéis” — a mesma diferença entre <code>grantRolesToUser</code> e <code>updateUser</code>.</p>
+
+<hr>
+
+<h2>8. Trocar senha, remover conta</h2>
+
+<p>Senha vaza, funcionário sai, aplicação foi clonada para o ambiente de teste. Dois comandos resolvem:</p>
+
+<pre class="file" data-file="mongosh">db.getSiblingDB("loja").updateUser("ana_app", { pwd: "NovaSenha456" })
+db.getSiblingDB("loja").dropUser("ana_app")</pre>
+
+<pre class="term">admin> db.getSiblingDB("loja").updateUser("ana_app", { pwd: "NovaSenha456" })
+{ ok: 1 }
+admin> db.getSiblingDB("loja").dropUser("ana_app")
+{ ok: 1 }
+admin> db.getSiblingDB("loja").getUsers()
+{ users: [], ok: 1 }</pre>
+
+<p>Três detalhes que economizam susto:</p>
+
+<ul>
+  <li><code>updateUser</code> com <code>pwd</code> <strong>mantém</strong> os papéis; só a senha muda. A sessão que já estava aberta continua funcionando até ser encerrada — autenticação vale por conexão, não por comando.</li>
+  <li><code>dropUser</code> não apaga os dados do banco. Some o crachá; a loja continua lá. Recriar a conta com o mesmo nome e outra senha não “recupera” nada, porque nada foi perdido.</li>
+  <li>Se você apagar o último usuário com poder de administrar usuários, a exceção do localhost <strong>não volta</strong>: ela só existe quando o servidor não tem nenhum usuário. O conserto é subir sem <code>--auth</code>, recriar o administrador e subir de novo — com janela de manutenção.</li>
+</ul>
+
+<hr>
+
+<h2>9. Como testar o que cada conta pode (em vez de acreditar)</h2>
+
+<p>Documentação diz o que <em>deveria</em> acontecer. O servidor diz o que acontece. O teste é simples: conecte como a conta e tente o que ela <strong>não</strong> deveria poder. Se funcionar, o papel está largo demais.</p>
+
+<pre class="file" data-file="terminal">mongosh "mongodb://ana_app:outraSenha1@127.0.0.1:27017/loja?authSource=loja"</pre>
+
+<pre class="term">loja> db.usuarios.countDocuments()
+3
+loja> db.usuarios.find({ cidade: "São Paulo" }, { nome: 1, _id: 0 })
+[ { nome: 'Ana' }, { nome: 'Carla' } ]
+loja> db.getUsers()
+Uncaught:
+MongoServerError: not authorized on loja to execute command { usersInfo: 1, lsid: { id: UUID("d8b11b6e-6248-49f0-9863-ec36d9ac4969") }, $db: "loja" }
+loja> db.dropDatabase()
+Uncaught:
+MongoServerError: not authorized on loja to execute command { dropDatabase: 1, lsid: { id: UUID("bf198ccd-e3ec-4624-8979-af037dc57d19") }, $db: "loja" }</pre>
+
+<p>O padrão é sempre o mesmo: a ação permitida passa; a não permitida devolve <code>not authorized on … to execute command { … }</code> com o comando recusado dentro. Isso vale como teste de aceitação: monte uma lista de “deve passar” e “deve falhar” e rode a cada mudança de papel.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Teste</th><th>Conta de aplicação (<code>readWrite</code>)</th><th>Conta de leitura (<code>read</code>)</th><th>Administrador de usuários</th></tr>
+<tr><td><code>find</code> em <code>usuarios</code></td><td>passa</td><td>passa</td><td>falha (sem papel de dados)</td></tr>
+<tr><td><code>insertOne</code></td><td>passa</td><td>falha</td><td>falha</td></tr>
+<tr><td><code>dropDatabase()</code></td><td>falha</td><td>falha</td><td>falha</td></tr>
+<tr><td><code>createUser</code></td><td>falha</td><td>falha</td><td>passa</td></tr>
+<tr><td><code>db.getUsers()</code></td><td>falha</td><td>falha</td><td>passa</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — o papel que não existe</strong>
+<p>Um dedo a mais no nome, e o comando inteiro é recusado. O servidor não cria a conta “pela metade”.</p>
+<pre class="out">MongoServerError: Could not find role: readWriteAnyDatabaseDoMal@loja</pre>
+<p>Leia a mensagem como “não encontrei o papel <code>readWriteAnyDatabaseDoMal</code> no banco <code>loja</code>”. O <code>@loja</code> é o banco onde o servidor procurou. Papéis embutidos existem só em <code>admin</code>; para usá-los em outro banco, escreva a forma longa: <code>{ role: "readWriteAnyDatabase", db: "admin" }</code>. E, se você inventou um papel, ele precisa ter sido criado com <code>createRole</code> antes.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — a conta que já existe</strong>
+<p>Recriar a conta é o reflexo de quem vem de planilha. O MongoDB recusa:</p>
+<pre class="out">MongoServerError: User "ana_app@loja" already exists</pre>
+<p>Aspas duplas em volta de <code>ana_app@loja</code>, e nenhuma saída parcial. Para “recriar”, decida: é senha nova (<code>updateUser</code> com <code>pwd</code>), é papel novo (<code>grantRolesToUser</code>) ou é conta nova mesmo (<code>dropUser</code> e depois <code>createUser</code>)? As três coisas são diferentes e têm efeitos diferentes em quem já está conectado.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o usuário certo, no banco errado</strong>
+<p>Você criou <code>ana_app</code> em <code>admin</code> com o papel <code>readWrite</code> em <code>loja</code> e tentou entrar com <code>authSource=loja</code>. Resultado:</p>
+<pre class="out">MongoServerError: Authentication failed.</pre>
+<p>A conta existe, a senha está certa, o papel está certo — e mesmo assim falha, porque o servidor procurou o crachá na portaria errada. <code>authSource</code> é o banco <strong>do usuário</strong>, nunca o banco dos dados. Quando estiver em dúvida, rode <code>db.getUsers()</code> a partir de <code>admin</code> em cada banco candidato: o <code>_id</code> mostra <code>banco.nome</code>.</p>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Método</th><th>O que faz</th><th>Precisa de qual papel</th></tr>
+<tr><td><code>db.createUser({ user, pwd, roles })</code></td><td>Cria conta no banco atual</td><td><code>userAdmin</code> (no banco) ou <code>userAdminAnyDatabase</code></td></tr>
+<tr><td><code>db.updateUser(nome, { pwd })</code></td><td>Troca a senha, mantendo papéis</td><td>idem</td></tr>
+<tr><td><code>db.updateUser(nome, { roles })</code></td><td>Substitui a lista de papéis</td><td>idem</td></tr>
+<tr><td><code>db.grantRolesToUser(nome, [papel])</code></td><td>Acrescenta papéis</td><td>idem</td></tr>
+<tr><td><code>db.revokeRolesFromUser(nome, [papel])</code></td><td>Remove papéis citados</td><td>idem</td></tr>
+<tr><td><code>db.dropUser(nome)</code></td><td>Apaga a conta</td><td>idem</td></tr>
+<tr><td><code>db.getUsers()</code></td><td>Lista contas do banco</td><td>idem (ou <code>viewUser</code>)</td></tr>
+<tr><td><code>db.getUser(nome)</code></td><td>Uma conta, ou <code>null</code></td><td>idem</td></tr>
+<tr><td><code>db.createRole({ role, privileges, roles })</code></td><td>Cria papel personalizado</td><td><code>userAdmin</code> / <code>userAdminAnyDatabase</code></td></tr>
+<tr><td><code>db.getRoles()</code></td><td>Lista papéis personalizados do banco</td><td><code>userAdmin</code></td></tr>
+<tr><td><code>db.getRole(nome, { showPrivileges: true })</code></td><td>Mostra ações e recursos do papel</td><td>qualquer usuário autenticado</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Papel</th><th>Dá acesso a</th><th>Não dá acesso a</th></tr>
+<tr><td><code>read</code></td><td><code>find</code>, <code>count</code>, agregações de leitura</td><td>gravar, criar índice, criar usuário</td></tr>
+<tr><td><code>readWrite</code></td><td>ler, gravar, criar índice, apagar coleção</td><td>usuários, configuração do servidor</td></tr>
+<tr><td><code>dbAdmin</code></td><td>criar/apagar coleção e índice, <code>validate</code>, <code>stats</code></td><td>ler documentos (precisa de <code>read</code>)</td></tr>
+<tr><td><code>dbOwner</code></td><td>tudo dentro de um banco</td><td>outros bancos, servidor</td></tr>
+<tr><td><code>userAdmin</code></td><td>contas do banco atual</td><td>dados, outros bancos</td></tr>
+<tr><td><code>clusterMonitor</code></td><td><code>serverStatus</code>, <code>currentOp</code>, métricas</td><td>dados, contas</td></tr>
+<tr><td><code>root</code></td><td>tudo</td><td>—</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\{\s*papel:\s*&quot;vendedor&quot;|countDocuments\(\{\s*papel:\s*'vendedor';;semerro">
+<p class="try-task"><strong>Missão:</strong> o dono da loja quer saber <strong>quantas</strong> pessoas têm o papel <code>vendedor</code> no sistema. Devolva só o número.</p>
+<pre class="script" data-file="mongosh">db.acessos.insertMany([
+  { usuario: "ana", papel: "dono", ativo: true },
+  { usuario: "bruno", papel: "vendedor", ativo: true },
+  { usuario: "carla", papel: "vendedor", ativo: false }
+])
+db.acessos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.acessos.insertMany([
+  { usuario: "ana", papel: "dono", ativo: true },
+  { usuario: "bruno", papel: "vendedor", ativo: true },
+  { usuario: "carla", papel: "vendedor", ativo: false }
+])
+db.acessos.countDocuments({ papel: "vendedor" })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="1"><p class="mc-q">1. Um usuário criado no banco <code>loja</code> é autenticado com qual <code>authSource</code>?</p><label><input type="radio" name="q1"> <code>loja</code></label><label><input type="radio" name="q1"> <code>admin</code>, sempre</label><label><input type="radio" name="q1"> o nome do servidor</label><label><input type="radio" name="q1"> não precisa de <code>authSource</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. A conta do site precisa inserir e ler pedidos, e nunca apagar uma coleção. Qual escolha é mais segura?</p><label><input type="radio" name="q2"> <code>root</code></label><label><input type="radio" name="q2"> <code>readWrite</code></label><label><input type="radio" name="q2"> um papel sob medida com <code>find</code> e <code>insert</code></label><label><input type="radio" name="q2"> <code>dbAdmin</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. <code>db.getUser("naoexiste")</code> devolve o quê?</p><label><input type="radio" name="q3"> uma exceção <code>not found</code></label><label><input type="radio" name="q3"> <code>null</code></label><label><input type="radio" name="q3"> <code>{ ok: 0 }</code></label><label><input type="radio" name="q3"> todos os usuários do banco</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.<input data-answer="grantRolesToUser">("ana_app", ["le_usuarios"])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Usuário <strong>mora num banco</strong>. O <code>_id</code> da conta mostra isso: <code>loja.ana_app</code>. O <code>authSource</code> da conexão é esse banco.</li>
+  <li>Contas de administração ficam em <code>admin</code>; contas de aplicação ficam no banco da aplicação. O papel pode apontar para outro banco, na forma <code>{ role, db }</code>.</li>
+  <li><code>roles</code> é o pacote de permissões. As embutidas cobrem: dados (<code>read</code>, <code>readWrite</code>), estrutura (<code>dbAdmin</code>, <code>dbOwner</code>), pessoas (<code>userAdmin</code>) e servidor (<code>clusterMonitor</code>, <code>root</code>).</li>
+  <li><code>readWrite</code> <strong>inclui apagar coleção</strong> (<code>dropCollection</code>). Se isso não é necessário, use papel sob medida com <code>find</code> e <code>insert</code>.</li>
+  <li><code>createRole</code> monta papéis com <strong>recurso + ação</strong>. Recurso é banco e coleção; ação é <code>find</code>, <code>insert</code>, <code>update</code>…</li>
+  <li><code>grantRolesToUser</code> soma; <code>updateUser</code> com <code>roles</code> substitui a lista inteira. São efeitos diferentes.</li>
+  <li><code>getUser</code> devolve <code>null</code> para conta inexistente; <code>dropUser</code> devolve erro. Trate os dois casos de forma diferente no código.</li>
+  <li>Teste autorização negando: conecte como a conta e tente o que ela não deve poder. <code>not authorized</code> com o comando dentro é a resposta saudável.</li>
+  <li>Nunca use <code>root</code> na aplicação. O princípio do menor privilégio não é burocracia: é o que faz um vazamento de senha custar uma coleção em vez do servidor inteiro.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

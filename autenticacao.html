@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — ativando a autenticação (usuário e senha) | Guia MongoDB</title>
+<meta name="description" content="Ligar a autenticação do MongoDB para quem nunca usou banco: --auth, o primeiro administrador, a string de conexão com authSource e os erros reais em português.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">autenticação</span></h1>
+
+<p class="intro">A <strong>Ana</strong> instalou o MongoDB no notebook da lojinha de camisetas para aprender. Funcionou tão bem que ela passou o catálogo, os pedidos e a lista de clientes para lá. Só que o notebook ficou ligado no balcão, na mesma rede do celular dos funcionários, e qualquer pessoa que abrisse o <code>mongosh</code> conseguia ler — e apagar — tudo. Nesta aula você vê o que o MongoDB faz por padrão, por que esse padrão é perigoso e como ligar a <strong>autenticação</strong> (usuário e senha) sem se trancar do lado de fora. Todas as saídas abaixo foram colhidas no MongoDB 8.0 de verdade.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é <strong>autenticar</strong> (provar quem você é) e o que é <strong>autorizar</strong> (decidir o que você pode).</li>
+  <li>Qual é o comportamento padrão do MongoDB e como provar, com um comando, que ele está aberto.</li>
+  <li>O plano de quatro passos para ligar a autenticação sem perder acesso.</li>
+  <li>Como criar o primeiro usuário administrador e a anatomia do <code>createUser()</code>.</li>
+  <li>Como subir o <code>mongod</code> com <code>--auth</code> e o que muda no prompt.</li>
+  <li>A anatomia da <strong>string de conexão</strong> e por que o <code>authSource</code> derruba tanta gente.</li>
+  <li>Por que um administrador de usuários <em>não</em> consegue ler os dados da loja.</li>
+  <li>A “exceção do localhost”, que salva quem ligou a autenticação antes de criar usuário.</li>
+  <li>Os três erros reais desta aula: <em>requires authentication</em>, <em>Authentication failed</em> e o servidor que sobe sem autenticação nenhuma.</li>
+  <li>Onde guardar a senha e o que <strong>não</strong> fazer com ela.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0.4</strong>, com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (<code>ana@notebook</code>, pasta <code>/home/ana</code>). O servidor de testes usado aqui escuta na porta <code>27042</code>; nos exemplos escrevemos <code>27017</code>, a porta padrão — trocar o número da porta não muda uma linha das respostas. As caixas “Experimente” rodam no simulador do <code>mongosh</code> do próprio guia, que não tem servidor para autenticar: nelas você treina a <em>consulta</em> que responde “quem pode o quê”, que é a metade do trabalho de segurança que se faz com <code>find()</code>.</p>
+
+<hr>
+
+<h2>1. A ideia: a porta da loja sem fechadura</h2>
+
+<p>Pense na loja da Ana às sete da manhã. A porta está aberta porque a faxineira chegou primeiro. Entra o fornecedor, entra o cliente, entra quem passou na calçada e viu a luz acesa. Ninguém fez nada de errado: a porta <strong>estava</strong> aberta. Quem entra decide sozinho o que vai levar da prateleira, porque não existe ninguém no balcão perguntando “o senhor é quem?”.</p>
+
+<p>Um servidor MongoDB recém-instalado é essa loja. Ele aceita conexão de quem conseguir chegar na porta <code>27017</code>, e aceita qualquer comando: listar bancos, ler pedidos, apagar a coleção de produtos. Isso não é falha nem descuido — é uma decisão de projeto para facilitar o primeiro dia de quem está aprendendo. O problema é que o primeiro dia vira o segundo, o segundo vira o mês seguinte, e a loja continua sem fechadura.</p>
+
+<p>Ligar a autenticação é instalar a fechadura e o porteiro. A partir daí, toda conexão precisa dizer <strong>quem é</strong> (usuário e senha) e o servidor confere se aquele usuário tem <strong>permissão</strong> para o que está pedindo. São duas perguntas diferentes, e é importante não confundi-las — a próxima seção separa as duas.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja de verdade</th><th>No MongoDB</th></tr>
+<tr><td>A porta aberta na calçada</td><td>A porta <code>27017</code> aceitando conexão de qualquer um</td></tr>
+<tr><td>O porteiro que pede documento</td><td>A opção <code>--auth</code>, que exige usuário e senha</td></tr>
+<tr><td>O crachá com nome e foto</td><td>O usuário, guardado no banco <code>admin</code> ou no banco da aplicação</td></tr>
+<tr><td>A lista de portas que o crachá abre</td><td>A <em>role</em> (papel): <code>read</code>, <code>readWrite</code>, <code>dbAdmin</code>…</td></tr>
+<tr><td>O livro de visitas da portaria</td><td>O log do servidor, com “Successfully authenticated” e “Authentication failed”</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Por que isso vem no nível 3</strong>
+<p>Nos níveis 1 e 2 o guia usa um servidor sem senha de propósito: assim você erra à vontade. Agora que você já sabe criar, ler e apagar documentos, chegou a hora de fechar a porta — porque um banco sem autenticação na rede da loja é um banco que qualquer um apaga.</p>
+</div>
+
+<hr>
+
+<h2>2. Autenticar × autorizar</h2>
+
+<p><strong>Autenticar</strong> é provar identidade. Você diz “sou a Ana” e entrega a senha; o servidor confere se aquela senha combina com aquele usuário. Se combinar, a sessão passa a ter um nome. Se não combinar, o servidor nem discute o resto: fecha a conversa.</p>
+
+<p><strong>Autorizar</strong> é decidir o que aquele nome pode fazer. A Ana pode ler e gravar no banco <code>loja</code>, mas não pode criar usuários. O Bruno pode ler o catálogo, mas não pode apagar pedidos. A autorização acontece <em>depois</em> da autenticação e em cada comando: o servidor olha a lista de papéis do usuário e compara com a ação pedida.</p>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "São Paulo" })
+Uncaught:
+MongoServerError: not authorized on loja to execute command { find: "usuarios", filter: { cidade: "São Paulo" }, lsid: { id: UUID("9767a75b-f9dc-4839-8746-4bb56c5061be") }, $db: "loja" }</pre>
+
+<p>Esse erro é o retrato da diferença. O usuário <strong>entrou</strong> (autenticou: a senha estava certa), mas não tem o papel que permite <code>find</code> naquele banco (não foi autorizado). Se a senha estivesse errada, a mensagem seria outra — e é justamente essa distinção que ajuda a diagnosticar.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Nome</th><th>Quem responde</th><th>Mensagem quando falha</th></tr>
+<tr><td>“Você é quem diz ser?”</td><td>Autenticação</td><td>O mecanismo (SCRAM, x.509)</td><td><code>Authentication failed.</code></td></tr>
+<tr><td>“Você pode fazer isso?”</td><td>Autorização</td><td>As roles do usuário</td><td><code>not authorized on … to execute command …</code></td></tr>
+<tr><td>“O servidor aceita conexão?”</td><td>Rede e TLS</td><td><code>bindIp</code>, firewall, certificado</td><td><code>connect ECONNREFUSED</code> ou erro de TLS</td></tr>
+</table>
+</div>
+
+<p>Guarde essa tabela: em qualquer problema de acesso, a primeira pergunta é <em>em qual das três linhas eu estou?</em>. Senha errada não se conserta mexendo em role; falta de role não melhora trocando a senha.</p>
+
+<hr>
+
+<h2>3. O padrão do MongoDB é “sem fechadura”</h2>
+
+<p>Antes de mudar qualquer coisa, vale ver o padrão com os próprios olhos. O <code>mongod</code> avisa, no log de inicialização, que a autenticação está desligada. A mensagem fica guardada e pode ser lida de dentro do shell com <code>getLog</code>:</p>
+
+<pre class="file" data-file="mongosh">db.adminCommand({ getLog: "startupWarnings" }).log</pre>
+
+<pre class="term">admin> db.adminCommand({ getLog: "startupWarnings" }).log
+[
+  '{"t":{"$date":"2026-11-25T23:13:24.140+00:00"},"s":"I",  "c":"STORAGE",  "id":22297,   "ctx":"initandlisten","msg":"Using the XFS filesystem is strongly recommended with the WiredTiger storage engine. See http://dochub.mongodb.org/core/prodnotes-filesystem","tags":["startupWarnings"]}\n',
+  '{"t":{"$date":"2026-11-25T23:13:24.917+00:00"},"s":"W",  "c":"CONTROL",  "id":22120,   "ctx":"initandlisten","msg":"Access control is not enabled for the database. Read and write access to data and configuration is unrestricted","tags":["startupWarnings"]}\n',
+  '{"t":{"$date":"2026-11-25T23:13:24.917+00:00"},"s":"W",  "c":"CONTROL",  "id":22184,   "ctx":"initandlisten","msg":"Soft rlimits for open file descriptors too low","attr":{"currentValue":1024,"recommendedMinimum":64000},"tags":["startupWarnings"]}\n'
+]</pre>
+
+<p>A linha que importa é a do campo <code>"s":"W"</code> (de <em>warning</em>, aviso) e id <code>22120</code>: <em>“Access control is not enabled for the database. Read and write access to data and configuration is unrestricted”</em>. Traduzindo: <strong>o controle de acesso não está ligado; leitura e escrita em dados e configuração são irrestritas</strong>. O servidor está te avisando, em inglês, que a loja está aberta.</p>
+
+<p>E não é só aviso. Sem autenticação, qualquer sessão pode criar usuários — inclusive um usuário com poder total. Veja o que acontece num servidor aberto quando alguém roda <code>createUser</code>:</p>
+
+<pre class="file" data-file="mongosh">db.createUser({ user: "teste", pwd: "x", roles: ["read"] })</pre>
+
+<pre class="term">admin> db.createUser({ user: "teste", pwd: "x", roles: ["read"] })
+{ ok: 1 }</pre>
+
+<p><code>{ ok: 1 }</code> significa “feito”. Nenhuma senha de administrador foi pedida, porque não existe administrador. O estado da sessão confirma que ninguém está autenticado:</p>
+
+<pre class="file" data-file="mongosh">db.runCommand({ connectionStatus: 1 })</pre>
+
+<pre class="term">loja> db.runCommand({ connectionStatus: 1 })
+{
+  authInfo: { authenticatedUsers: [], authenticatedUserRoles: [] },
+  ok: 1
+}</pre>
+
+<p>Duas listas vazias: nenhum usuário autenticado, nenhum papel. É o retrato de uma conexão anônima com poder de dono. Se você chegou até aqui achando que “a senha do MongoDB” era algo que se configura na instalação, a notícia é esta: <strong>não existe senha por padrão</strong>. Ela só passa a existir quando você cria um usuário e liga o <code>--auth</code>.</p>
+
+<div class="warning">
+<strong>O detalhe que engana</strong>
+<p>Criar o usuário <em>não</em> liga a autenticação. O <code>mongod</code> continua aceitando conexões anônimas até ser reiniciado com <code>--auth</code> (ou com <code>security.authorization: enabled</code> no arquivo de configuração). Muita gente cria o administrador, considera o assunto resolvido e segue com o servidor aberto.</p>
+</div>
+
+<hr>
+
+<h2>4. O plano em quatro passos</h2>
+
+<p>A ordem importa, e é o que evita o desespero de “liguei a autenticação e perdi o banco”. O plano é sempre o mesmo:</p>
+
+<ol>
+  <li><strong>Parar</strong> o servidor (ou trabalhar numa janela de manutenção).</li>
+  <li><strong>Subir sem <code>--auth</code></strong> e criar o usuário administrador no banco <code>admin</code>.</li>
+  <li><strong>Subir de novo, agora com <code>--auth</code></strong>.</li>
+  <li><strong>Entrar com usuário e senha</strong> e criar os usuários da aplicação, cada um com o papel mínimo.</li>
+</ol>
+
+<p>Por que não criar o usuário já com o servidor autenticado? Porque na primeira vez não há ninguém para autenticar — é o clássico “a chave está dentro do carro”. Existe uma saída de emergência (a exceção do localhost, seção 9), mas ela só funciona uma vez, logo depois de ligar a autenticação, e só a partir da própria máquina. O caminho tranquilo é o da lista acima.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Passo</th><th>Comando</th><th>O que você ganha</th></tr>
+<tr><td>1. Parar</td><td><code>db.shutdownServer()</code> ou <code>systemctl stop mongod</code></td><td>O arquivo de dados fica consistente</td></tr>
+<tr><td>2. Subir aberto</td><td><code>mongod --dbpath ... --port 27017</code></td><td>Poder criar o primeiro usuário</td></tr>
+<tr><td>3. Criar o admin</td><td><code>db.createUser({ … roles: ["root"] })</code></td><td>Um nome com poder total, para uso raro</td></tr>
+<tr><td>4. Subir fechado</td><td><code>mongod --auth --dbpath ... --port 27017</code></td><td>A porta passa a exigir identificação</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. O primeiro usuário: o dono da chave</h2>
+
+<p>Com o servidor ainda aberto, conecte no banco <code>admin</code> — é o banco onde vivem os usuários que valem para o servidor inteiro. O comando é o <code>createUser()</code>:</p>
+
+<pre class="file" data-file="primeiro-admin.js">use admin
+db.createUser({
+  user: "ana_admin",
+  pwd: "SenhaForte123",
+  roles: [ { role: "userAdminAnyDatabase", db: "admin" } ]
+})</pre>
+
+<dl class="anatomy">
+  <dt>use admin</dt><dd>troca o banco atual para <code>admin</code>. Isso não é enfeite: o usuário é criado <strong>no banco em que você está</strong>. Um usuário criado em <code>loja</code> só existe em <code>loja</code>; um criado em <code>admin</code> pode receber papéis que valem para todos os bancos.</dd>
+  <dt>db.createUser</dt><dd>o método que grava o usuário na coleção especial <code>system.users</code>. Ele calcula o <em>hash</em> da senha — o texto puro nunca é guardado.</dd>
+  <dt>({ … })</dt><dd>um objeto com três campos obrigatórios ou quase: <code>user</code>, <code>pwd</code> e <code>roles</code>. As chaves delimitam o documento; os parênteses chamam o método.</dd>
+  <dt>user</dt><dd>o nome de login. Curto, sem espaço, sem acento. Aqui <code>ana_admin</code>: o prefixo deixa claro que é conta de administração, não de aplicação.</dd>
+  <dt>pwd</dt><dd>a senha em texto puro <strong>no momento da criação</strong>. O servidor transforma em hash na hora; a partir daí ninguém — nem você — consegue ler a senha de volta.</dd>
+  <dt>roles</dt><dd>uma <strong>lista</strong> de papéis. Cada item pode ser só o nome (<code>"read"</code>, que vale para o banco atual) ou um objeto <code>{ role, db }</code>, que diz em qual banco o papel vale. É a lista de portas que o crachá abre.</dd>
+  <dt>userAdminAnyDatabase</dt><dd>o papel que permite <em>criar e gerenciar usuários em qualquer banco</em> — e nada mais. Não lê dados, não apaga coleções. É o papel certo para quem cuida de gente, não de conteúdo.</dd>
+</dl>
+
+<pre class="term">$ mongosh --port 27017
+test> use admin
+switched to db admin
+admin> db.createUser({
+...   user: "ana_admin",
+...   pwd: "SenhaForte123",
+...   roles: [ { role: "userAdminAnyDatabase", db: "admin" } ]
+... })
+{ ok: 1 }</pre>
+
+<p>O <code>{ ok: 1 }</code> é a resposta de sucesso do MongoDB — o mesmo formato que você já viu no <code>insertOne</code>. Repare nas reticências <code>...</code>: elas aparecem quando o comando ocupa várias linhas e o shell está esperando o fechamento. Não são algo que você digita.</p>
+
+<div class="note">
+<strong>Qual papel dar ao primeiro usuário?</strong>
+<p>Duas escolas. A primeira cria um <code>root</code> (poder total) e depois usuários específicos. A segunda já cria um <code>userAdminAnyDatabase</code>, que só administra usuários, e usa um segundo usuário com <code>root</code> apenas quando precisa. A segunda é mais segura e é a que este guia usa: se a senha do <code>ana_admin</code> vazar, o invasor consegue criar usuários — ruim, mas não consegue ler os pedidos da loja.</p>
+</div>
+
+<hr>
+
+<h2>6. Subindo o servidor com <code>--auth</code></h2>
+
+<p>Agora a parte que muda o comportamento de tudo. Pare o servidor e suba de novo com uma palavra a mais na linha de comando:</p>
+
+<pre class="file" data-file="terminal">mongod --dbpath /home/ana/mongo-data --port 27017 --bind_ip 127.0.0.1 --auth</pre>
+
+<dl class="anatomy">
+  <dt>mongod</dt><dd>o programa servidor. É ele que guarda os dados; o <code>mongosh</code> é só o cliente que conversa com ele.</dd>
+  <dt>--dbpath /home/ana/mongo-data</dt><dd>a pasta onde ficam os arquivos do banco. Precisa ser <strong>a mesma</strong> de antes, senão você sobe um banco vazio e acha que perdeu tudo.</dd>
+  <dt>--port 27017</dt><dd>a porta de escuta. O padrão já é 27017; escrever explicitamente evita confusão quando há mais de um servidor na máquina.</dd>
+  <dt>--bind_ip 127.0.0.1</dt><dd>o endereço em que o servidor aceita conexão. <code>127.0.0.1</code> significa “só esta máquina”. Isso é assunto da aula <a href="rede.html">Protegendo a Rede</a>, mas já vale saber: autenticação não substitui firewall.</dd>
+  <dt>--auth</dt><dd>liga o controle de acesso. Sem ela, os usuários existem mas ninguém é obrigado a usá-los. Com ela, toda conexão começa sem poderes e precisa se identificar.</dd>
+</dl>
+
+<p>O que muda no dia a dia é imediato. Uma conexão sem credenciais deixa de conseguir ler:</p>
+
+<pre class="term">$ mongosh --port 27017
+test> use loja
+switched to db loja
+loja> db.usuarios.find()
+Uncaught:
+MongoServerError: Command find requires authentication</pre>
+
+<p><em>“Command find requires authentication”</em> quer dizer: <strong>o comando find exige autenticação</strong>. Não é “senha errada”, nem “usuário sem permissão”: é o servidor dizendo que a sessão nem tentou se identificar. A correção é entrar com credenciais — ou, dentro de um shell já aberto, usar <code>db.auth()</code>.</p>
+
+<hr>
+
+<h2>7. Entrando: a string de conexão</h2>
+
+<p>Há dois jeitos de se identificar. O primeiro é abrir o shell e chamar <code>db.auth()</code>:</p>
+
+<pre class="file" data-file="mongosh">use admin
+db.auth("ana_admin", "SenhaForte123")</pre>
+
+<pre class="term">test> use admin
+switched to db admin
+admin> db.auth("ana_admin", "SenhaForte123")
+{ ok: 1 }</pre>
+
+<p>O segundo — o que você vai usar em aplicação, script e backup — é passar tudo na <strong>string de conexão</strong>, aquela linha que começa com <code>mongodb://</code>:</p>
+
+<pre class="file" data-file="terminal">mongosh "mongodb://ana_admin:SenhaForte123@127.0.0.1:27017/loja?authSource=admin"</pre>
+
+<dl class="anatomy">
+  <dt>mongodb://</dt><dd>o esquema (o “tipo” do endereço). Diz ao cliente que a conversa é com um MongoDB. Com TLS e vários servidores, aparece também <code>mongodb+srv://</code> — assunto da aula <a href="atlas.html">Atlas</a>.</dd>
+  <dt>ana_admin</dt><dd>o nome do usuário. Se a senha tiver <code>@</code>, <code>:</code> ou <code>/</code>, ela precisa ser codificada (por exemplo, <code>@</code> vira <code>%40</code>).</dd>
+  <dt>:SenhaForte123</dt><dd>a senha, depois dos dois-pontos. Colada na linha de comando, ela fica no histórico do shell — por isso, em produção, prefira pedir a senha na hora ou usar um arquivo com permissão restrita.</dd>
+  <dt>@127.0.0.1:27017</dt><dd>o endereço e a porta do servidor. O <code>@</code> separa “quem” de “onde”.</dd>
+  <dt>/loja</dt><dd>o banco em que a sessão já entra. Se você omitir, o shell abre em <code>test</code>.</dd>
+  <dt>?authSource=admin</dt><dd>o banco <strong>onde o usuário foi criado</strong>. Este é o parâmetro que mais causa erro: o padrão é o banco da conexão (aqui, <code>loja</code>), mas o <code>ana_admin</code> mora em <code>admin</code>. Sem ele, o servidor procura o usuário no banco errado e responde “senha errada”.</dd>
+</dl>
+
+<pre class="term">$ mongosh "mongodb://ana_admin:SenhaForte123@127.0.0.1:27017/loja?authSource=admin"
+Current Mongosh Log ID: 661c193d88fa40a1
+Connecting to: mongodb://<credentials>@127.0.0.1:27017/loja?authSource=admin
+Using MongoDB: 8.0.4
+Using Mongosh: 2.5.6
+
+loja> db.usuarios.find({ cidade: "São Paulo" })
+Uncaught:
+MongoServerError: not authorized on loja to execute command { find: "usuarios", filter: { cidade: "São Paulo" }, lsid: { id: UUID("9767a75b-f9dc-4839-8746-4bb56c5061be") }, $db: "loja" }</pre>
+
+<p>Autenticou — e mesmo assim não leu. Isso não é bug: o <code>ana_admin</code> tem <code>userAdminAnyDatabase</code>, que administra <strong>usuários</strong>, não <strong>dados</strong>. O servidor está sendo obediente ao princípio do menor privilégio. A prova de que a autenticação funcionou está no estado da sessão:</p>
+
+<pre class="term">loja> db.runCommand({ connectionStatus: 1 }).authInfo
+{
+  authenticatedUsers: [ { user: 'ana_admin', db: 'admin' } ],
+  authenticatedUserRoles: [ { role: 'userAdminAnyDatabase', db: 'admin' } ]
+}</pre>
+
+<p>Compare com o <code>{ authenticatedUsers: [], authenticatedUserRoles: [] }</code> da seção 3: agora há um nome e um papel. É essa diferença que o servidor consulta a cada comando.</p>
+
+<div class="trymongosh" data-goal="cmd:find\(\{\s*papel;;outre:ana">
+<p class="try-task"><strong>Missão:</strong> o simulador não tem servidor para autenticar, mas tem o catálogo que a Ana montou para saber quem pode o quê: a coleção <code>acessos</code>, com um documento por pessoa. O código abaixo mostra todos; mude o filtro para trazer <strong>só quem tem <code>papel: "dono"</code></strong>.</p>
+<pre class="script" data-file="mongosh">db.acessos.insertMany([
+  { usuario: "ana", papel: "dono", ativo: true },
+  { usuario: "bruno", papel: "vendedor", ativo: true },
+  { usuario: "carla", papel: "estagiaria", ativo: false }
+])
+db.acessos.find()</pre>
+<pre class="solucao" data-file="mongosh">db.acessos.insertMany([
+  { usuario: "ana", papel: "dono", ativo: true },
+  { usuario: "bruno", papel: "vendedor", ativo: true },
+  { usuario: "carla", papel: "estagiaria", ativo: false }
+])
+db.acessos.find({ papel: "dono" })</pre>
+</div>
+
+<hr>
+
+<h2>8. O que o administrador de usuários ainda não pode fazer</h2>
+
+<p>Vale repetir com todas as letras, porque é o erro de interpretação mais comum: um usuário com <code>userAdminAnyDatabase</code> <strong>não</strong> lê os dados da loja. Para ler, ele precisa de um papel de leitura. A mensagem é explícita e mostra o comando inteiro que foi recusado:</p>
+
+<pre class="term">admin> db.getSiblingDB("loja").createUser({
+...   user: "ana_app", pwd: "outraSenha1",
+...   roles: [ { role: "readWrite", db: "loja" } ]
+... })
+{ ok: 1 }</pre>
+
+<p>Esse <code>{ ok: 1 }</code> é o administrador criando um usuário <em>de aplicação</em>: <code>ana_app</code>, com <code>readWrite</code> no banco <code>loja</code>. Agora sim, com o usuário novo, a leitura funciona — e o <code>authSource</code> muda, porque esse usuário mora em <code>loja</code>, não em <code>admin</code>:</p>
+
+<pre class="file" data-file="terminal">mongosh "mongodb://ana_app:outraSenha1@127.0.0.1:27017/loja?authSource=loja"</pre>
+
+<pre class="term">$ mongosh "mongodb://ana_app:outraSenha1@127.0.0.1:27017/loja?authSource=loja"
+loja> db.usuarios.countDocuments()
+3
+loja> db.usuarios.find({ cidade: "São Paulo" }, { nome: 1, _id: 0 })
+[ { nome: 'Ana' }, { nome: 'Carla' } ]</pre>
+
+<p>E o que o <code>ana_app</code> não pode? Quase tudo que não seja ler e gravar dados. Tentar listar usuários, por exemplo:</p>
+
+<pre class="term">loja> db.getUsers()
+Uncaught:
+MongoServerError: not authorized on loja to execute command { usersInfo: 1, lsid: { id: UUID("d8b11b6e-6248-49f0-9863-ec36d9ac4969") }, $db: "loja" }</pre>
+
+<p>O nome do comando aparece dentro do erro (<code>usersInfo</code>) porque o MongoDB mostra o pedido recusado. Isso ajuda a diagnosticar e é uma razão a mais para não dar <code>root</code> a quem só precisa ler uma coleção: o erro vira uma aula de qual papel faltou.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Usuário</th><th>Papel</th><th>Consegue</th><th>Não consegue</th></tr>
+<tr><td><code>ana_admin</code> (em <code>admin</code>)</td><td><code>userAdminAnyDatabase</code></td><td>Criar, listar e remover usuários em qualquer banco</td><td>Ler ou gravar documentos da loja</td></tr>
+<tr><td><code>ana_app</code> (em <code>loja</code>)</td><td><code>readWrite</code></td><td>Ler, inserir, atualizar e apagar documentos de <code>loja</code></td><td>Listar usuários, ver opções do servidor</td></tr>
+<tr><td><code>ana_root</code> (em <code>admin</code>)</td><td><code>root</code></td><td>Tudo, inclusive desligar o servidor</td><td>— (é o poder sem limite; use só em emergência)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. A exceção do localhost: a saída de emergência</h2>
+
+<p>Existe uma situação em que o servidor com <code>--auth</code> aceita um comando sem credenciais: quando <strong>não existe nenhum usuário</strong> e a conexão vem da própria máquina (<code>127.0.0.1</code> ou socket Unix). Chama-se <em>localhost exception</em> — exceção do localhost — e serve para você criar o primeiro usuário sem ficar trancado fora.</p>
+
+<pre class="term">$ mongosh --port 27017
+test> use loja
+switched to db loja
+loja> db.usuarios.find()
+Uncaught:
+MongoServerError: not authorized on loja to execute command { find: "usuarios", filter: {}, lsid: { id: UUID("663234a5-9c24-4407-84fd-aba9146c22f3") }, $db: "loja" }</pre>
+
+<p>Repare: com a autenticação ligada e <strong>sem nenhum usuário</strong> criado, o erro é <code>not authorized</code> (e não <em>requires authentication</em>). O servidor sabe que você é local, mas não sabe quem você é. A exceção permite um único tipo de comando, o <code>createUser</code> do primeiro usuário:</p>
+
+<pre class="term">loja> use admin
+switched to db admin
+admin> db.createUser({ user: "ana_admin", pwd: "SenhaForte123", roles: ["root"] })
+{ ok: 1 }</pre>
+
+<p>Feito isso, a exceção <strong>morre na mesma hora</strong>. Qualquer outra criação de usuário passa a exigir autenticação:</p>
+
+<pre class="term">admin> db.createUser({ user: "outro", pwd: "x", roles: ["read"] })
+Uncaught:
+MongoServerError: Command createUser requires authentication</pre>
+
+<p>Três consequências práticas dessa mecânica:</p>
+
+<ul>
+  <li>a exceção só vale <strong>na própria máquina</strong>; se o servidor está exposto na rede e ninguém criou usuário, ninguém de fora entra — mas também ninguém de fora consegue consertar de longe;</li>
+  <li>se você esquecer a senha do único usuário, a exceção <strong>não</strong> volta: o servidor já tem usuário, então a saída é parar o servidor, subir sem <code>--auth</code>, redefinir a senha e subir de novo com <code>--auth</code>;</li>
+  <li>é possível desligar a exceção de vez com <code>--setParameter enableLocalhostAuthBypass=false</code>; em servidor de produção bem configurado, é o que se faz.</li>
+</ul>
+
+<p>Para conferir que a exceção está ligada (o padrão é <code>true</code>), e para ver quais mecanismos de autenticação o servidor aceita:</p>
+
+<pre class="term">admin> db.adminCommand({ getParameter: 1, enableLocalhostAuthBypass: 1 })
+{ enableLocalhostAuthBypass: true, ok: 1 }
+admin> db.adminCommand({ getParameter: 1, authenticationMechanisms: 1 })
+{
+  authenticationMechanisms: [ 'MONGODB-X509', 'SCRAM-SHA-1', 'SCRAM-SHA-256' ],
+  ok: 1
+}</pre>
+
+<p>Os três nomes em <code>authenticationMechanisms</code> são os jeitos de provar identidade que este servidor aceita: <code>SCRAM-SHA-1</code> e <code>SCRAM-SHA-256</code> são senha (o segundo é o moderno, com hash mais forte) e <code>MONGODB-X509</code> é certificado de cliente — o mesmo tipo de certificado da aula <a href="tls.html">TLS</a>. Se você não configurou nada, os usuários nascem com os dois SCRAM.</p>
+
+<hr>
+
+<h2>10. Formas diferentes de ligar a mesma autenticação</h2>
+
+<p><code>--auth</code> na linha de comando é o jeito rápido, bom para teste. Em servidor de verdade, a opção mora num <strong>arquivo de configuração</strong> (YAML), porque ninguém quer uma linha de comando de dez parâmetros no histórico:</p>
+
+<pre class="file" data-file="mongod.conf">net:
+  port: 27017
+  bindIp: 127.0.0.1
+
+storage:
+  dbPath: /home/ana/mongo-data
+
+systemLog:
+  destination: file
+  path: /home/ana/mongo-data/mongod.log
+  logAppend: true
+
+security:
+  authorization: enabled</pre>
+
+<dl class="anatomy">
+  <dt>net</dt><dd>o bloco da rede: <code>port</code> e <code>bindIp</code>. <code>bindIp</code> aceita uma lista separada por vírgula para escutar em mais de um endereço.</dd>
+  <dt>storage.dbPath</dt><dd>onde ficam os dados. Precisa ser o mesmo caminho usado antes, ou o servidor sobe vazio.</dd>
+  <dt>systemLog</dt><dd>para onde vai o log. <code>destination: file</code> grava em arquivo (o normal em servidor); <code>logAppend: true</code> continua o arquivo em vez de apagá-lo a cada reinício.</dd>
+  <dt>security.authorization</dt><dd>o equivalente a <code>--auth</code>. O valor é <code>enabled</code> (ligado) ou <code>disabled</code> (padrão).</dd>
+</dl>
+
+<p>Para usar: <code>mongod --config /home/ana/mongod.conf</code>. O servidor mostra, na inicialização, o que entendeu do arquivo; e você pode conferir de dentro do shell com <code>getCmdLineOpts</code>:</p>
+
+<pre class="term">$ mongod --config /home/ana/mongod.conf
+about to fork child process, waiting until server is ready for connections.
+forked process: 163368
+child process started successfully, parent exiting
+
+$ mongosh --quiet --port 27017
+test> db.adminCommand({ getCmdLineOpts: 1 }).parsed
+{
+  config: '/home/ana/mongod.conf',
+  net: { bindIp: '127.0.0.1', port: 27017 },
+  processManagement: { fork: true },
+  storage: { dbPath: '/home/ana/mongo-data' },
+  systemLog: { destination: 'file', path: '/home/ana/mongo-data/mongod.log' }
+}</pre>
+
+<div class="note">
+<strong>Quem pode ler <code>getCmdLineOpts</code></strong>
+<p>Só usuários com papel de administração de servidor (como <code>root</code> ou <code>hostManager</code>). Um <code>userAdminAnyDatabase</code> recebe <code>not authorized on admin to execute command { getCmdLineOpts: 1, … }</code>. Não é implicância: as opções de linha de comando mostram caminhos de arquivo e configuração interna — informação útil para quem quer atacar.</p>
+</div>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Três erros concentram 90% das dúvidas de quem liga a autenticação pela primeira vez. Todos os textos abaixo são cópias do servidor real.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>Command find requires authentication</code></strong>
+<p>Você ligou o <code>--auth</code> e tentou ler sem se identificar.</p>
+<pre class="out">MongoServerError: Command find requires authentication</pre>
+<p>Leia como “o comando <code>find</code> exige autenticação”. Não é permissão: é identidade. Solução: conectar com a string de conexão completa ou rodar <code>db.auth()</code>. Se você <em>acha</em> que se autenticou, confira com <code>db.runCommand({ connectionStatus: 1 })</code> — se <code>authenticatedUsers</code> estiver vazio, não autenticou.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>Authentication failed.</code> com a senha certa</strong>
+<p>O caso clássico: o usuário foi criado em <code>admin</code> e a conexão aponta para <code>loja</code> sem dizer onde procurar.</p>
+<pre class="out">MongoServerError: Authentication failed.</pre>
+<p>O servidor procura <code>ana_admin</code> no banco <code>loja</code>, não encontra, e responde com a mesma mensagem que usaria para senha errada — de propósito, para não revelar se o usuário existe. Duas correções possíveis: acrescentar <code>?authSource=admin</code> na string, ou criar o usuário no banco em que a aplicação conecta. Note o ponto final: a mensagem termina com <code>.</code>, e é assim que ela sai.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — tudo funciona, e isso é o problema</strong>
+<p>Você criou o usuário administrador, reiniciou o serviço… e esqueceu o <code>--auth</code>. O servidor sobe normal, ninguém pede senha, e a impressão é de sucesso.</p>
+<pre class="out">{ "msg": "Access control is not enabled for the database. Read and write access to data and configuration is unrestricted" }</pre>
+<p>O aviso está no log de inicialização e em <code>getLog("startupWarnings")</code>. Confira também com <code>db.adminCommand({ getParameter: 1, authenticationMechanisms: 1 })</code> — não resolve, mas <code>connectionStatus</code> resolve: se você lê dados com <code>authenticatedUsers</code> vazio, a autenticação está desligada. Essa é a falha mais perigosa das três, porque não dá erro nenhum.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção ou comando</th><th>O que faz</th><th>Quando usar</th></tr>
+<tr><td><code>mongod --auth</code></td><td>Exige autenticação em toda conexão</td><td>Sempre, em qualquer servidor com dado real</td></tr>
+<tr><td><code>security.authorization: enabled</code></td><td>O mesmo, no arquivo de configuração</td><td>Servidor de produção, com systemd</td></tr>
+<tr><td><code>db.createUser({ user, pwd, roles })</code></td><td>Cria um usuário <strong>no banco atual</strong></td><td>Primeiro usuário e usuários de aplicação</td></tr>
+<tr><td><code>db.auth(usuario, senha)</code></td><td>Autentica a sessão já aberta</td><td>Teste rápido dentro do shell</td></tr>
+<tr><td><code>db.runCommand({ connectionStatus: 1 })</code></td><td>Mostra quem está autenticado e com quais papéis</td><td>Sempre que “não sei por que não tenho acesso”</td></tr>
+<tr><td><code>?authSource=admin</code></td><td>Diz em qual banco o usuário foi criado</td><td>Sempre que o usuário não mora no banco da conexão</td></tr>
+<tr><td><code>enableLocalhostAuthBypass</code></td><td>Permite criar o primeiro usuário local</td><td>Depois de ligar <code>--auth</code> sem usuário; desligue em produção</td></tr>
+<tr><td><code>db.getUsers()</code></td><td>Lista os usuários do banco atual</td><td>Auditoria de contas</td></tr>
+<tr><td><code>db.updateUser(nome, { pwd })</code></td><td>Troca a senha de um usuário existente</td><td>Vazamento suspeito, saída de funcionário</td></tr>
+<tr><td><code>db.dropUser(nome)</code></td><td>Remove o usuário</td><td>Desligamento de pessoa ou serviço</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sintoma</th><th>Quem está falando</th><th>Primeira providência</th></tr>
+<tr><td><code>Command find requires authentication</code></td><td>Autenticação desligada na sessão</td><td>Entrar com usuário e senha (ou <code>db.auth</code>)</td></tr>
+<tr><td><code>Authentication failed.</code></td><td>Usuário/senha/banco de origem</td><td>Conferir <code>authSource</code> e a senha</td></tr>
+<tr><td><code>not authorized on …</code></td><td>Autorização (roles)</td><td>Dar o papel mínimo que falta</td></tr>
+<tr><td><code>connect ECONNREFUSED</code></td><td>Rede</td><td>Ver se o servidor está no ar e na porta certa</td></tr>
+<tr><td>Aviso <em>Access control is not enabled</em></td><td>O próprio servidor</td><td>Subir com <code>--auth</code></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\{\s*ativo:\s*true;;semerro">
+<p class="try-task"><strong>Missão:</strong> antes de fechar a porta, a Ana precisa saber <strong>quantas</strong> pessoas do time ainda têm acesso ativo. Use a coleção <code>acessos</code> e devolva só o número <code>2</code>.</p>
+<pre class="script" data-file="mongosh">db.acessos.insertMany([
+  { usuario: "ana", papel: "dono", ativo: true },
+  { usuario: "bruno", papel: "vendedor", ativo: true },
+  { usuario: "carla", papel: "estagiaria", ativo: false }
+])
+db.acessos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.acessos.insertMany([
+  { usuario: "ana", papel: "dono", ativo: true },
+  { usuario: "bruno", papel: "vendedor", ativo: true },
+  { usuario: "carla", papel: "estagiaria", ativo: false }
+])
+db.acessos.countDocuments({ ativo: true })</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:version\(\);;semerro;;outre:^8\.0\.4\s*$">
+<p class="try-task"><strong>Missão final:</strong> depois de reiniciar o servidor com <code>--auth</code>, a primeira coisa a fazer é provar que ele respondeu. Peça a <strong>versão do servidor</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.stats()</pre>
+<pre class="solucao" data-file="mongosh">db.version()</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o MongoDB faz com a autenticação logo depois de instalado?</p><label><input type="radio" name="q1"> exige uma senha criada no instalador</label><label><input type="radio" name="q1"> não exige nada: qualquer conexão pode ler e gravar</label><label><input type="radio" name="q1"> só aceita conexão de <code>127.0.0.1</code> com senha</label><label><input type="radio" name="q1"> pergunta a senha na primeira conexão e a guarda</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O usuário <code>ana_admin</code> foi criado no banco <code>admin</code>. Qual string de conexão entra corretamente no banco <code>loja</code>?</p><label><input type="radio" name="q2"> <code>mongodb://ana_admin:SenhaForte123@127.0.0.1:27017/loja</code></label><label><input type="radio" name="q2"> <code>mongodb://127.0.0.1:27017/loja?user=ana_admin</code></label><label><input type="radio" name="q2"> <code>mongodb://ana_admin:SenhaForte123@127.0.0.1:27017/loja?authSource=admin</code></label><label><input type="radio" name="q2"> <code>mongo://admin@127.0.0.1/loja</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Você criou o administrador, mas <code>db.usuarios.find()</code> responde <code>not authorized on loja</code>. O que aconteceu?</p><label><input type="radio" name="q3"> a autenticação funcionou; faltam papéis que permitam ler dados</label><label><input type="radio" name="q3"> a senha está errada</label><label><input type="radio" name="q3"> o servidor está sem <code>--auth</code></label><label><input type="radio" name="q3"> o banco <code>loja</code> não existe</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.<input data-answer="auth">("ana_admin", "SenhaForte123")</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O MongoDB nasce <strong>sem autenticação</strong>: qualquer conexão pode ler, gravar e criar usuários. O próprio servidor avisa isso no log de inicialização (id <code>22120</code>).</li>
+  <li><strong>Autenticar</strong> é provar quem você é; <strong>autorizar</strong> é decidir o que você pode. As mensagens de erro são diferentes: <code>Authentication failed.</code> × <code>not authorized on …</code>.</li>
+  <li>Criar usuário <strong>não</strong> liga a autenticação — ela só vale depois de reiniciar com <code>--auth</code> ou <code>security.authorization: enabled</code>.</li>
+  <li>A ordem segura é: parar, subir aberto, criar o administrador em <code>admin</code>, subir com <code>--auth</code> e então criar os usuários da aplicação.</li>
+  <li>Na string de conexão, <code>?authSource=</code> diz <strong>onde o usuário foi criado</strong>. Sem ele, o servidor procura no banco da conexão e responde <code>Authentication failed.</code></li>
+  <li><code>userAdminAnyDatabase</code> administra usuários, não dados: ler exige <code>read</code> ou <code>readWrite</code>.</li>
+  <li>A exceção do localhost permite criar o <strong>primeiro</strong> usuário sem credenciais, e morre no instante seguinte.</li>
+  <li>Senha em linha de comando fica no histórico do shell. Em produção, use arquivo de configuração, variável de ambiente ou pedido interativo.</li>
+  <li>Autenticação não substitui firewall: a aula <a href="rede.html">Protegendo a Rede</a> cuida do <code>bindIp</code>; a <a href="tls.html">TLS</a>, da conversa criptografada.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
