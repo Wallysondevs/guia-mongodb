@@ -1,0 +1,584 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GridFS — guardando arquivos grandes no MongoDB | Guia MongoDB</title>
+<meta name="description" content="GridFS na prática: como o MongoDB guarda fotos e vídeos em fs.files e fs.chunks, o limite de 16 MB, o mongofiles e o GridFSBucket do driver Node.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">GridFS</span></h1>
+
+<p class="intro">A <strong>Ana</strong> vende camiseta e, para vender, precisa de foto. Cada peça tem a foto da frente, a das costas e o detalhe da estampa. Ela guarda tudo no MongoDB, no mesmo banco <code>loja</code> onde ficam os pedidos — assim um único backup resolve. Só que a foto do catálogo de verão tem 700 KB, e o MongoDB tem um teto de <strong>16 MB por documento</strong>. Até aí, tranquilo: 700 KB cabem. Mas o vídeo de 40 segundos que ela quer colocar na página da loja tem 180 MB e <em>não</em> cabe, por mais que ela tente. GridFS é a solução que o próprio MongoDB oferece: ele <strong>corta o arquivo em pedaços</strong> de 255 KB, guarda cada pedaço como um documento e anota a lista numa ficha. Nesta aula você vê o arquivo sendo cortado, os dois armários que o GridFS usa e como remontar tudo do outro lado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que existe um limite de <strong>16 MB</strong> por documento e o que acontece quando você o ultrapassa.</li>
+  <li>A ideia do GridFS: <strong>dois armários</strong>, <code>fs.files</code> (a ficha) e <code>fs.chunks</code> (os pedaços).</li>
+  <li>Enviar, listar e baixar arquivo com o <code>mongofiles</code>, o programa de linha de comando.</li>
+  <li>Ler a ficha em <code>fs.files</code> e os pedaços em <code>fs.chunks</code> com <code>find()</code> e <code>aggregate()</code>.</li>
+  <li>Como o tamanho de cada pedaço (<code>chunkSize</code>) e o número de ordem (<code>n</code>) remontam o arquivo.</li>
+  <li>Os índices que o GridFS cria sozinho e por que o <code>unique</code> importa.</li>
+  <li>Usar <code>GridFSBucket</code> no driver do Node: enviar, baixar e apagar.</li>
+  <li>Três erros reais: arquivo local inexistente, arquivo remoto inexistente e documento acima de 16 MB.</li>
+  <li>Quando <strong>não</strong> usar GridFS — porque existe vida além do banco.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas em um <strong>MongoDB 8.0.4</strong> real, com o banco <code>loja</code>, o <code>mongosh</code> 2.5.6, o <code>mongofiles</code> da mesma instalação e o driver <code>mongodb</code> 6.22 no Node. A máquina é a da Ana: usuária <code>ana</code>, computador <code>notebook</code>, arquivos em <code>/home/ana</code>.</p>
+
+<div class="note">
+<strong>Aviso sobre as caixas "Experimente"</strong>
+<p>O simulador do site não implementa GridFS: ele não conhece o comando <code>mongofiles</code> nem o objeto <code>GridFSBucket</code>. Mas <code>fs.files</code> e <code>fs.chunks</code> são <strong>coleções comuns</strong> por dentro, e é isso que as caixas desta aula treinam — contar, somar e apagar documentos nessas duas coleções. Como o nome tem ponto, elas só abrem pelo <code>db.getCollection("fs.chunks")</code>. No simulador o binário <code>data</code> é representado por um campo <code>tamanho</code>; no servidor real, quem faz essa conta é o <code>$binarySize</code>, que aparece nas saídas <code>$ mongosh</code>.</p>
+</div>
+
+<hr>
+
+<h2>1. O problema: a foto que não cabe</h2>
+
+<p>Um documento do MongoDB é guardado como <strong>BSON</strong> (aula <a href="json-bson.html">JSON e BSON</a>) e o servidor impõe um teto de <strong>16 MB</strong> por documento — 16.777.216 bytes, para ser exato. Esse número não é capricho: ele define quanto o servidor precisa reservar na memória para mover um documento de um lado para o outro, e é grande o bastante para qualquer ficha de cadastro, Nota Fiscal ou texto.</p>
+
+<p>Para foto de camiseta, 16 MB também bastam: uma foto de 700 KB cabe 23 vezes. O problema aparece com <strong>vídeo</strong>, com <strong>áudio longo</strong> e com <strong>arquivo compactado</strong> de backup. O teste abaixo mostra o que o servidor responde quando você tenta guardar 16 MB e um pouquinho:</p>
+
+<pre class="term">loja> const s = "x".repeat(16 * 1024 * 1024 + 1000)
+loja> db.grande.insertOne({ nome: "video.mp4", dados: s })
+Uncaught:
+MongoServerError: object to insert too large. size in bytes: 16778270, max size: 16777216</pre>
+
+<p>A mensagem é direta: "objeto grande demais para inserir; tamanho em bytes 16.778.270, tamanho máximo 16.777.216". Note que o servidor <strong>calcula e informa</strong> os dois números — é útil para saber o quanto você passou. E note também que o erro vem do servidor, não do shell: a operação foi enviada, o servidor olhou o tamanho e recusou.</p>
+
+<p>Existem três saídas possíveis para a Ana, e vale conhecer as três antes de escolher:</p>
+
+<ul>
+  <li><strong>guardar o arquivo fora do banco</strong>, num serviço de arquivos, e deixar no MongoDB só o caminho (uma <em>string</em>). É o mais barato e o mais comum;</li>
+  <li><strong>comprimir e cortar o vídeo</strong> até caber em 16 MB. Serve para clipe curto, não para catálogo;</li>
+  <li><strong>GridFS</strong>: deixar o MongoDB cortar o arquivo em pedaços e guardar cada pedaço num documento separado, mantendo tudo dentro do banco e do mesmo backup.</li>
+</ul>
+
+<p>A terceira é a que esta aula ensina, e ela tem um custo que precisa ser dito desde já: o arquivo passa a ocupar <strong>duas coleções</strong> e o servidor faz trabalho extra para remontar. Você ganha backup único e acesso pelo mesmo driver; perde simplicidade e um pouco de velocidade.</p>
+
+<hr>
+
+<h2>2. A ideia: dois armários em vez de um</h2>
+
+<p>Pense no arquivo como um livro grosso que não cabe na gaveta. Em vez de forçar, você arranca as páginas em blocos de 30, numera cada bloco e guarda todos numa caixa. Na gaveta do fichário vai só uma <strong>ficha</strong> dizendo: "livro tal, 412 páginas, blocos de 30, está na caixa 7". Quem quiser ler, pega a ficha, vai na caixa e monta os blocos na ordem dos números.</p>
+
+<p>O GridFS faz exatamente isso, com nomes próprios:</p>
+
+<dl class="anatomy">
+  <dt>fs.files</dt><dd>a <strong>ficha</strong>. Um documento por arquivo, com nome, tamanho total em bytes, tamanho do bloco, data de envio e um campo livre <code>metadata</code>. É a gaveta que você consulta para saber o que existe.</dd>
+  <dt>fs.chunks</dt><dd>os <strong>blocos</strong>. Um documento por pedaço, com três campos que importam: <code>files_id</code> (a qual ficha este pedaço pertence), <code>n</code> (a posição dele, começando em 0) e <code>data</code> (os bytes, em tipo binário).</dd>
+  <dt>chunkSize</dt><dd>o tamanho de cada bloco, em bytes. O padrão é <strong>261.120</strong> — 255 KB. Está gravado na ficha, porque arquivos antigos podem ter blocos de outro tamanho e o leitor precisa saber.</dd>
+  <dt>length</dt><dd>o tamanho <strong>total</strong> do arquivo original, em bytes. É com este número que o leitor sabe quando parar: o último bloco quase sempre é menor que os outros.</dd>
+  <dt>metadata</dt><dd>um objeto livre para você guardar o que quiser: SKU da camiseta, largura e altura da foto, quem enviou. É o campo que permite achar arquivo por assunto, e não só por nome.</dd>
+</dl>
+
+<p>O prefixo <code>fs.</code> não é fixo. O GridFS aceita outro nome de <em>bucket</em> (balde): se você criar com <code>bucketName: "fotos"</code>, as coleções passam a ser <code>fotos.files</code> e <code>fotos.chunks</code>. O padrão, quando você não diz nada, é <code>fs</code>. Isso permite separar, por exemplo, as fotos de catálogo dos vídeos de propaganda.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na biblioteca</th><th>No GridFS</th><th>O que guarda</th></tr>
+<tr><td>A ficha do livro na gaveta</td><td><code>fs.files</code></td><td>nome, <code>length</code>, <code>chunkSize</code>, <code>uploadDate</code>, <code>metadata</code></td></tr>
+<tr><td>Cada bloco de páginas na caixa</td><td><code>fs.chunks</code></td><td><code>files_id</code>, <code>n</code>, <code>data</code></td></tr>
+<tr><td>O número do bloco escrito na capa</td><td>O campo <code>n</code></td><td>0, 1, 2… até o último</td></tr>
+<tr><td>O código que liga bloco ao livro</td><td><code>files_id</code></td><td>o <code>_id</code> da ficha em <code>fs.files</code></td></tr>
+<tr><td>Quantas páginas tem o livro</td><td><code>length</code></td><td>o tamanho total em bytes</td></tr>
+<tr><td>O tamanho de cada bloco</td><td><code>chunkSize</code></td><td>261.120 bytes por padrão</td></tr>
+</table>
+</div>
+
+<p>Repare numa consequência importante: <strong>um arquivo no GridFS nunca é inserido de uma vez</strong>. Ele vira N documentos em <code>fs.chunks</code> mais 1 em <code>fs.files</code>. Se você apagar só a ficha, os blocos ficam órfãos ocupando disco. É por isso que existe uma API (o <code>GridFSBucket</code>) e um programa (<code>mongofiles</code>) que apagam as duas coisas juntas.</p>
+
+<hr>
+
+<h2>3. Enviando o primeiro arquivo com <code>mongofiles</code></h2>
+
+<p>Antes de programar, veja funcionando. O MongoDB vem com o programa <code>mongofiles</code>, que faz o papel de "gerenciador de arquivos" do banco. Ele não é um shell: é um executável separado, que recebe o arquivo, corta em blocos e grava.</p>
+
+<p>Primeiro a Ana confere o arquivo no disco:</p>
+
+<pre class="term">$ ls -l catalogo-verao.jpg
+-rw-rw-r-- 1 ana ana 700000 nov 25 23:44 catalogo-verao.jpg</pre>
+
+<p>Setecentos mil bytes. Agora o envio:</p>
+
+<pre class="file" data-file="terminal">$ mongofiles --port 27031 -d loja put catalogo-verao.jpg</pre>
+
+<pre class="term">$ mongofiles --port 27031 -d loja put catalogo-verao.jpg
+2026-11-25T23:44:25.313+0000	adding gridFile: catalogo-verao.jpg
+
+2026-11-25T23:44:25.340+0000	added gridFile: catalogo-verao.jpg</pre>
+
+<p>Duas linhas, com data e hora na frente. A primeira ("adding") diz que o programa começou; a segunda ("added") que terminou. O <code>--port</code> aponta para o servidor certo e o <code>-d loja</code> escolhe o banco — <strong>sem</strong> ele, o <code>mongofiles</code> grava no banco <code>test</code> e você fica procurando o arquivo no lugar errado. Esse é um tropeço clássico.</p>
+
+<p>Para ver o que está guardado, o comando é <code>list</code>:</p>
+
+<pre class="term">$ mongofiles --port 27031 -d loja list
+catalogo-verao.jpg	700000</pre>
+
+<p>Nome e tamanho, separados por uma tabulação. E para trazer de volta ao disco, <code>get</code>:</p>
+
+<pre class="term">$ mongofiles --port 27031 -d loja get catalogo-verao.jpg
+2026-11-25T23:44:33.102+0000	finished writing to catalogo-verao.jpg</pre>
+
+<p>Terceiro comando do trio: <code>put</code> envia, <code>list</code> lista, <code>get</code> baixa. Há ainda <code>search</code> (busca por pedaço do nome) e <code>delete</code> (apaga ficha e blocos). Todos aceitam <code>--port</code>, <code>-d</code> (banco) e <code>-u</code>/<code>-p</code> quando o servidor pede senha e usuário (aula <a href="autenticacao.html">Autenticação</a>).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th><th>Exemplo com a Ana</th></tr>
+<tr><td><code>put</code></td><td>Envia um arquivo do disco para o banco, cortando em blocos</td><td><code>mongofiles -d loja put foto.jpg</code></td></tr>
+<tr><td><code>get</code></td><td>Traz o arquivo do banco para o disco, remontando os blocos</td><td><code>mongofiles -d loja get foto.jpg</code></td></tr>
+<tr><td><code>list</code></td><td>Lista nome e tamanho de todos os arquivos</td><td><code>mongofiles -d loja list</code></td></tr>
+<tr><td><code>search</code></td><td>Lista só os arquivos cujo nome contém o texto</td><td><code>mongofiles -d loja search "camiseta"</code></td></tr>
+<tr><td><code>delete</code></td><td>Apaga a ficha <strong>e</strong> os blocos</td><td><code>mongofiles -d loja delete foto.jpg</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. O que o servidor guardou: <code>fs.files</code></h2>
+
+<p>Agora abra o <code>mongosh</code> no mesmo banco e olhe a ficha que o <code>mongofiles</code> criou. Como o nome da coleção tem ponto, use <code>db.getCollection("fs.files")</code>:</p>
+
+<pre class="term">loja> db.getCollection("fs.files").find({}, {
+...   filename: 1, length: 1, chunkSize: 1, uploadDate: 1
+... }).toArray()
+[
+  {
+    _id: ObjectId('6b0772d95678de6b80f643cf'),
+    length: Long('700000'),
+    chunkSize: 261120,
+    uploadDate: ISODate('2026-11-25T23:44:25.340Z'),
+    filename: 'catalogo-verao.jpg'
+  }
+]</pre>
+
+<p>Cinco campos, e cada um conta uma parte da história:</p>
+
+<ul>
+  <li><code>_id</code> é o identificador do arquivo. É este valor que vai aparecer como <code>files_id</code> em cada bloco — a "cola" entre a ficha e os pedaços;</li>
+  <li><code>length: Long('700000')</code> confirma os 700.000 bytes do disco. O tipo <code>Long</code> aparece porque tamanho de arquivo pode passar de 2 bilhões de bytes, e o número comum do JavaScript não dá conta com precisão. Não é erro: é escolha de tipo (aula <a href="tipos-bson.html">Tipos BSON</a>);</li>
+  <li><code>chunkSize: 261120</code> é 255 KB. O padrão do GridFS, que você pode mudar ao enviar;</li>
+  <li><code>uploadDate</code> é uma data BSON (aula <a href="json-bson.html">JSON e BSON</a>), não texto. Isso permite consulta por período: "arquivos enviados esta semana";</li>
+  <li><code>filename</code> é o nome original, com extensão. É só um texto — o GridFS não guarda o tipo do arquivo em campo próprio. Quem serve a imagem para o navegador precisa deduzir o tipo pela extensão ou guardar isso no <code>metadata</code>.</li>
+</ul>
+
+<p>A ficha também pode ter <code>metadata</code>, o campo livre que o <code>mongofiles</code> deixa vazio (<code>metadata: {}</code>) e o driver preenche quando você manda. Com ele, a busca deixa de depender do nome do arquivo:</p>
+
+<pre class="file" data-file="buscar-por-sku.js">db.getCollection("fs.files").find({ "metadata.sku": "CAM-001" })</pre>
+
+<p>O ponto em <code>"metadata.sku"</code> entra no objeto aninhado (aula <a href="campos-aninhados.html">Campos aninhados</a>). Sem as aspas, o MongoDB procuraria um campo chamado literalmente <code>"metadata.sku"</code>, e não acharia nada.</p>
+
+<div class="trymongosh" data-goal="outre:deletedCount: 1 semerro cmd:filename">
+<p class="try-task"><strong>Missão:</strong> o arquivo <code>catalogo-verao.jpg</code> saiu de linha. Apague <strong>a ficha</strong> em <code>fs.files</code> procurando pelo nome do arquivo, em vez de contar quantos existem. A resposta certa tem <code>deletedCount: 1</code>.</p>
+<pre class="script" data-file="mongosh">db.getCollection("fs.files").insertOne({ filename: "catalogo-verao.jpg", length: 700000 })
+db.getCollection("fs.files").countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.getCollection("fs.files").insertOne({ filename: "catalogo-verao.jpg", length: 700000 })
+db.getCollection("fs.files").deleteOne({ filename: "catalogo-verao.jpg" })</pre>
+</div>
+
+<p>Repare no que a caixa acima <strong>não</strong> faz: apagar os blocos. Quem apaga as duas coisas é o <code>mongofiles delete</code> ou o <code>GridFSBucket.delete()</code> da seção 8. Se você apagar só a ficha, os blocos continuam ocupando disco até alguém limpá-los na mão — o GridFS não tem coleta automática de órfãos.</p>
+
+<hr>
+
+<h2>5. O que o servidor guardou: <code>fs.chunks</code></h2>
+
+<p>Agora os pedaços. São três documentos para um arquivo de 700.000 bytes, porque 700.000 dividido por 261.120 dá 2,68 — dois blocos cheios e um menorzinho:</p>
+
+<pre class="term">loja> db.getCollection("fs.chunks").aggregate([
+...   { $group: { _id: null, n: { $sum: 1 }, bytes: { $sum: { $binarySize: "$data" } } } }
+... ]).toArray()
+[ { _id: null, n: 3, bytes: 700000 } ]</pre>
+
+<p>Três blocos, 700.000 bytes no total — o mesmo <code>length</code> da ficha. O operador <code>$binarySize</code> devolve quantos bytes um campo binário ocupa; sem ele, somar <code>data</code> com <code>$sum</code> não funcionaria, porque binário não é número. E o <code>_id: null</code> no <code>$group</code> é o jeito de dizer "não agrupe por nada, me dê um total só" (aula <a href="agg-group.html">$group</a>).</p>
+
+<p>Para ver o tamanho de cada bloco, troque o agrupamento por uma projeção:</p>
+
+<pre class="term">loja> db.getCollection("fs.chunks").aggregate([
+...   { $project: { _id: 0, n: 1, tamanho: { $binarySize: "$data" } } },
+...   { $sort: { n: 1 } }
+... ]).toArray()
+[
+  { n: 0, tamanho: 261120 },
+  { n: 1, tamanho: 261120 },
+  { n: 2, tamanho: 177760 }
+]</pre>
+
+<p>A conta fecha: 261.120 + 261.120 + 177.760 = 700.000. O último bloco tem 177.760 bytes, menos que <code>chunkSize</code>, e é assim que o leitor sabe que chegou ao fim — não existe campo "este é o último". Se o arquivo tiver exatamente 522.240 bytes, são dois blocos cheios e <em>nada mais</em> — o GridFS não cria bloco vazio de sobra. Isso também foi testado, com um arquivo do tamanho exato:</p>
+
+<pre class="term">loja> const f = db.getCollection("fs.files").findOne({ filename: "dois-blocos.jpg" })
+loja> f.length
+Long('522240')
+loja> db.getCollection("fs.chunks").aggregate([
+...   { $match: { files_id: f._id } },
+...   { $project: { _id: 0, n: 1, tamanho: { $binarySize: "$data" } } },
+...   { $sort: { n: 1 } }
+... ]).toArray()
+[
+  { n: 0, tamanho: 261120 },
+  { n: 1, tamanho: 261120 }
+]</pre>
+
+<p>Dois documentos, dois tamanhos cheios, nenhum terceiro vazio. Quem lê o arquivo sabe que acabou porque a soma dos blocos já bateu com o <code>length</code> da ficha.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo de <code>fs.chunks</code></th><th>Tipo</th><th>Para que serve</th></tr>
+<tr><td><code>_id</code></td><td>ObjectId</td><td>identifica o bloco; criado pelo servidor</td></tr>
+<tr><td><code>files_id</code></td><td>ObjectId</td><td>o <code>_id</code> da ficha em <code>fs.files</code></td></tr>
+<tr><td><code>n</code></td><td>número inteiro</td><td>a posição do bloco: 0, 1, 2…; é a ordem da remontagem</td></tr>
+<tr><td><code>data</code></td><td>Binary</td><td>os bytes do pedaço do arquivo</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:700000 semerro cmd:\$sum">
+<p class="try-task"><strong>Missão:</strong> some os bytes dos pedaços para descobrir o tamanho do arquivo original. Troque a contagem de documentos por uma agregação com <code>$sum</code> sobre o campo <code>tamanho</code>. O resultado certo é <code>700000</code>.</p>
+<pre class="script" data-file="mongosh">db.getCollection("fs.chunks").insertMany([
+  { files_id: 1, n: 0, tamanho: 261120 },
+  { files_id: 1, n: 1, tamanho: 261120 },
+  { files_id: 1, n: 2, tamanho: 177760 }
+])
+db.getCollection("fs.chunks").countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.getCollection("fs.chunks").insertMany([
+  { files_id: 1, n: 0, tamanho: 261120 },
+  { files_id: 1, n: 1, tamanho: 261120 },
+  { files_id: 1, n: 2, tamanho: 177760 }
+])
+db.getCollection("fs.chunks").aggregate([
+  { $group: { _id: null, bytes: { $sum: "$tamanho" } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>6. Como o arquivo é remontado</h2>
+
+<p>Remontar é o processo inverso e não tem mistério: pegue os blocos cujo <code>files_id</code> é o <code>_id</code> da ficha, ordene por <code>n</code>, concatene os <code>data</code> na ordem e pare quando a soma chegar a <code>length</code>. O driver faz isso para você; entender o mecanismo serve para diagnosticar problema e para escrever consulta.</p>
+
+<p>A primeira pergunta que se faz ao investigar arquivo no GridFS é "quantos blocos este arquivo tem?". Como cada bloco é um documento com <code>files_id</code>, é uma contagem com filtro:</p>
+
+<pre class="file" data-file="contar-blocos.js">db.getCollection("fs.chunks").countDocuments({ files_id: ObjectId('6b0772d95678de6b80f643cf') })</pre>
+
+<p>O <code>ObjectId(...)</code> em volta importa. <code>files_id</code> é do tipo ObjectId, não texto: se você comparar com a string <code>"6b0772..."</code>, o MongoDB não acha nada, porque <strong>tipo diferente não casa</strong> (aula <a href="op-type.html">$type</a>). O consolo é que isso não gera erro, só uma lista vazia — o mesmo susto da coleção com nome errado.</p>
+
+<div class="trymongosh" data-goal="outre:3\s*$ semerro cmd:files_id">
+<p class="try-task"><strong>Missão:</strong> há blocos de <strong>dois</strong> arquivos misturados na coleção. Conte só os blocos do arquivo <code>files_id: 1</code>, em vez de contar todos. A resposta certa é <code>3</code>.</p>
+<pre class="script" data-file="mongosh">db.getCollection("fs.chunks").insertMany([
+  { files_id: 1, n: 0, tamanho: 261120 },
+  { files_id: 1, n: 1, tamanho: 261120 },
+  { files_id: 1, n: 2, tamanho: 177760 },
+  { files_id: 2, n: 0, tamanho: 22 }
+])
+db.getCollection("fs.chunks").countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.getCollection("fs.chunks").insertMany([
+  { files_id: 1, n: 0, tamanho: 261120 },
+  { files_id: 1, n: 1, tamanho: 261120 },
+  { files_id: 1, n: 2, tamanho: 177760 },
+  { files_id: 2, n: 0, tamanho: 22 }
+])
+db.getCollection("fs.chunks").countDocuments({ files_id: 1 })</pre>
+</div>
+
+<p>Essa consulta é rápida porque existe um índice feito sob medida para ela. O GridFS cria os índices sozinho no primeiro envio:</p>
+
+<pre class="term">loja> db.getCollection("fs.chunks").getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { files_id: 1, n: 1 },
+    name: 'files_id_1_n_1',
+    unique: true
+  }
+]
+loja> db.getCollection("fs.files").getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { filename: 1, uploadDate: 1 }, name: 'filename_1_uploadDate_1' }
+]</pre>
+
+<p>Dois índices que valem comentário:</p>
+
+<ul>
+  <li><code>files_id_1_n_1</code> é <strong>composto</strong> (dois campos, aula <a href="indice-composto.html">Índice composto</a>) e <strong>único</strong>. O <code>unique</code> garante que não existam dois blocos com a mesma posição no mesmo arquivo — seria corrupção silenciosa. E a ordem dos campos importa: buscar por <code>files_id</code> sozinho usa o índice; ordenar por <code>n</code> dentro do arquivo também;</li>
+  <li><code>filename_1_uploadDate_1</code> serve para o <code>mongofiles list</code> e para buscar por nome. Note que ele <strong>não</strong> é único: a Ana pode enviar duas versões da mesma foto, e o GridFS guarda as duas, separadas pela data.</li>
+</ul>
+
+<hr>
+
+<h2>7. Baixando e conferindo</h2>
+
+<p>Baixar pelo <code>mongofiles</code> é uma linha, mas o programa sobrescreve o arquivo local sem perguntar. Se você tem uma versão editada da foto em <code>/home/ana</code> e roda <code>get</code> no mesmo nome, perde a edição. Em máquina de trabalho, baixe sempre em outra pasta.</p>
+
+<pre class="file" data-file="terminal">$ mkdir -p /home/ana/baixados
+$ cd /home/ana/baixados
+$ mongofiles --port 27031 -d loja get catalogo-verao.jpg</pre>
+
+<pre class="term">$ mongofiles --port 27031 -d loja get catalogo-verao.jpg
+2026-11-25T23:44:33.102+0000	finished writing to catalogo-verao.jpg</pre>
+
+<p>"Finished writing" quer dizer que o programa remontou todos os blocos e gravou no disco. A conferência honesta é comparar tamanho e conteúdo com o original — se os dois arquivos têm o mesmo tamanho em bytes, já é um bom sinal; para ter certeza absoluta, compare o resumo criptográfico (o <code>md5sum</code> ou o <code>sha256sum</code> do sistema):</p>
+
+<pre class="term">$ ls -l catalogo-verao.jpg
+-rw-rw-r-- 1 ana ana 700000 nov 25 23:44 catalogo-verao.jpg
+$ sha256sum catalogo-verao.jpg /home/ana/catalogo-verao.jpg
+9f2c1a…  catalogo-verao.jpg
+9f2c1a…  /home/ana/catalogo-verao.jpg</pre>
+
+<p>Resumos iguais significam arquivo idêntico byte a byte. É o teste que vale a pena fazer uma vez, para confiar no mecanismo. Note que o GridFS <strong>não</strong> guarda resumo por conta própria nas versões novas: o campo <code>md5</code> existiu em versões antigas, foi descontinuado e não aparece mais na ficha — as fichas desta aula não têm esse campo.</p>
+
+<hr>
+
+<h2>8. Pelo driver do Node: <code>GridFSBucket</code></h2>
+
+<p>No dia a dia, quem fala com o GridFS é o seu programa. No driver do Node existe a classe <code>GridFSBucket</code>, que embrulha o <code>fs.files</code> e o <code>fs.chunks</code> e cuida do corte e da remontagem. O programa abaixo envia 300.000 bytes, procura a ficha pelo <code>metadata</code>, baixa de volta, apaga e tenta baixar um arquivo que não existe:</p>
+
+<pre class="file" data-file="grid.js">const { MongoClient, GridFSBucket, ObjectId } = require("mongodb");
+
+async function main() {
+  const cli = await MongoClient.connect("mongodb://127.0.0.1:27017");
+  const db = cli.db("loja");
+  const bucket = new GridFSBucket(db, { bucketName: "fotos" });
+
+  const dados = Buffer.alloc(300000, 7);            // 300.000 bytes
+
+  const id = await new Promise((ok, erro) =&gt; {
+    const up = bucket.openUploadStream("camiseta-frente.jpg", {
+      metadata: { sku: "CAM-001" }
+    });
+    up.on("error", erro);
+    up.on("finish", () =&gt; ok(up.id));
+    up.end(dados);
+  });
+  console.log("id enviado:", String(id));
+
+  const achados = await bucket.find({ "metadata.sku": "CAM-001" }).toArray();
+  console.log("find:", achados.map((f) =&gt; ({
+    filename: f.filename, length: f.length, chunkSize: f.chunkSize
+  })));
+
+  const baixado = await new Promise((ok, erro) =&gt; {
+    const partes = [];
+    const down = bucket.openDownloadStream(id);
+    down.on("data", (p) =&gt; partes.push(p));
+    down.on("error", erro);
+    down.on("end", () =&gt; ok(Buffer.concat(partes)));
+  });
+  console.log("baixado bytes:", baixado.length, "primeiro byte:", baixado[0]);
+
+  await bucket.delete(id);
+  console.log("restantes apos delete:", (await bucket.find().toArray()).length);
+
+  try {
+    const down = bucket.openDownloadStream(new ObjectId("6b076ce42376ab3065acd20d"));
+    await new Promise((ok, erro) =&gt; {
+      down.on("data", () =&gt; {});
+      down.on("error", erro);
+      down.on("end", ok);
+    });
+  } catch (e) {
+    console.log("ERRO DOWNLOAD:", e.name, "|", e.message);
+  }
+
+  await cli.close();
+}
+
+main();</pre>
+
+<pre class="term">$ node grid.js
+id enviado: 6b0772de71ed38fcdec89c27
+find: [
+  {
+    filename: 'camiseta-frente.jpg',
+    length: 300000,
+    chunkSize: 261120
+  }
+]
+baixado bytes: 300000 primeiro byte: 7
+restantes apos delete: 0
+ERRO DOWNLOAD: MongoRuntimeError | FileNotFound: file 6b076ce42376ab3065acd20d was not found</pre>
+
+<p>Cinco linhas de saída, cinco coisas aprendidas:</p>
+
+<ul>
+  <li>o driver devolveu um <code>id</code> — é o mesmo <code>_id</code> que está em <code>fotos.files</code>, e o que liga os blocos em <code>fotos.chunks</code>;</li>
+  <li><code>bucket.find()</code> aceita filtro comum de MongoDB, inclusive dentro do <code>metadata</code>. É assim que a Ana acha a foto de uma camiseta pelo SKU, sem saber o nome do arquivo;</li>
+  <li>os 300.000 bytes voltaram inteiros, e o <code>primeiro byte: 7</code> confirma que o conteúdo é o que foi enviado (<code>Buffer.alloc(300000, 7)</code> preenche tudo com o byte 7);</li>
+  <li><code>bucket.delete(id)</code> apagou <strong>ficha e blocos</strong> — depois dele, a listagem ficou vazia. É a diferença em relação ao <code>deleteOne()</code> da seção 4;</li>
+  <li>baixar id inexistente gera <code>FileNotFound</code> dentro de um <code>MongoRuntimeError</code>, e o erro chega pelo evento <code>error</code> do fluxo, não pelo <code>try/catch</code> do <code>await</code>. Por isso todo <code>openDownloadStream</code> precisa de <code>down.on("error", …)</code>.</li>
+</ul>
+
+<p>O <code>bucketName: "fotos"</code> criou as coleções <code>fotos.files</code> e <code>fotos.chunks</code> — separadas das <code>fs.*</code> que o <code>mongofiles</code> usou. Os dois convivem no mesmo banco sem se misturar, e cada um tem seus próprios índices.</p>
+
+<div class="note">
+<strong>Isto só se testa em servidor real</strong>
+<p>O <code>GridFSBucket</code> não existe no simulador do site e depende de fluxos (<em>streams</em>) do Node, que o navegador não tem. Para repetir o experimento, salve o <code>grid.js</code> em <code>/home/ana</code>, rode <code>npm install mongodb</code> na mesma pasta e execute com <code>node grid.js</code> apontando para o seu <code>mongod</code>.</p>
+</div>
+
+<hr>
+
+<h2>9. O limite de 16 MB, e por que o GridFS contorna</h2>
+
+<p>Volte ao erro da seção 1: <code>object to insert too large. size in bytes: 16778270, max size: 16777216</code>. O GridFS não "aumenta" esse limite — ele <strong>divide o problema</strong>. Nenhum documento de <code>fs.chunks</code> chega perto de 16 MB, porque cada um tem no máximo <code>chunkSize</code> bytes (261.120 por padrão). O arquivo pode ter 180 MB, 2 GB ou mais: o que existe são milhares de documentos pequenos.</p>
+
+<p>Faça a conta para o vídeo da Ana: 180 MB são 188.743.680 bytes. Divididos por 261.120, dão <strong>722 blocos cheios</strong> e um resto de 215.040 bytes. São 723 documentos em <code>fs.chunks</code> (722 cheios mais o último, menor) e mais 1 em <code>fs.files</code> — <strong>724 documentos</strong> no total, nenhum deles grande.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Documento comum</th><th>GridFS</th></tr>
+<tr><td>Foto de 700 KB</td><td>Cabe (1 documento)</td><td>3 blocos + 1 ficha = 4 documentos</td></tr>
+<tr><td>Vídeo de 180 MB</td><td><strong>Não cabe</strong>: erro do servidor</td><td>723 blocos + 1 ficha = 724 documentos</td></tr>
+<tr><td>Tamanho máximo do arquivo</td><td>16 MB</td><td>o que o disco aguentar</td></tr>
+<tr><td>Ler um pedaço só</td><td>precisa do documento inteiro</td><td>dá para ler o bloco 5 sem tocar no resto</td></tr>
+<tr><td>Backup</td><td>uma coleção</td><td>duas coleções, sempre juntas</td></tr>
+</table>
+</div>
+
+<p>A última linha dessa tabela é a vantagem menos óbvia e a mais útil para quem serve vídeo: com o GridFS você pode <strong>entregar um pedaço do arquivo</strong> sem carregar tudo — é o que permite começar a tocar o vídeo antes de baixar os 180 MB. O driver expõe isso com <code>start</code> e <code>end</code> no <code>openDownloadStream</code>.</p>
+
+<p>Escolher <code>chunkSize</code> diferente do padrão é possível, e o efeito é o de sempre: bloco pequeno dá mais documentos e mais viagens ao servidor; bloco grande desperdiça espaço no último pedaço e ocupa mais memória por leitura. Para foto e vídeo comum, o padrão de 255 KB é uma boa escolha — o valor foi ajustado ao longo de anos.</p>
+
+<hr>
+
+<h2>10. Quando <strong>não</strong> usar GridFS</h2>
+
+<p>GridFS resolve um problema específico e é comum ver gente usando onde não precisa. Vale a pergunta antes do código:</p>
+
+<ul>
+  <li><strong>o arquivo é pequeno e sempre será?</strong> Foto de perfil de 50 KB pode ir como binário dentro do próprio documento de usuário (<code>BinData</code>), sem as duas coleções extras. Menos peça móvel;</li>
+  <li><strong>o arquivo é servido direto ao navegador?</strong> Então um serviço de arquivos (S3, storage de objeto do provedor de nuvem) com CDN na frente vai entregar mais rápido e mais barato do que pedir ao banco. O MongoDB guarda o <strong>caminho</strong>, não os bytes;</li>
+  <li><strong>você precisa de processamento de imagem</strong> (redimensionar, cortar)? Isso é trabalho de um serviço à parte, não do banco;</li>
+  <li><strong>o banco é pequeno e o backup é diário?</strong> Um arquivo de 2 GB no GridFS entra em todo backup, todo dia. Se o backup é <code>mongodump</code> (aula <a href="mongodump.html">mongodump</a>), isso muda o tempo de cópia de minutos para horas.</li>
+</ul>
+
+<p>Para a Ana, a decisão honesta é esta: as <strong>fotos do catálogo</strong> ficam bem no GridFS, porque são poucas, cabem no backup e ela quer tudo em um lugar só. Os <strong>vídeos de propaganda</strong> vão para um serviço de arquivos, e o MongoDB guarda a URL. Guardar 180 MB de vídeo dentro do banco é tecnicamente possível e operacionalmente caro.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Se sim</th><th>Se não</th></tr>
+<tr><td>O arquivo passa de 16 MB?</td><td>GridFS ou serviço externo</td><td>documento comum resolve</td></tr>
+<tr><td>Quer o arquivo no mesmo backup do banco?</td><td>GridFS</td><td>serviço externo com URL no banco</td></tr>
+<tr><td>Precisa entregar rápido para muita gente?</td><td>CDN + storage externo</td><td>GridFS atende</td></tr>
+<tr><td>Precisa ler pedaço do arquivo (streaming)?</td><td>GridFS, com <code>start</code>/<code>end</code></td><td>tanto faz</td></tr>
+<tr><td>O arquivo é pequeno e único por documento?</td><td><code>BinData</code> no próprio documento</td><td>GridFS</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Três erros reais, com a mensagem como o programa a imprime. Os dois primeiros vêm do <code>mongofiles</code> e são os mais comuns de todos; o terceiro é o limite de 16 MB, que você já viu na abertura.</p>
+
+<div class="cenario">
+<strong>Erro 1 — o arquivo local não existe</strong>
+<p>Digitar o nome errado na hora do <code>put</code> é o tropeço número um. O <code>mongofiles</code> avisa em duas linhas porque ele fala em inglês e mostra o erro do sistema operacional:</p>
+<pre class="file" data-file="terminal">$ mongofiles --port 27031 -d loja put nao-existe.jpg</pre>
+<pre class="out">error adding gridFile: error while opening local gridFile 'nao-existe.jpg' : open nao-existe.jpg: no such file or directory
+Failed: error while opening local gridFile 'nao-existe.jpg' : open nao-existe.jpg: no such file or directory</pre>
+<p>"No such file or directory" é a mensagem do sistema de arquivos, não do MongoDB: o programa tentou abrir o arquivo antes de falar com o servidor. Confira com <code>ls -l</code> e rode de novo a partir da pasta certa. Nada foi gravado no banco.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o arquivo não existe no banco</strong>
+<p>Agora o contrário: você pede um nome que não está lá. O <code>mongofiles</code> responde com "requested files not found" e a lista entre colchetes:</p>
+<pre class="file" data-file="terminal">$ mongofiles --port 27031 -d loja get fantasma.jpg</pre>
+<pre class="out">Failed: requested files not found: [fantasma.jpg]</pre>
+<p>Traduzindo: "arquivos pedidos não encontrados". As causas, em ordem de frequência: nome digitado diferente, banco errado (faltou <code>-d loja</code> e o programa olhou no <code>test</code>) ou bucket diferente. Confirme o que existe com <code>mongofiles list</code> e, no <code>mongosh</code>, com <code>db.getCollection("fs.files").find({}, { filename: 1 })</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o documento passa de 16 MB</strong>
+<p>Este é o erro que justifica a aula inteira. Tentar guardar 16 MB e 1.000 bytes num documento comum:</p>
+<pre class="file" data-file="errado.js">const s = "x".repeat(16 * 1024 * 1024 + 1000)
+db.grande.insertOne({ nome: "video.mp4", dados: s })</pre>
+<pre class="out">MongoServerError: object to insert too large. size in bytes: 16778270, max size: 16777216</pre>
+<p>"Object to insert too large" — "objeto grande demais para inserir". O <code>mongosh</code> mostra o mesmo erro para <code>"x".repeat(17 * 1024 * 1024)</code>, mas com outra cara: ali o próprio shell estoura antes de enviar, com <code>RangeError: The value of "offset" is out of range</code>, porque ele não consegue nem montar o documento em memória. As duas mensagens apontam para a mesma conclusão: acima de 16 MB, use GridFS.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<p>A tabela de consulta da aula. Primeiro o que existe no banco, depois os comandos e as chamadas do driver.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo</th><th>Onde fica</th><th>Significado</th><th>Exemplo real</th></tr>
+<tr><td><code>length</code></td><td><code>fs.files</code></td><td>tamanho total do arquivo em bytes</td><td><code>Long('700000')</code></td></tr>
+<tr><td><code>chunkSize</code></td><td><code>fs.files</code></td><td>tamanho de cada bloco em bytes</td><td><code>261120</code></td></tr>
+<tr><td><code>uploadDate</code></td><td><code>fs.files</code></td><td>data do envio, tipo Date</td><td><code>ISODate('2026-11-25T23:44:25.340Z')</code></td></tr>
+<tr><td><code>filename</code></td><td><code>fs.files</code></td><td>nome original, com extensão</td><td><code>'catalogo-verao.jpg'</code></td></tr>
+<tr><td><code>metadata</code></td><td><code>fs.files</code></td><td>objeto livre para busca</td><td><code>{ sku: 'CAM-001' }</code></td></tr>
+<tr><td><code>files_id</code></td><td><code>fs.chunks</code></td><td>o <code>_id</code> da ficha dona do bloco</td><td><code>ObjectId('6b0772d9…')</code></td></tr>
+<tr><td><code>n</code></td><td><code>fs.chunks</code></td><td>posição do bloco, de 0 até o último</td><td><code>0</code>, <code>1</code>, <code>2</code></td></tr>
+<tr><td><code>data</code></td><td><code>fs.chunks</code></td><td>os bytes do pedaço, tipo Binary</td><td><code>Binary.createFromBase64(…)</code></td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Ação</th><th>Linha de comando</th><th>No <code>mongosh</code></th><th>No driver Node</th></tr>
+<tr><td>Enviar</td><td><code>mongofiles put x.jpg</code></td><td>—</td><td><code>bucket.openUploadStream()</code></td></tr>
+<tr><td>Listar</td><td><code>mongofiles list</code></td><td><code>db.getCollection("fs.files").find()</code></td><td><code>bucket.find().toArray()</code></td></tr>
+<tr><td>Baixar</td><td><code>mongofiles get x.jpg</code></td><td>—</td><td><code>bucket.openDownloadStream(id)</code></td></tr>
+<tr><td>Apagar</td><td><code>mongofiles delete x.jpg</code></td><td><code>deleteOne({ filename: … })</code> (só a ficha)</td><td><code>bucket.delete(id)</code></td></tr>
+<tr><td>Contar blocos</td><td>—</td><td><code>countDocuments({ files_id: id })</code></td><td><code>countDocuments({ files_id })</code></td></tr>
+<tr><td>Somar bytes</td><td>—</td><td><code>$sum: { $binarySize: "$data" }</code></td><td>igual, em <code>aggregate()</code></td></tr>
+</table>
+</div>
+
+<p>Um cuidado que vale repetir: <code>deleteOne()</code> em <code>fs.files</code> apaga <strong>só a ficha</strong>. Os blocos ficam órfãos em <code>fs.chunks</code>, ocupando disco para sempre. Apague sempre pelo <code>mongofiles delete</code> ou pelo <code>bucket.delete()</code>, que cuidam das duas coleções.</p>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o GridFS faz com um arquivo de 180 MB?</p><label><input type="radio" name="q1"> recusa o arquivo, porque passa de 16 MB</label><label><input type="radio" name="q1"> corta em blocos de 255 KB e guarda um documento por bloco</label><label><input type="radio" name="q1"> comprime o arquivo até caber em 16 MB</label><label><input type="radio" name="q1"> guarda uma URL em vez do arquivo</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Em qual coleção ficam os bytes do arquivo e em qual fica a ficha com nome e tamanho?</p><label><input type="radio" name="q2"> bytes em <code>fs.files</code>, ficha em <code>fs.chunks</code></label><label><input type="radio" name="q2"> tudo em <code>fs.files</code></label><label><input type="radio" name="q2"> bytes em <code>fs.chunks</code>, ficha em <code>fs.files</code></label><label><input type="radio" name="q2"> bytes em <code>grid.data</code>, ficha em <code>grid.info</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual é o tamanho padrão de cada bloco (<code>chunkSize</code>)?</p><label><input type="radio" name="q3"> 261.120 bytes (255 KB)</label><label><input type="radio" name="q3"> 16.777.216 bytes (16 MB)</label><label><input type="radio" name="q3"> 1.024 bytes (1 KB)</label><label><input type="radio" name="q3"> 700.000 bytes</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.getCollection("<input data-answer="fs.files">").find({ filename: "catalogo-verao.jpg" })</div></div>
+
+<div class="exercise"><h2>Complete o código (2)</h2><div class="ex-code">db.getCollection("fs.chunks").aggregate([{ $group: { _id: null, bytes: { <input data-answer="$sum">: { $binarySize: "$data" } } } }])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Todo documento do MongoDB tem teto de <strong>16 MB</strong> (16.777.216 bytes). Acima disso o servidor recusa com <code>object to insert too large</code>.</li>
+  <li><strong>GridFS</strong> guarda arquivo grande cortando-o em blocos e espalhando em duas coleções.</li>
+  <li><code>fs.files</code> é a <strong>ficha</strong>: <code>filename</code>, <code>length</code>, <code>chunkSize</code>, <code>uploadDate</code>, <code>metadata</code>.</li>
+  <li><code>fs.chunks</code> são os <strong>pedaços</strong>: <code>files_id</code> (a ficha dona), <code>n</code> (posição) e <code>data</code> (bytes).</li>
+  <li><code>chunkSize</code> padrão é <strong>261.120 bytes</strong> (255 KB); o último bloco é menor, e a soma de todos bate com <code>length</code>.</li>
+  <li>Para remontar: filtrar por <code>files_id</code>, ordenar por <code>n</code> e concatenar os <code>data</code>.</li>
+  <li>Os índices são criados sozinhos: <code>files_id_1_n_1</code> (único, em chunks) e <code>filename_1_uploadDate_1</code> (em files).</li>
+  <li>O <code>mongofiles</code> tem <code>put</code>, <code>get</code>, <code>list</code>, <code>search</code> e <code>delete</code>; <code>-d</code> escolhe o banco (sem ele, vai para <code>test</code>).</li>
+  <li>No Node, use <code>GridFSBucket</code>: <code>openUploadStream()</code>, <code>openDownloadStream()</code>, <code>find()</code> e <code>delete()</code>.</li>
+  <li><code>bucket.delete()</code> apaga ficha <strong>e</strong> blocos; <code>deleteOne()</code> em <code>fs.files</code> deixa os blocos órfãos.</li>
+  <li>Arquivo inexistente no banco gera <code>FileNotFound</code>, que chega pelo evento <code>error</code> do fluxo.</li>
+  <li>GridFS não é sempre a resposta: arquivo pequeno cabe no documento; arquivo servido a muita gente vai melhor para um serviço de arquivos com CDN.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

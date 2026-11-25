@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Capped Collections — a coleção com teto | Guia MongoDB</title>
+<meta name="description" content="Capped collection no MongoDB: criar com { capped: true, size: 4096, max: 3 }, ver os documentos velhos sumirem sozinhos, ler na ordem com $natural e usar cursor tailable.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Capped Collections</span></h1>
+
+<p class="intro">A <strong>Ana</strong> tem um problema novo na lojinha de camisetas: o arquivo de log. Cada pedido, cada visita, cada erro do site grava uma linha. Em três meses são 40 mil linhas, e ninguém lê as antigas — mas elas ocupam espaço e deixam toda busca mais lenta. Ela não quer um programa de limpeza rodando de madrugada, nem quer decidir na mão o que apagar. Ela quer uma gaveta que <strong>se limita sozinha</strong>: quando enche, a ficha mais velha cai no chão e a nova entra no lugar. No MongoDB isto tem nome: <strong>capped collection</strong> (coleção com teto). Nesta aula você cria uma, vê o teto agindo com as saídas reais do servidor, aprende a ler na ordem de gravação e descobre o cursor que fica esperando documento novo aparecer.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é uma <strong>capped collection</strong> e por que ela existe (o problema que resolve).</li>
+  <li>A anatomia da criação: <code>{ capped: true, size: 4096, max: 3 }</code> e o que cada campo faz.</li>
+  <li>Ver o teto em ação: cinco documentos inseridos, três sobreviventes.</li>
+  <li>Ler na <strong>ordem de gravação</strong> com <code>$natural</code>, do mais velho para o mais novo.</li>
+  <li>O que realmente funciona hoje em dia: apagar, atualizar e criar índice dentro de uma capped.</li>
+  <li>Onde isto serve de verdade: log da loja e a coleção <code>system.profile</code>.</li>
+  <li>O <strong>cursor tailable</strong>, o "ficar ouvindo" que só capped permite.</li>
+  <li>Três erros reais, com a mensagem do servidor e a tradução.</li>
+  <li>Como escolher entre capped, coleção comum e índice TTL.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram copiadas de um <strong>MongoDB 8.0.4</strong> de verdade, com o banco <code>loja</code> e o <code>mongosh</code> 2.5.6 (aula <a href="mongosh.html">Abrindo o mongosh</a>). A máquina é a da Ana: usuária <code>ana</code>, computador <code>notebook</code>, arquivos em <code>/home/ana</code>. Quando aparecer um número que parece estranho, é porque o servidor respondeu aquilo — não porque o texto foi arredondado.</p>
+
+<div class="note">
+<strong>Aviso sobre as caixas "Experimente"</strong>
+<p>O simulador de <code>mongosh</code> que roda no seu navegador <strong>não reproduz</strong> coleções capped: ele aceita <code>createCollection</code> com as opções, mas ignora <code>capped</code>, <code>size</code> e <code>max</code>, e o comando <code>isCapped()</code> responde sempre <code>false</code>. As caixas desta aula treinam, por isso, os <strong>comandos de leitura</strong> que você usa em volta de um log — ordenar, limitar, contar. O comportamento do teto aparece nas saídas reais marcadas como <code>$ mongosh</code>, colhidas no servidor de verdade.</p>
+</div>
+
+<hr>
+
+<h2>1. A gaveta que transborda</h2>
+
+<p>Volte ao fichário da biblioteca. Numa gaveta comum, o atendente abre espaço, empurra as fichas e põe a nova no fim. Nada sai sozinho: se ninguém arquivar, a gaveta transborda. Uma gaveta <strong>capped</strong> é diferente — ela tem um trilho fixo com exatamente 100 lugares. A ficha nova entra na ponta, todas deslizam um lugar e a que estava na outra ponta <em>cai</em>. Ninguém precisa decidir nada: o trilho tem o tamanho que tem.</p>
+
+<p>No MongoDB, o "trilho" é um espaço reservado em disco no momento em que a coleção é criada. O servidor grava os documentos em sequência, um atrás do outro, sem deixar buraco no meio. Quando o espaço acaba, ele volta ao começo e sobrescreve o documento mais antigo. O resultado prático: a coleção tem um <strong>tamanho máximo previsível</strong> e a escrita nunca fica mais lenta com o tempo, porque o disco não cresce.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na biblioteca</th><th>No MongoDB</th></tr>
+<tr><td>O trilho com 100 lugares fixos</td><td>O <code>size</code> informado na criação (em bytes)</td></tr>
+<tr><td>O aviso "no máximo 3 fichas por vez"</td><td>O <code>max</code>, o teto em número de documentos</td></tr>
+<tr><td>A ficha nova entrando na ponta</td><td>O <code>insertOne()</code> gravando no fim do espaço</td></tr>
+<tr><td>A ficha velha caindo do outro lado</td><td>O documento mais antigo sendo sobrescrito, sem aviso</td></tr>
+<tr><td>Ler do lugar mais novo para o mais velho</td><td><code>sort({ $natural: -1 })</code></td></tr>
+<tr><td>Ficar de plantão esperando ficha nova</td><td>O <strong>cursor tailable</strong></td></tr>
+</table>
+</div>
+
+<p>Repare no custo dessa simplicidade, porque ele é real: <strong>o documento que sai não é copiado para lugar nenhum</strong>. Não há lixeira, não há backup automático, não há "desfazer". Isso serve para log e para fila de eventos, onde o dado velho já não interessa. Não serve para o cadastro de clientes da Ana — lá, perder a ficha de 2023 porque chegou gente nova em 2026 seria um desastre.</p>
+
+<hr>
+
+<h2>2. O que é uma capped collection, em uma frase</h2>
+
+<p>Uma capped collection é uma coleção de <strong>tamanho fixo</strong> que, ao encher, apaga sozinha os documentos <strong>mais antigos</strong> para abrir espaço para os novos, mantendo os documentos na ordem em que foram gravados.</p>
+
+<p>Três consequências vêm junto com essa definição, e todas aparecem nas seções seguintes com saída real:</p>
+
+<ul>
+  <li>a ordem natural da coleção é a <strong>ordem de gravação</strong> — o primeiro documento inserido é o primeiro da lista;</li>
+  <li>o teto pode ser em <strong>bytes</strong> (<code>size</code>, obrigatório), em <strong>número de documentos</strong> (<code>max</code>, opcional) ou nos dois;</li>
+  <li>como o espaço é pré-reservado e a gravação é sequencial, um leitor consegue <strong>seguir o fim do arquivo</strong> em vez de reler tudo — é o que permite o cursor tailable.</li>
+</ul>
+
+<p>O comando que cria é o mesmo <code>createCollection()</code> que você já usou na aula <a href="primeira-colecao.html">primeira coleção</a>. A diferença está no objeto de opções, que agora leva três chaves em vez de nenhuma.</p>
+
+<dl class="anatomy">
+  <dt>db.createCollection</dt><dd>o método que cria uma coleção nova no banco atual. Ele é explícito: se a coleção já existe, o servidor devolve erro em vez de recriar. Para coleção comum você quase nunca chama este comando (o primeiro <code>insertOne()</code> já cria); para capped ele é <strong>obrigatório</strong>, porque só na criação é possível reservar o espaço.</dd>
+  <dt>"log"</dt><dd>o nome da coleção, entre aspas, como texto. Fica dentro do banco <code>loja</code>, então o nome completo para o servidor é <code>loja.log</code>.</dd>
+  <dt>{ capped: true }</dt><dd>a chave que muda tudo. <code>true</code> diz "esta coleção tem teto". Sem ela, as outras duas opções são recusadas.</dd>
+  <dt>size: 4096</dt><dd>o espaço a reservar, em <strong>bytes</strong> (não em KB, não em documentos). 4096 bytes são 4 KB. É <strong>obrigatório</strong> quando <code>capped</code> é <code>true</code>, e precisa ser pelo menos 1.</dd>
+  <dt>max: 3</dt><dd>o teto em <strong>número de documentos</strong>. Opcional. Quando os dois tetos existem, vale o que encher primeiro. Serve para garantir "no máximo 3 registros" independentemente de cada registro ser grande ou pequeno.</dd>
+</dl>
+
+<hr>
+
+<h2>3. Criando a primeira capped collection</h2>
+
+<p>O cenário da Ana: o log de pedidos da loja. Ela quer guardar só os últimos acontecimentos, para consultar quando um cliente reclamar. Começa com uma coleção pequena de propósito, para ver o mecanismo funcionando em segundos.</p>
+
+<div class="cenario">
+<strong>A situação</strong>
+<p>A loja tem um arquivo <code>log</code> onde cada pedido confirmado escreve uma linha. A Ana quer um teto duplo: no máximo <strong>4 KB</strong> de espaço e no máximo <strong>3 registros</strong>. O resto pode ser jogado fora sem dó.</p>
+</div>
+
+<pre class="file" data-file="criar-log.js">db.createCollection("log", { capped: true, size: 4096, max: 3 })</pre>
+
+<pre class="term">loja> db.createCollection("log", { capped: true, size: 4096, max: 3 })
+{ ok: 1 }</pre>
+
+<p><code>{ ok: 1 }</code> é a resposta seca do servidor para "feito". Não há mensagem de sucesso, não há contagem: se o comando fosse inválido, viria um erro (seção 10). A coleção nasceu com um índice só, o <code>_id</code>, que toda coleção ganha de graça:</p>
+
+<pre class="term">loja> db.log.getIndexes()
+[
+  {
+    v: 2,
+    key: {
+      _id: 1
+    },
+    name: '_id_'
+  }
+]</pre>
+
+<p>Esse detalhe importa. Numa coleção comum, o MongoDB precisa manter um <strong>índice</strong> (aula <a href="indices.html">Índices</a>) para achar documento por <code>_id</code>, e cada índice é uma estrutura separada que também ocupa disco. Numa capped, o índice <code>_id</code> continua existindo, mas a leitura "do fim para o começo" não precisa dele: o servidor sabe onde está o fim do arquivo. É por isso que o <code>$natural</code> da seção 5 é barato aqui e caro numa coleção comum.</p>
+
+<p>Índices extras são permitidos — a Ana pode criar um por <code>nivel</code> se for filtrar erros com frequência:</p>
+
+<pre class="term">loja> db.log.createIndex({ nivel: 1 })
+nivel_1</pre>
+
+<p>A resposta é o <strong>nome</strong> do índice criado, não <code>{ ok: 1 }</code>. Cada método do MongoDB responde de um jeito; vale decorar os três formatos que aparecem nesta aula: <code>{ ok: 1 }</code> para criação de coleção, o nome para criação de índice e um objeto com contadores (<code>matchedCount</code>, <code>modifiedCount</code>) para atualização.</p>
+
+<div class="trymongosh" data-goal="cmd:max:\s*3 semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo cria a coleção <code>log</code> com teto de espaço (4 KB), mas <strong>sem</strong> o teto de quantidade. Acrescente o limite de <strong>3 documentos</strong> por vez usando a chave <code>max</code>. Clique em Rodar e compare a resposta do simulador com a do servidor real acima.</p>
+<pre class="script" data-file="mongosh">db.createCollection("log", { capped: true, size: 4096 })</pre>
+<pre class="solucao" data-file="mongosh">db.createCollection("log", { capped: true, size: 4096, max: 3 })</pre>
+</div>
+
+<hr>
+
+<h2>4. O teto em ação: cinco pedidos, três fichas</h2>
+
+<p>Agora a parte que convence. Cinco pedidos chegam, um atrás do outro. A coleção aceita os cinco sem reclamar — o servidor <em>não</em> devolve erro dizendo "cheio". Ele simplesmente descarta o mais velho para abrir lugar. Depois de cinco gravações, só três ficam:</p>
+
+<pre class="term">loja> for (let i = 1; i &lt;= 5; i++) {
+...   db.log.insertOne({ nivel: "info", msg: "pedido " + i + " recebido" })
+... }
+loja> db.log.find()
+[
+  {
+    _id: ObjectId('6b0772e21434da564589b03f'),
+    nivel: 'info',
+    msg: 'pedido 3 recebido'
+  },
+  {
+    _id: ObjectId('6b0772e21434da564589b040'),
+    nivel: 'info',
+    msg: 'pedido 4 recebido'
+  },
+  {
+    _id: ObjectId('6b0772e21434da564589b041'),
+    nivel: 'info',
+    msg: 'pedido 5 recebido'
+  }
+]</pre>
+
+<p>Leia devagar, porque é aqui que a aula acontece:</p>
+
+<ul>
+  <li>os pedidos <strong>1 e 2 desapareceram</strong> sem aviso nenhum. Nem <code>insertOne</code>, nem o shell, nem o log do servidor dizem "apaguei dois". É por desenho: em uma coleção com teto, a remoção é parte da gravação;</li>
+  <li>sobraram os <strong>três mais recentes</strong>, na ordem em que foram gravados (3, 4, 5). O mais novo é o último da lista;</li>
+  <li>os <code>_id</code> são <code>ObjectId</code> com final <code>…03f</code>, <code>…040</code>, <code>…041</code> — sequência crescente. Isso é o contador interno do ObjectId (aula <a href="_id.html">O Campo _id</a>) mostrando que os três foram gerados na mesma sessão, em ordem;</li>
+  <li>o <code>for</code> do JavaScript funciona no <code>mongosh</code> porque o shell <strong>é</strong> um interpretador JavaScript. Você pode escrever laços, variáveis e funções — só não pode esperar que o servidor os execute (aula <a href="server-side-js.html">JavaScript no servidor</a>).</li>
+</ul>
+
+<p>O comando <code>stats()</code> confirma o retrato da coleção:</p>
+
+<pre class="term">loja> const s = db.log.stats()
+loja> printjson({ capped: s.capped, maxSize: s.maxSize, max: s.max, count: s.count, size: s.size })
+{
+  capped: true,
+  maxSize: 4096,
+  max: 3,
+  count: 3,
+  size: 195
+}</pre>
+
+<p>Cinco campos, cinco informações: <code>capped: true</code> diz que a coleção tem teto; <code>maxSize: 4096</code> repete o que você pediu; <code>max: 3</code> também; <code>count: 3</code> é quantos documentos existem agora; <code>size: 195</code> é quantos <strong>bytes de documento</strong> estão ocupados — 195 de 4096, ou seja, 5% do espaço. Os outros 95% estão reservados, esperando.</p>
+
+<p>E quando o teto é só de espaço, sem <code>max</code>? Aí quem decide é o tamanho de cada documento. O teste abaixo usa 1 KB de espaço e documentos de ~120 bytes:</p>
+
+<pre class="term">loja> db.createCollection("eventos", { capped: true, size: 1024 })
+{ ok: 1 }
+loja> for (let i = 1; i &lt;= 20; i++) {
+...   db.eventos.insertOne({ n: i, texto: "y".repeat(100) })
+... }
+loja> const st = db.eventos.stats()
+loja> printjson({ count: st.count, size: st.size, maxSize: st.maxSize, max: st.max })
+{ count: 7, size: 987, maxSize: 1024, max: 0 }
+loja> db.eventos.find({}, { _id: 0, n: 1 }).toArray().map(d =&gt; d.n)
+[ 14, 15, 16, 17, 18, 19, 20 ]</pre>
+
+<p>Vinte gravações, sete sobreviventes — do <code>n: 14</code> ao <code>n: 20</code>. Com 1 KB cabem sete documentos de ~120 bytes, e o servidor parou em <code>size: 987</code> para não estourar o espaço reservado. Note o <code>max: 0</code>: quando você não informa <code>max</code>, o <code>stats()</code> mostra zero, e zero aqui significa "não há teto de quantidade", não "cabem zero documentos".</p>
+
+<hr>
+
+<h2>5. <code>$natural</code>: a ordem em que o servidor gravou</h2>
+
+<p>Toda coleção do MongoDB tem uma ordem interna que não depende de índice nenhum, chamada <strong>ordem natural</strong>. Numa coleção comum, essa ordem é um detalhe de implementação: você não deve contar com ela. Numa capped, ela é uma promessa — é a ordem de gravação, e ela não muda.</p>
+
+<p>Para ordenar por essa ordem em vez de por um campo, use o operador <code>$natural</code>: <code>1</code> para o sentido da gravação (mais velho primeiro), <code>-1</code> para o inverso (mais novo primeiro). É o truque que o log da Ana precisa: as últimas linhas são as interessantes.</p>
+
+<pre class="term">loja> db.log.find().sort({ $natural: -1 }).toArray().map(d =&gt; d.msg)
+[
+  'pedido 5 recebido',
+  'pedido 4 recebido',
+  'pedido 3 recebido'
+]</pre>
+
+<p>O mesmo conteúdo da seção 4, na ordem contrária. Repare em dois detalhes de escrita: o <code>$natural</code> vai <strong>dentro</strong> do objeto do <code>sort()</code> (é uma chave, como <code>nome</code> ou <code>idade</code>) e o valor <code>-1</code> é o mesmo que você já usa para "decrescente" (aula <a href="sort.html">sort()</a>). Você também pode escrever <code>sort({ $natural: 1 })</code> para a ordem de gravação.</p>
+
+<p>Por que não usar <code>sort({ _id: -1 })</code>? Pode — o resultado é o mesmo, porque o <code>ObjectId</code> cresce com o tempo. Mas há duas diferenças que importam em produção:</p>
+
+<ul>
+  <li>com <code>_id</code>, o servidor precisa percorrer o <strong>índice</strong> <code>_id</code> e depois buscar cada documento no disco. Com <code>$natural</code>, ele simplesmente lê o arquivo de trás para frente: uma passada só;</li>
+  <li><code>$natural</code> funciona mesmo em documento que você inseriu com <code>_id</code> escrito à mão (aula <a href="_id.html">O Campo _id</a>), onde a ordem do <code>_id</code> não tem relação com a ordem de chegada.</li>
+</ul>
+
+<p>Combine com <code>limit()</code> e você tem a consulta clássica de log: "me dá as 3 últimas linhas". Numa capped collection isso é praticamente de graça.</p>
+
+<pre class="file" data-file="ultimos.js">db.log.find().sort({ $natural: -1 }).limit(3)</pre>
+
+<div class="note">
+<strong>Por que a caixa abaixo não usa <code>$natural</code></strong>
+<p>O simulador do site guarda os documentos numa lista JavaScript e não implementa a ordem natural: um <code>sort({ $natural: -1 })</code> lá dentro <em>não inverte nada</em>. Para a caixa desta seção não ensinar errado, ela usa <code>sort({ _id: -1 })</code>, que o simulador reproduz fielmente e que dá o mesmo resultado na prática. No servidor de verdade, prefira o <code>$natural</code>.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:pedido 5 recebido[\s\S]*pedido 4 recebido semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo lista os três pedidos na ordem de gravação (do mais velho para o mais novo). Mostre só os <strong>dois mais recentes</strong>, com o mais novo primeiro, e sem o campo <code>_id</code> na tela. Dica: <code>.sort()</code> e <code>.limit()</code> encadeiam depois do <code>find()</code>.</p>
+<pre class="script" data-file="mongosh">db.log.insertMany([
+  { nivel: "info", msg: "pedido 3 recebido" },
+  { nivel: "info", msg: "pedido 4 recebido" },
+  { nivel: "info", msg: "pedido 5 recebido" }
+])
+db.log.find({}, { _id: 0, msg: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.log.insertMany([
+  { nivel: "info", msg: "pedido 3 recebido" },
+  { nivel: "info", msg: "pedido 4 recebido" },
+  { nivel: "info", msg: "pedido 5 recebido" }
+])
+db.log.find({}, { _id: 0, msg: 1 }).sort({ _id: -1 }).limit(2)</pre>
+</div>
+
+<hr>
+
+<h2>6. Ler, atualizar e apagar: o que muda de verdade no 8.0</h2>
+
+<p>Aqui é preciso honestidade, porque a internet está cheia de texto velho. Durante anos se repetiu que uma capped collection é <strong>somente inserção</strong>: não dá para apagar, não dá para atualizar, não dá para aumentar o documento. Isso descreve versões antigas. No MongoDB 8.0 que rodou este laboratório, o comportamento é outro, e a melhor forma de saber é testar.</p>
+
+<p>Apagar um documento: funciona.</p>
+
+<pre class="term">loja> db.log.deleteOne({ nivel: "info" })
+{ acknowledged: true, deletedCount: 1 }
+loja> db.log.stats().count
+2</pre>
+
+<p>Atualizar um documento <strong>aumentando</strong> o tamanho dele: também funciona. O teste abaixo pega o último documento do log e acrescenta um campo de 3.000 caracteres:</p>
+
+<pre class="term">loja> const ultimo = db.log.find().sort({ $natural: -1 }).limit(1).next()
+loja> ultimo.msg
+'pedido 5 recebido'
+loja> db.log.updateOne({ _id: ultimo._id }, { $set: { detalhe: "x".repeat(3000) } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> const a = db.log.stats()
+loja> printjson({ count: a.count, size: a.size, maxSize: a.maxSize, avgObjSize: a.avgObjSize })
+{ count: 3, size: 3209, maxSize: 4096, avgObjSize: 1069 }</pre>
+
+<p><code>modifiedCount: 1</code> diz que o documento mudou de fato. E o <code>size</code> da coleção pulou de 195 para 3.209 bytes. Mas atenção ao detalhe mais importante desta aula: eu criei a coleção com <code>size: 4096</code> e agora ela tem <code>size: 3209</code> — ainda cabe. E se não coubesse? O teste seguinte força a situação, com um documento de 2.000 bytes numa coleção de 512:</p>
+
+<pre class="term">loja> db.createCollection("mini", { capped: true, size: 512 })
+{ ok: 1 }
+loja> db.mini.insertOne({ texto: "z".repeat(2000) })
+{ acknowledged: true, insertedId: ObjectId('6b07732e8a55e5ee0389b03d') }
+loja> const m = db.mini.stats()
+loja> printjson({ count: m.count, size: m.size, maxSize: m.maxSize, storageSize: m.storageSize })
+{ count: 1, size: 2034, maxSize: 512, storageSize: 4096 }</pre>
+
+<p>O documento de 2.034 bytes entrou numa coleção declarada com 512. O <code>size</code> do <code>stats()</code> ficou <strong>maior</strong> que o <code>maxSize</code>. Conclusão que vale para o resto da sua vida com MongoDB: <strong><code>size</code> é um alvo, não uma trava rígida</strong>. O servidor reserva aquele espaço e limpa por ali; se um único documento não couber, ele cresce o arquivo em vez de recusar a gravação. O que <em>não</em> acontece é o documento ser cortado no meio.</p>
+
+<p>Resumindo o que dá e o que não dá, com base no que foi testado:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operação</th><th>Funciona em capped (8.0)?</th><th>O que observar</th></tr>
+<tr><td><code>insertOne()</code></td><td>Sim</td><td>É o uso principal; ao encher, o mais velho sai sem aviso</td></tr>
+<tr><td><code>find()</code> com filtro</td><td>Sim</td><td>Igual a qualquer coleção; <code>$natural</code> é a ordem de gravação</td></tr>
+<tr><td><code>updateOne()</code></td><td>Sim</td><td>Inclusive quando o documento cresce (o arquivo pode passar do <code>size</code>)</td></tr>
+<tr><td><code>deleteOne()</code></td><td>Sim</td><td>Devolve <code>deletedCount</code> normalmente; abre um buraco na sequência</td></tr>
+<tr><td><code>createIndex()</code></td><td>Sim</td><td>Índice secundário é aceito; o <code>_id</code> já vem criado</td></tr>
+<tr><td><code>convertToCapped()</code></td><td>Sim, para coleção comum</td><td>Transforma uma coleção existente em capped (seção 9)</td></tr>
+<tr><td>Cursor tailable</td><td>Sim</td><td>Só em capped; em coleção comum dá erro (seção 10)</td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>O que muda na prática</strong>
+<p>Poder apagar não significa dever. Se você apagar e inserir sem parar numa capped, os "buracos" deixados pelas remoções fazem o espaço ser reaproveitado de forma irregular, e a promessa de "ordem de gravação limpa" fica mais confusa de enxergar. O uso saudável é <strong>inserir sempre e deixar o teto limpar</strong>.</p>
+</div>
+
+<hr>
+
+<h2>7. Onde isto serve na loja da Ana</h2>
+
+<p>Dois usos reais, um dentro do próprio MongoDB e outro no dia a dia da lojinha.</p>
+
+<p><strong>Uso 1 — o log de pedidos.</strong> A Ana escreve uma linha por evento: pedido criado, pagamento aprovado, etiqueta impressa, entrega feita. São eventos que ela consulta nas últimas horas e nunca mais. Uma capped com 10 MB e sem <code>max</code> guarda milhares de linhas e se limpa sozinha. O custo: ela nunca vai poder fazer um relatório "quantos pedidos em janeiro" nessa coleção. Para histórico, o caminho é uma coleção comum ou uma agregação periódica que copia totais para outro lugar (aula <a href="agg-group.html">$group</a>).</p>
+
+<p><strong>Uso 2 — o próprio <code>system.profile</code>.</strong> Quando você liga o profiler do MongoDB (aula <a href="profiler.html">O Profiler</a>), o servidor grava cada operação lenta em <code>db.system.profile</code>. Essa coleção é uma capped collection de <strong>1 MB</strong> criada pelo próprio MongoDB. Faz todo o sentido: o profiler não pode encher o disco da máquina porque alguém esqueceu de desligá-lo. Ao chegar em 1 MB, os registros mais antigos caem. Se você quer o histórico completo, precisa exportar antes (aula <a href="import-export.html">mongoexport</a>).</p>
+
+<p>Há um terceiro uso que aparece em sistema de mensagens: a <strong>fila de eventos</strong>. Um programa escreve "chegou pedido novo" na capped, e outro programa fica lendo. Se o leitor ficar fora do ar por dez minutos, ele retoma de onde parou — desde que os eventos ainda estejam lá. É esse caso que exige o cursor tailable da próxima seção.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Necessidade da Ana</th><th>Serve capped?</th><th>Por quê</th></tr>
+<tr><td>Guardar as últimas linhas de log do site</td><td>Sim</td><td>Teto previsível, escrita sempre rápida, dado velho sem valor</td></tr>
+<tr><td>Cadastro de clientes e endereços</td><td>Não</td><td>Apagar cliente antigo por causa de teto seria perda de dado</td></tr>
+<tr><td>Catálogo de camisetas</td><td>Não</td><td>Você precisa atualizar preço, estoque e foto — e nada pode cair sozinho</td></tr>
+<tr><td>Fila de eventos entre dois programas</td><td>Sim</td><td>Leitor pode seguir o fim do arquivo e retomar do ponto</td></tr>
+<tr><td>Relatório de vendas do ano</td><td>Não</td><td>O teto descarta justamente o que o relatório precisa</td></tr>
+<tr><td>Espelhar o <code>system.profile</code></td><td>Sim</td><td>É o que o próprio MongoDB faz, com 1 MB</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>8. Cursor tailable: ficar ouvindo o log</h2>
+
+<p>Um <code>find()</code> comum é uma fotografia: ele percorre os documentos que existem <em>naquele instante</em> e termina. Se chegar documento novo um segundo depois, o cursor já morreu e não mostra nada. Numa capped collection existe outro tipo de cursor, o <strong>tailable</strong> ("de cauda"): em vez de terminar quando chega no fim, ele <strong>fica parado ali esperando</strong>. Quando alguém insere, ele entrega o documento novo e volta a esperar.</p>
+
+<p>É a peça que transforma a capped collection numa fila de eventos. Imagine o painel da loja: em vez de perguntar "tem pedido novo?" a cada segundo, ele abre um cursor tailable e dorme. O servidor avisa quando houver algo.</p>
+
+<p>No <code>mongosh</code> você liga esse modo com duas opções: <code>tailable: true</code> e <code>awaitData: true</code> (a segunda diz "espere em vez de encerrar"). O <code>mongosh</code> segura o cursor até você apertar Ctrl+C, então o exemplo abaixo foi rodado por um <strong>programa Node</strong>, que é como isso aparece em produção de verdade. O arquivo <code>tail.js</code> abre o cursor num processo e, 500 ms depois, insere dois documentos por outra conexão:</p>
+
+<pre class="file" data-file="tail.js">const { MongoClient } = require("mongodb");
+
+async function main() {
+  const url = "mongodb://127.0.0.1:27017";
+  const escritor = new MongoClient(url);
+  const leitor = new MongoClient(url);
+  await escritor.connect();
+  await leitor.connect();
+
+  const col = escritor.db("loja").collection("log");
+  await col.drop().catch(() =&gt; {});
+  await escritor.db("loja").createCollection("log", { capped: true, size: 65536 });
+  await col.insertOne({ nivel: "info", msg: "log iniciado" });
+
+  const cursor = leitor.db("loja").collection("log")
+    .find({}, { tailable: true, awaitData: true, maxAwaitTimeMS: 500 });
+
+  const recebidos = [];
+  const lendo = (async () =&gt; {
+    try {
+      for await (const doc of cursor) recebidos.push(doc.msg);
+    } catch (e) { /* o cursor foi fechado: fim normal */ }
+  })();
+
+  await new Promise((ok) =&gt; setTimeout(ok, 500));
+  await col.insertOne({ nivel: "info", msg: "pedido 1 recebido" });
+  await col.insertOne({ nivel: "info", msg: "pedido 2 recebido" });
+
+  await new Promise((ok) =&gt; setTimeout(ok, 1500));
+  console.log("recebidos pelo cursor tailable:", JSON.stringify(recebidos));
+  await cursor.close();
+  await lendo;
+  await escritor.close();
+  await leitor.close();
+}
+
+main();</pre>
+
+<pre class="term">$ node tail.js
+recebidos pelo cursor tailable: ["log iniciado","pedido 1 recebido","pedido 2 recebido"]</pre>
+
+<p>A saída prova o mecanismo: o leitor recebeu o documento que já existia (<code>"log iniciado"</code>) e depois <strong>os dois que ainda não existiam</strong> quando o cursor foi aberto. Nenhum <code>setInterval</code>, nenhuma consulta repetida: o servidor entregou quando apareceu.</p>
+
+<p>Três detalhes que fazem a diferença em produção:</p>
+
+<ul>
+  <li><code>maxAwaitTimeMS: 500</code> é quanto tempo o servidor espera antes de responder "nada novo ainda". Sem esse valor, a espera pode ser longa e o seu programa parece travado;</li>
+  <li>o <code>for await</code> termina quando o cursor é fechado — por isso o <code>try/catch</code> em volta. Fechar o cursor é o jeito limpo de encerrar o laço;</li>
+  <li>se o programa cair e voltar, ele <strong>não</strong> retoma sozinho do ponto onde parou: para isso existe o <em>resume token</em> dos <strong>change streams</strong> (aula <a href="change-streams.html">Change Streams</a>), que é a ferramenta moderna para "me avise quando mudar algo".</li>
+</ul>
+
+<div class="note">
+<strong>Isto só se testa em servidor real</strong>
+<p>O cursor tailable não existe no simulador do site e não tem equivalente em coleção comum: é um recurso do protocolo entre o driver e o servidor. Para acompanhar de perto, rode o <code>tail.js</code> acima contra o seu <code>mongod</code> e, em outro terminal, insira documentos no <code>mongosh</code>. Você vê os documentos aparecendo no primeiro terminal em tempo real.</p>
+</div>
+
+<hr>
+
+<h2>9. <code>convertToCapped()</code>, índices e o que não dá para fazer</h2>
+
+<p>E se a Ana já tem uma coleção comum cheia de log e só agora percebeu que precisava de teto? Não precisa exportar e reimportar: existe um comando que converte no lugar.</p>
+
+<pre class="term">loja> db.antiga.insertMany([{ a: 1 }, { a: 2 }])
+{ acknowledged: true, insertedIds: { '0': ObjectId('…'), '1': ObjectId('…') } }
+loja> db.antiga.convertToCapped(4096)
+{ ok: 1 }
+loja> db.antiga.isCapped()
+true
+loja> db.antiga.find({}, { _id: 0 }).toArray()
+[ { a: 1 }, { a: 2 } ]</pre>
+
+<p>O argumento é o <code>size</code> em bytes, e os documentos existentes são preservados. O custo é real e você precisa saber: <strong>a conversão bloqueia a coleção</strong> enquanto copia os dados para o novo formato. Numa coleção de 10 milhões de documentos, isso é uma parada de serviço. Em produção, prefira criar a capped nova e migrar aos poucos.</p>
+
+<p>Para saber se uma coleção é capped sem olhar a criação, existe <code>isCapped()</code>:</p>
+
+<pre class="term">loja> db.log.isCapped()
+true
+loja> db.pedidos.isCapped()
+false</pre>
+
+<p>E há um limite curioso nos índices. Numa capped collection, o comando <code>dropIndexes()</code> aceita apagar os índices secundários, mas nunca o <code>_id</code>:</p>
+
+<pre class="term">loja> db.eventos.dropIndexes()
+{
+  nIndexesWas: 1,
+  msg: 'non-_id indexes dropped for collection',
+  ok: 1
+}</pre>
+
+<p>A mensagem em inglês é literal: "índices que não são do <em>_id</em> foram removidos da coleção". Se houvesse um índice por <code>nivel</code>, ele iria junto; o <code>_id</code> fica.</p>
+
+<p>O que <strong>não</strong> dá para fazer é mudar o teto depois. Não existe <code>db.log.setMaxSize(8192)</code>. As opções <code>capped</code>, <code>size</code> e <code>max</code> são gravadas na criação e ficam lá. Mudar significa criar outra coleção com o tamanho novo e copiar os documentos:</p>
+
+<pre class="file" data-file="aumentar-teto.js">// 1) cria a nova, com o teto que você quer
+db.createCollection("log_novo", { capped: true, size: 1048576, max: 50000 })
+
+// 2) copia o que existe hoje
+db.log.find().forEach(function (doc) { db.log_novo.insertOne(doc) })
+
+// 3) troca os nomes (aula renameCollection)
+db.log.drop()
+db.log_novo.renameCollection("log")</pre>
+
+<p>Guardar o tamanho em <strong>bytes</strong> confunde no começo. A conta é simples: 1 KB são 1024 bytes, 1 MB são 1024 × 1024 = 1.048.576 bytes. Um log com 20 MB pede <code>size: 20971520</code>. Se você errar para menos, o servidor aceita — só vai guardar menos histórico do que você imaginava.</p>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>Quatro mensagens reais, copiadas do servidor, com a tradução. As três primeiras são as que mais aparecem em quem está começando; a quarta é a que aparece quando você tenta usar tailable no lugar errado.</p>
+
+<div class="cenario">
+<strong>Erro 1 — esquecer o <code>size</code></strong>
+<p><code>capped</code> sozinho não basta: o servidor precisa saber <em>quanto</em> reservar. Sem <code>size</code>, ele recusa.</p>
+<pre class="file" data-file="errado1.js">db.createCollection("log_sem_size", { capped: true })</pre>
+<pre class="out">MongoServerError: the 'size' field is required when 'capped' is true</pre>
+<p>Traduzindo: "o campo <code>size</code> é obrigatório quando <code>capped</code> é <code>true</code>". Não é uma sugestão — é a única opção sem a qual a criação não acontece. Escreva o espaço em bytes:</p>
+<pre class="file" data-file="certo1.js">db.createCollection("log_sem_size", { capped: true, size: 4096 })</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>size</code> como texto</strong>
+<p>Colocar o número entre aspas parece inofensivo. Não é: o MongoDB compara tipos, e <code>"4096"</code> é texto, não número.</p>
+<pre class="file" data-file="errado2.js">db.createCollection("log_texto", { capped: true, size: "4096" })</pre>
+<pre class="out">MongoServerError: BSON field 'create.size' is the wrong type 'string', expected types '[long, decimal, double, int']</pre>
+<p>"Wrong type 'string', expected types [long, decimal, double, int]" quer dizer: o campo <code>size</code> do comando <code>create</code> veio como texto e o servidor aceita só os quatro tipos numéricos. Tire as aspas — <code>size: 4096</code>. A lição vale para todo o MongoDB: número não leva aspas, texto leva.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>size: 0</code></strong>
+<p>Querer "sem limite de espaço" e escrever zero. Zero não significa "ilimitado": significa "não reserve nada", e o servidor não sabe criar uma coleção de zero bytes.</p>
+<pre class="file" data-file="errado3.js">db.createCollection("zero", { capped: true, size: 0 })</pre>
+<pre class="out">MongoServerError: BSON field 'size' value must be &gt;= 1, actual value '0'</pre>
+<p>"Value must be >= 1, actual value '0'": o valor precisa ser pelo menos 1. Para um teto grande, use um número grande de verdade, como <code>size: 1073741824</code> (1 GB). Se você não quer teto de tempo de vida, talvez não queira capped — e sim um índice TTL (aula <a href="ttl.html">TTL</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — cursor tailable em coleção comum</strong>
+<p>Este erro não aparece no <code>mongosh</code> na hora de montar a consulta: ele só surge quando o driver começa a ler. Aqui, um programa Node abriu <code>find({}, { tailable: true })</code> na coleção <code>pedidos</code>, que é comum:</p>
+<pre class="file" data-file="tailable-errado.js">const cursor = db.collection("pedidos").find({}, { tailable: true });
+await cursor.toArray();</pre>
+<pre class="out">MongoServerError: error processing query: ns=loja.pedidosTree: $and
+Sort: {}
+Proj: {}
+ tailable cursor requested on non capped collection</pre>
+<p>A última linha é a que importa: "tailable cursor requested on non capped collection" — "cursor tailable pedido em coleção que não é capped". As linhas de cima são o plano da consulta que o servidor montou antes de reclamar. A correção é criar a coleção com <code>capped: true</code> e um <code>size</code>, como nas seções 3 e 4.</p>
+</div>
+
+<hr>
+
+<h2>11. Capped × comum × TTL: qual escolher</h2>
+
+<p>Existem três jeitos de manter uma coleção sob controle, e eles resolvem problemas diferentes. A confusão mais comum é achar que TTL e capped são a mesma coisa: <strong>não são</strong>. A capped decide pelo <strong>espaço</strong> (quando enche, sai o mais velho); o TTL decide pelo <strong>tempo</strong> (quando o documento fica velho, sai).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Critério</th><th>Capped collection</th><th>Coleção comum</th><th>Coleção comum + índice TTL</th></tr>
+<tr><td>Quem decide o que sai</td><td>O <strong>espaço</strong> (ou o número de documentos)</td><td>Ninguém sai sozinho</td><td>O <strong>tempo</strong> (campo de data + segundos)</td></tr>
+<tr><td>Precisa planejar antes?</td><td>Sim, na criação</td><td>Não</td><td>Não; o índice pode ser criado depois</td></tr>
+<tr><td>Tamanho em disco</td><td>Previsível (é o <code>size</code>)</td><td>Cresce sem limite</td><td>Cresce e diminui conforme a idade</td></tr>
+<tr><td>Ordem de gravação garantida</td><td>Sim</td><td>Não é promessa</td><td>Não é promessa</td></tr>
+<tr><td>Cursor tailable</td><td>Sim</td><td>Não</td><td>Não</td></tr>
+<tr><td>Atualizar e apagar</td><td>Funciona, mas não é o uso ideal</td><td>Sim, é o normal</td><td>Sim, é o normal</td></tr>
+<tr><td>Bom para</td><td>Log, fila de eventos, <code>system.profile</code></td><td>Dado de negócio: clientes, produtos, pedidos</td><td>Sessões, carrinhos abandonados, cache com validade</td></tr>
+<tr><td>Risco principal</td><td>Perder dado antigo que alguém ainda queria</td><td>Disco cheio</td><td>Depender do relógio: a limpeza roda a cada 60 s</td></tr>
+</table>
+</div>
+
+<p>Regra de bolso para a loja da Ana: se a pergunta é <em>"quanto cabe?"</em>, capped. Se é <em>"por quanto tempo guardo?"</em>, TTL. Se não há pergunta nenhuma, coleção comum — e a limpeza é decisão de negócio, não do banco.</p>
+
+<p>Vale lembrar de um detalhe do TTL que muda a conta: o processo de limpeza do MongoDB roda em segundo plano a cada 60 segundos. Um documento vencido pode ficar até um minuto a mais no disco. Numa capped collection, ao contrário, a remoção é imediata: faz parte da própria gravação, no mesmo instante em que o espaço acaba.</p>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\{\s*nivel outre:2\s*$ semerro">
+<p class="try-task"><strong>Missão:</strong> o log abaixo tem um pedido e dois erros. Conte <strong>só os documentos de nível <code>"erro"</code></strong> em vez de contar a coleção inteira. O resultado certo é <code>2</code>.</p>
+<pre class="script" data-file="mongosh">db.log.insertMany([
+  { nivel: "info", msg: "pedido 3 recebido" },
+  { nivel: "erro", msg: "estoque vazio" },
+  { nivel: "erro", msg: "pagamento recusado" }
+])
+db.log.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.log.insertMany([
+  { nivel: "info", msg: "pedido 3 recebido" },
+  { nivel: "erro", msg: "estoque vazio" },
+  { nivel: "erro", msg: "pagamento recusado" }
+])
+db.log.countDocuments({ nivel: "erro" })</pre>
+</div>
+
+<p>Esse <code>countDocuments()</code> com filtro é o que a Ana usa no painel: "quantos erros aconteceram desde que o log começou?". Numa capped collection a resposta é sempre sobre a janela atual — os erros antigos já foram descartados pelo teto.</p>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<p>Esta é a tabela para consultar depois, sem reler a aula. O primeiro bloco são as opções da criação; o segundo, os métodos que existem em toda coleção e o que eles respondem quando a coleção é capped.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção / método</th><th>O que faz</th><th>Exemplo real</th><th>Resposta</th></tr>
+<tr><td><code>capped</code></td><td>Liga o teto. Obrigatório na criação da capped</td><td><code>{ capped: true }</code></td><td>—</td></tr>
+<tr><td><code>size</code></td><td>Espaço a reservar, em bytes. Obrigatório com <code>capped</code></td><td><code>size: 4096</code></td><td>—</td></tr>
+<tr><td><code>max</code></td><td>Teto em número de documentos. Opcional</td><td><code>max: 3</code></td><td>—</td></tr>
+<tr><td><code>createCollection()</code></td><td>Cria a coleção com as opções</td><td><code>db.createCollection("log", { capped: true, size: 4096, max: 3 })</code></td><td><code>{ ok: 1 }</code></td></tr>
+<tr><td><code>isCapped()</code></td><td>Diz se a coleção tem teto</td><td><code>db.log.isCapped()</code></td><td><code>true</code></td></tr>
+<tr><td><code>stats()</code></td><td>Resumo da coleção: <code>capped</code>, <code>maxSize</code>, <code>max</code>, <code>count</code>, <code>size</code></td><td><code>db.log.stats().max</code></td><td><code>3</code></td></tr>
+<tr><td><code>convertToCapped()</code></td><td>Transforma coleção comum em capped, com o <code>size</code> em bytes</td><td><code>db.antiga.convertToCapped(4096)</code></td><td><code>{ ok: 1 }</code></td></tr>
+<tr><td><code>getIndexes()</code></td><td>Lista os índices; o <code>_id_</code> sempre existe</td><td><code>db.log.getIndexes()</code></td><td>lista com <code>_id_</code></td></tr>
+<tr><td><code>dropIndexes()</code></td><td>Apaga os índices secundários; o <code>_id</code> fica</td><td><code>db.log.dropIndexes()</code></td><td><code>non-_id indexes dropped</code></td></tr>
+<tr><td><code>sort({ $natural: -1 })</code></td><td>Ordem inversa de gravação (mais novo primeiro)</td><td><code>db.log.find().sort({ $natural: -1 })</code></td><td>lista de documentos</td></tr>
+<tr><td><code>tailable: true</code></td><td>Cursor que espera documento novo em vez de terminar</td><td><code>find({}, { tailable: true, awaitData: true })</code></td><td>o cursor não fecha sozinho</td></tr>
+<tr><td><code>deleteOne()</code></td><td>Apaga um documento (funciona em 8.0)</td><td><code>db.log.deleteOne({ nivel: "info" })</code></td><td><code>{ acknowledged: true, deletedCount: 1 }</code></td></tr>
+</table>
+</div>
+
+<p>Uma última dica de leitura das mensagens: quando aparecer <code>MongoServerError</code>, o texto é do servidor e vem em inglês; quando aparecer <code>SyntaxError</code> ou <code>MongoInvalidArgumentError</code>, o problema é seu código, e o <code>mongosh</code> recusou antes de enviar. As duas famílias se consertam em lugares diferentes — a aula <a href="ref-erros.html">Mensagens de erro</a> junta as mais comuns.</p>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que acontece quando uma capped collection fica cheia?</p><label><input type="radio" name="q1"> o servidor devolve erro e recusa a gravação</label><label><input type="radio" name="q1"> o documento mais antigo é descartado para abrir espaço</label><label><input type="radio" name="q1"> a coleção cresce em disco e nunca apaga nada</label><label><input type="radio" name="q1"> a coleção vira somente leitura</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual opção é <strong>obrigatória</strong> ao criar uma capped collection?</p><label><input type="radio" name="q2"> <code>max</code>, o número máximo de documentos</label><label><input type="radio" name="q2"> <code>expireAfterSeconds</code>, o tempo de vida</label><label><input type="radio" name="q2"> <code>size</code>, o espaço em bytes</label><label><input type="radio" name="q2"> <code>validator</code>, o esquema dos documentos</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Como listar os documentos de uma capped collection do mais novo para o mais velho?</p><label><input type="radio" name="q3"> <code>db.log.find().sort({ $natural: -1 })</code></label><label><input type="radio" name="q3"> <code>db.log.recentes()</code></label><label><input type="radio" name="q3"> <code>db.log.find({ $capped: "invertido" })</code></label><label><input type="radio" name="q3"> <code>db.log.find().reverse()</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.createCollection("log", { <input data-answer="capped">: true, size: 4096, max: 3 })</div></div>
+
+<div class="exercise"><h2>Complete o código (2)</h2><div class="ex-code">db.log.find().sort({ <input data-answer="$natural">: -1 }).limit(3)</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><strong>Capped collection</strong> é a coleção de tamanho fixo que, ao encher, apaga sozinha os documentos mais antigos.</li>
+  <li>A criação exige <code>{ capped: true, size: N }</code>, com <code>size</code> em <strong>bytes</strong>; <code>max</code> é opcional e limita a quantidade de documentos.</li>
+  <li>Ao encher, <strong>não há erro</strong>: o documento velho sai sem aviso e o novo entra. Não existe lixeira.</li>
+  <li><code>size</code> é um <strong>alvo</strong>, não uma trava: um documento maior que o espaço é aceito e o arquivo cresce.</li>
+  <li>A ordem natural é a <strong>ordem de gravação</strong>; <code>sort({ $natural: -1 })</code> lê do mais novo para o mais velho.</li>
+  <li>No MongoDB 8.0, <code>updateOne()</code>, <code>deleteOne()</code> e <code>createIndex()</code> <strong>funcionam</strong> em capped — o uso ideal continua sendo só inserir.</li>
+  <li><code>isCapped()</code> responde <code>true</code>/<code>false</code>; <code>stats()</code> mostra <code>maxSize</code>, <code>max</code>, <code>count</code> e <code>size</code>.</li>
+  <li><code>convertToCapped(bytes)</code> converte uma coleção comum, mantendo os documentos — mas bloqueia a coleção durante a cópia.</li>
+  <li>O <strong>cursor tailable</strong> (<code>tailable: true, awaitData: true</code>) fica esperando documento novo; só funciona em capped.</li>
+  <li>O teto não pode ser alterado depois da criação: mudar exige criar outra coleção e copiar.</li>
+  <li>Capped decide pelo <strong>espaço</strong>; índice TTL decide pelo <strong>tempo</strong>. São ferramentas diferentes.</li>
+  <li>O próprio MongoDB usa capped no <code>db.system.profile</code>, com 1 MB de teto.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
