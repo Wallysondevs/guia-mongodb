@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB find() — buscando documentos | Guia MongoDB</title>
+<meta name="description" content="Aprenda o find() do MongoDB do zero: buscar documentos por campo, ler a saída do mongosh, entender a anatomia do comando e o que fazer quando dá errado.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">find()</span></h1>
+
+<p class="intro">A Ana tem uma lojinha de camisetas e um caderno de pedidos que já não cabe mais na gaveta. Ela digitou os clientes no MongoDB e agora quer responder à pergunta mais comum do dia: <em>quem mora em São Paulo?</em> Nesta aula você aprende o comando que faz essa pergunta ao banco — o <code>find()</code> — e, principalmente, aprende a ler a resposta que ele devolve.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+<li>o que o <code>find()</code> faz e por que ele é o comando que você mais vai usar;</li>
+<li>a anatomia de <code>db.usuarios.find({ cidade: "São Paulo" })</code>, parte por parte;</li>
+<li>como o mongosh devolve os documentos e por que a saída vem em várias linhas;</li>
+<li>a diferença entre buscar todos os documentos e buscar alguns;</li>
+<li>como filtrar por um campo de texto, por número e por dois campos ao mesmo tempo;</li>
+<li>o que é um cursor e por que o mongosh só mostra os primeiros vinte documentos;</li>
+<li>as três mensagens de erro mais comuns de quem está começando;</li>
+<li>como contar documentos sem baixar documento nenhum;</li>
+<li>a tabela de referência rápida do <code>find()</code> para consultar depois.</li>
+</ul>
+</div>
+
+<hr>
+
+<h2>1. A ideia antes do código</h2>
+
+<p>Imagine o fichário da Ana. Cada cliente tem uma ficha de papel com o nome, a idade, a cidade e as etiquetas de gosto — “dev”, “leitura”, “música”. Quando alguém pergunta “quem mora em São Paulo?”, a Ana não lê o fichário inteiro em voz alta: ela vai até a gaveta, tira as fichas uma a uma, olha o campo <em>cidade</em> e separa as que dizem “São Paulo”. O que ela faz é uma <strong>busca por um campo</strong>. O <code>find()</code> é exatamente isso, só que em milissegundos e sem gastar a paciência de ninguém.</p>
+
+<p>A diferença é que o banco não devolve fichas de papel: devolve <strong>documentos</strong>, que são objetos parecidos com o JSON que você já viu. Cada documento é uma ficha inteira, com todos os campos dela. Quando o <code>find()</code> responde, você recebe uma lista de documentos — mesmo que a lista tenha um documento só, ela ainda é uma lista. Guarde essa ideia, porque ela explica quase todos os erros de quem está começando: o que volta do <code>find()</code> não é “o cliente”, é “os clientes que casaram com o filtro”.</p>
+
+<p>Há uma segunda ideia importante: o <code>find()</code> não muda nada. Ele não grava, não apaga, não corrige. É um comando de leitura, e você pode rodá-lo mil vezes sem medo. A Ana pode perguntar “quem mora em São Paulo?” a tarde inteira que o fichário continua igual. Isso é diferente do <code>insertOne()</code>, que acrescenta uma ficha, e do <code>updateOne()</code>, que reescreve uma ficha existente. Nesta aula só lemos.</p>
+
+<table class="ref">
+<tr><th>No dia a dia da Ana</th><th>No MongoDB</th></tr>
+<tr><td>“Me dá todas as fichas da gaveta.”</td><td><code>db.usuarios.find({})</code></td></tr>
+<tr><td>“Me dá só as fichas de São Paulo.”</td><td><code>db.usuarios.find({ cidade: "São Paulo" })</code></td></tr>
+<tr><td>“Quantas fichas de São Paulo existem?”</td><td><code>db.usuarios.countDocuments({ cidade: "São Paulo" })</code></td></tr>
+<tr><td>“Me mostra só o nome, não a ficha toda.”</td><td><code>db.usuarios.find({ cidade: "São Paulo" }, { nome: 1, _id: 0 })</code></td></tr>
+</table>
+
+<h2>2. O primeiro find()</h2>
+
+<p>Antes de qualquer filtro, o comando mais simples que existe: um <code>find()</code> com um objeto vazio dentro. O objeto vazio quer dizer “não filtre nada”, ou seja, traga todos os documentos da coleção. É o equivalente a abrir a gaveta inteira e colocar todas as fichas na mesa.</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.find({})</pre>
+
+<dl class="anatomy">
+<dt>db</dt><dd>o banco de dados em que você está agora. Ele aparece no prompt do mongosh (<code>loja&gt;</code>) e não se escolhe dentro do comando.</dd>
+<dt>.usuarios</dt><dd>a coleção, que é a gaveta do fichário. Sem o ponto e o nome da coleção, o comando não sabe onde procurar.</dd>
+<dt>.find( )</dt><dd>o método que busca. Os parênteses são obrigatórios: é neles que vão o filtro e, se você quiser, a projeção.</dd>
+<dt>{ }</dt><dd>o filtro. Vazio, casa com todos os documentos. Com campos dentro, casa só com os que batem.</dd>
+</dl>
+
+<p>Rode isso no seu mongosh e você vê a saída de verdade, com as três fichas que a Ana digitou. Repare que o mongosh usa <strong>aspas simples</strong> nos textos (<code>'Ana'</code>), mesmo que você tenha digitado aspas duplas, e que ele mostra o campo <code>_id</code> que você não escreveu — o banco criou esse campo sozinho para identificar cada documento.</p>
+
+<pre class="term">$ mongosh
+test&gt; use loja
+switched to db loja
+loja&gt; db.usuarios.find({})
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ],
+    vip: true
+  }
+]
+</pre>
+
+<p>O colchete da primeira linha e o da última dizem que a resposta é uma <strong>lista</strong>. Cada bloco entre chaves é um documento. O mongosh quebra a linha em cada campo para você conseguir ler; se você pedir muitos documentos, ele para depois de vinte e escreve <code>Type "it" for more</code>. Isso não é um erro: é o <strong>cursor</strong>, um ponteiro que vai entregando os documentos aos poucos, para o terminal não travar quando a coleção tem cem mil fichas.</p>
+
+<div class="trymongosh" data-goal="cmd:find\(\{\s*nome\s*: semerro">
+<p class="try-task"><strong>Missão:</strong> busque só a Ana, filtrando por <code>nome</code> (hoje o comando traz todo mundo).</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ nome: "Ana" })</pre>
+</div>
+
+<h2>3. Filtrando por um campo</h2>
+
+<p>O filtro é um objeto com o nome do campo e o valor que você procura. <code>{ cidade: "São Paulo" }</code> quer dizer “só os documentos em que o campo <em>cidade</em> vale exatamente São Paulo”. A comparação é exata e diferencia maiúsculas de minúsculas: <code>"são paulo"</code> não acha nada, e <code>"São Paulo "</code> com um espaço no fim também não. É por isso que a Ana padronizou os nomes das cidades antes de digitar — um “SP” perdido no meio das fichas some da busca.</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+
+<dl class="anatomy">
+<dt>{ cidade</dt><dd>o campo que você quer comparar. É o nome que está no documento, com o mesmo acento e o mesmo maiúscula/minúscula.</dd>
+<dt>: "São Paulo"</dt><dd>o valor procurado. Texto vai entre aspas; número (<code>idade: 28</code>) vai sem aspas; verdadeiro/falso vai sem aspas.</dd>
+<dt>}</dt><dd>fecha o filtro. Se você esquecer esta chave, o mongosh reclama de sintaxe em vez de buscar.</dd>
+</dl>
+
+<p>Ao rodar, voltam duas fichas: a da Ana e a da Carla. As duas moram em São Paulo, e é por isso que aparecem. O Bruno, do Rio, fica de fora — o filtro não é uma sugestão, é uma condição. Veja a saída real:</p>
+
+<pre class="term">loja&gt; db.usuarios.find({ cidade: "São Paulo" })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ],
+    vip: true
+  }
+]
+</pre>
+
+<p>Quando você só quer saber <em>quantos</em> são, não precisa baixar documento nenhum: o <code>countDocuments()</code> conta no servidor e devolve um número. Ele aceita o mesmo filtro do <code>find()</code>, o que é ótimo: você aprende um filtro e usa nos dois.</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+
+<pre class="term">loja&gt; db.usuarios.countDocuments({ cidade: "São Paulo" })
+2
+</pre>
+
+<p>E quando você quer só <em>alguns campos</em>, existe o segundo argumento do <code>find()</code>, a projeção. O objeto <code>{ nome: 1, _id: 0 }</code> quer dizer “mostre o nome e esconda o <em>id</em>”. O 1 liga o campo, o 0 desliga. A saída fica curtinha, feita para caber na tela:</p>
+
+<pre class="term">loja&gt; db.usuarios.find({ cidade: "São Paulo" }, { nome: 1, _id: 0 })
+[ { nome: 'Ana' }, { nome: 'Carla' } ]
+</pre>
+
+<p>Repare na diferença de formato: com poucos campos, o mongosh mostra tudo em uma linha só. Não é outro comando, é só o mesmo resultado cabendo na horizontal. Quem está começando costuma achar que errou alguma coisa quando a saída “muda de forma”; não errou.</p>
+
+<div class="trymongosh" data-goal="outre:cidade'?: 'São Paulo'">
+<p class="try-task"><strong>Missão:</strong> mostre os clientes que moram em São Paulo (hoje o comando busca o Bruno).</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: "Bruno" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+</div>
+
+<h2>4. Quando dá errado</h2>
+
+<p>Quase todo mundo começa errando do mesmo jeito, e o mongosh é honesto: ele diz o que não entendeu, em inglês, com o número da linha e um careteiro apontando o lugar. Aprender a ler essas três mensagens economiza horas de tentativa e erro. Copie as mensagens como estão — elas saíram do mongod de verdade.</p>
+
+<div class="cenario">
+<strong>Esqueci de fechar a chave do filtro</strong>
+<pre class="term">loja&gt; db.usuarios.find({ nome: "Ana"
+SyntaxError: Unexpected token, expected "," (1:28)
+
+&gt; 1 | db.usuarios.find({nome:"Ana"
+  |                             ^
+</pre>
+<p>O <code>SyntaxError</code> acontece <em>antes</em> de o banco ser consultado: o mongosh tentou ler o comando como JavaScript e não conseguiu. O <code>(1:28)</code> é linha 1, coluna 28, e o <code>^</code> aponta para o fim da linha, que é exatamente onde faltava a chave <code>}</code>. Conte os pares: todo <code>{</code> precisa de um <code>}</code>, todo <code>(</code> de um <code>)</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Tentei inserir um _id que já existe</strong>
+<pre class="term">loja&gt; db.usuarios.insertOne({ _id: 1, nome: "Zeca" })
+MongoServerError: E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }
+</pre>
+<p>Aqui o comando estava certo, mas o banco recusou: o <code>_id</code> é único, e já existe um documento com <code>_id: 1</code> (o da Ana). <code>E11000</code> é o código de erro de chave duplicada. A solução é não mandar <code>_id</code> e deixar o banco gerar um, ou escolher um número que ainda não exista.</p>
+</div>
+
+<div class="cenario">
+<strong>Inventei um operador que não existe</strong>
+<pre class="term">loja&gt; db.usuarios.find({ idade: { $maior: 30 } })
+MongoServerError: unknown operator: $maior
+</pre>
+<p>Operador é a palavra que começa com cifrão. Existe <code>$gt</code> (maior que), <code>$gte</code>, <code>$lt</code>, <code>$lte</code>, <code>$ne</code> — mas não existe <code>$maior</code>. O banco respondeu <code>unknown operator</code> e nem tentou buscar. Para “idade maior que 30”, o certo é <code>db.usuarios.find({ idade: { $&gt;: 30 } })</code>, que devolve só o Bruno.</p>
+</div>
+
+<h2>5. Referência rápida</h2>
+
+<p>Guarde esta tabela: é o suficiente para 90% das buscas do começo. Todos os exemplos usam a coleção <code>usuarios</code> da Ana, com os campos <code>nome</code>, <code>idade</code>, <code>cidade</code>, <code>tags</code> e <code>vip</code>.</p>
+
+<table class="ref">
+<tr><th>Você quer…</th><th>Escreva</th><th>O que volta</th></tr>
+<tr><td>todos os documentos</td><td><code>db.usuarios.find({})</code></td><td>lista completa</td></tr>
+<tr><td>um valor exato de texto</td><td><code>db.usuarios.find({ cidade: "São Paulo" })</code></td><td>Ana e Carla</td></tr>
+<tr><td>um valor exato de número</td><td><code>db.usuarios.find({ idade: 28 })</code></td><td>só a Ana</td></tr>
+<tr><td>maior que</td><td><code>db.usuarios.find({ idade: { $&gt;: 30 } })</code></td><td>só o Bruno</td></tr>
+<tr><td>diferente de</td><td><code>db.usuarios.find({ cidade: { $ne: "São Paulo" } })</code></td><td>só o Bruno</td></tr>
+<tr><td>só alguns campos</td><td><code>db.usuarios.find({}, { nome: 1, _id: 0 })</code></td><td>lista de nomes</td></tr>
+<tr><td>a contagem</td><td><code>db.usuarios.countDocuments({})</code></td><td><code>3</code></td></tr>
+</table>
+
+<p>Duas observações de custo, para você já ir pensando como gente grande: o <code>find({})</code> sem filtro lê a coleção inteira, e numa coleção de milhões de documentos isso é lento de propósito; e o <code>countDocuments({})</code> também percorre tudo, enquanto <code>estimatedDocumentCount()</code> usa as estatísticas e responde na hora, com um número que pode estar alguns segundos atrasado. Para o fichário da Ana nada disso pesa — três fichas —, mas o hábito de filtrar antes de baixar é o que separa quem consulta de quem trava o servidor.</p>
+
+<div class="trymongosh" data-goal="outre:nome'?: 'Carla'">
+<p class="try-task"><strong>Missão:</strong> a Ana quer ver só a Carla. O comando atual busca quem mora no Rio.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "Rio de Janeiro" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ nome: "Carla" })</pre>
+</div>
+
+<h2>6. Formas diferentes de fazer a mesma coisa</h2>
+
+<p>A mesma pergunta “quem mora em São Paulo?” tem mais de uma resposta escrita, e escolher a certa muda o custo da consulta. A mais direta é o filtro por igualdade que você já viu: <code>{ cidade: "São Paulo" }</code>. Ela é curta, legível e o banco consegue usar um índice na cidade, se você criar um. É a forma que a Ana usa todo dia, porque a cidade é exatamente o que ela quer comparar.</p>
+
+<p>A segunda forma é o operador de igualdade explícito, <code>{ cidade: { $eq: "São Paulo" } }</code>. O resultado é idêntico — o mesmo filtro, a mesma saída, o mesmo custo —, mas o comando fica maior. Ele serve quando você está montando o filtro dentro de um programa e precisa tratar todos os operadores do mesmo jeito: <code>$eq</code>, <code>$gt</code>, <code>$lt</code>. Numa aula, prefira a forma curta; num código gerado, a explícita evita casos especiais.</p>
+
+<p>A terceira forma é a expressão regular: <code>{ cidade: /Paulo/ }</code>. Ela casa com “São Paulo” e também com “Paulínia”, porque procura o pedaço do texto, não o valor inteiro. É poderosa e perigosa: sem um índice próprio para texto, o banco precisa ler documento por documento, e numa coleção grande isso vira o gargalo do dia. A regra prática é simples: expressão regular para busca “contém”, igualdade para tudo o mais.</p>
+
+<p>Por último, a diferença entre <code>find()</code> e <code>findOne()</code>. O <code>findOne()</code> devolve <strong>um documento</strong>, e não uma lista — é o que você quer quando sabe que o campo é único, como o <code>_id</code>. Se houver mais de um documento que casa com o filtro, ele devolve o primeiro que encontrar, sem avisar que existiam outros. Trocar um pelo outro por engano é uma fonte clássica de erro: o código espera uma lista, recebe um documento, e a primeira operação de “para cada item” falha.</p>
+
+<table class="ref">
+<tr><th>Forma</th><th>Quando usar</th><th>O que devolve</th></tr>
+<tr><td><code>{ cidade: "São Paulo" }</code></td><td>o caso comum, valor exato</td><td>lista</td></tr>
+<tr><td><code>{ cidade: { $eq: "São Paulo" } }</code></td><td>filtro montado por programa</td><td>lista</td></tr>
+<tr><td><code>{ cidade: /Paulo/ }</code></td><td>busca “contém” (lenta sem índice)</td><td>lista</td></tr>
+<tr><td><code>findOne({ _id: 1 })</code></td><td>quando só pode existir um</td><td>um documento</td></tr>
+</table>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que o <code>db.usuarios.find({})</code> devolve?</p>
+<label><input type="radio" name="q1"> Um único documento, o primeiro da coleção.</label>
+<label><input type="radio" name="q1"> Todos os documentos da coleção <code>usuarios</code>.</label>
+<label><input type="radio" name="q1"> Apenas a contagem de documentos.</label>
+</div>
+
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Qual comando busca os clientes com idade maior que 30?</p>
+<label><input type="radio" name="q2"> <code>db.usuarios.find({ idade: { $maior: 30 } })</code></label>
+<label><input type="radio" name="q2"> <code>db.usuarios.find({ idade: 30 })</code></label>
+<label><input type="radio" name="q2"> <code>db.usuarios.find({ idade: { $&gt;: 30 } })</code></label>
+</div>
+
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Por que o mongosh mostra aspas simples na saída, se você digitou aspas duplas?</p>
+<label><input type="radio" name="q3"> Porque é assim que o mongosh formata textos na saída; aspas duplas e simples valem o mesmo no comando.</label>
+<label><input type="radio" name="q3"> Porque o banco converteu o texto em outro tipo.</label>
+<label><input type="radio" name="q3"> Porque aspas duplas são proibidas no MongoDB.</label>
+</div>
+
+<div class="exercise">
+<p class="ex-q">Complete a busca pela cliente <strong>Ana</strong>:</p>
+<div class="ex-code">db.usuarios.find({ nome: "<input data-answer="Ana">" })</div>
+</div>
+
+<h2>Resumo</h2>
+
+<ul>
+<li><code>find()</code> é leitura: não altera nada e pode rodar quantas vezes você quiser.</li>
+<li>O filtro é um objeto <code>{ campo: valor }</code>; <code>{}</code> casa com todos os documentos.</li>
+<li>A comparação de texto é exata e diferencia maiúsculas de minúsculas.</li>
+<li>A resposta é sempre uma lista de documentos, mesmo quando tem um só.</li>
+<li>O <code>_id</code> aparece na saída mesmo que você não o tenha escrito.</li>
+<li>O segundo argumento é a projeção: <code>{ nome: 1, _id: 0 }</code> mostra só o nome.</li>
+<li><code>countDocuments({ … })</code> conta no servidor, sem baixar documento.</li>
+<li><code>SyntaxError</code> é erro de digitação do comando; <code>MongoServerError</code> é o banco recusando a operação.</li>
+<li>Filtrar antes de baixar é economia de rede, de memória e de tempo.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

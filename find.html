@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB find() — buscando documentos na coleção | Guia MongoDB</title>
+<meta name="description" content="O find() do MongoDB explicado para quem nunca usou banco de dados: buscar todos os documentos, filtrar com { campo: valor }, combinar dois campos com E, e a diferença para o findOne(), com a saída real do mongosh.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">find()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> passou a manhã inserindo as fichas na gaveta <code>usuarios</code> — três clientes da lojinha de camisetas. Agora vem a pergunta que importa: <em>"quem mora em São Paulo?"</em>. Guardar dado sem conseguir achar é o mesmo que não guardar. No MongoDB, achar é trabalho do <code>find()</code>: você entrega um <strong>critério</strong> e ele devolve as fichas que obedecem. Nesta aula você aprende as três formas de usar — buscar tudo, buscar com filtro e buscar um só — e vê a saída exata que o <code>mongosh</code> imprime em cada caso.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>find()</code> faz e por que ele é o comando mais usado de um banco de dados.</li>
+  <li>A anatomia completa: <code>db</code>, <code>.usuarios</code>, <code>.find()</code> e o objeto de filtro.</li>
+  <li>Buscar <strong>todos</strong> os documentos, sem filtro nenhum.</li>
+  <li>Filtrar com <code>{ campo: valor }</code> e entender por que <code>=</code> ali é erro.</li>
+  <li>O que significa pôr <strong>dois campos</strong> no mesmo filtro (o <strong>E</strong> lógico).</li>
+  <li>A diferença entre <code>find()</code> (a lista) e <code>findOne()</code> (um documento só).</li>
+  <li>Por que o <code>find()</code> devolve um <strong>cursor</strong> e o que é o <code>it</code>.</li>
+  <li>Os três erros reais desta aula: o <code>=</code> no filtro, o filtro que não é objeto e a coleção com nome errado.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador — o resultado confere com o do servidor para tudo o que este guia ensina.</p>
+
+<hr>
+
+<h2>1. A ideia: o balcão do fichário</h2>
+
+<p>Imagine o fichário de uma biblioteca de bairro. As fichas ficam guardadas numa gaveta, em ordem, cada uma com o nome do leitor, o endereço e os livros emprestados. Quando alguém chega e pergunta "quem mora na rua das Acácias?", o atendente <strong>não</strong> despeja a gaveta inteira na mesa e lê ficha por ficha. Ele vai ao balcão, olha o pedido e devolve <em>só</em> as fichas que respondem àquela pergunta.</p>
+
+<p>O <code>find()</code> é esse balcão. Você não mexe nas fichas: você entrega um <strong>critério</strong> e recebe a lista das que casam. Sem critério, ele devolve todas — "me traz a gaveta inteira, em ordem". Com critério, devolve só as que obedecem. E, como no balcão, o pedido é escrito numa linguagem própria: um objeto JavaScript com pares <code>campo: valor</code>.</p>
+
+<p>Repare no que o <code>find()</code> <strong>não</strong> é: ele não altera nada. É uma operação de <strong>leitura</strong>. Você pode rodar <code>find()</code> mil vezes que as fichas continuam exatamente onde estavam — o que muda só depois que você aprende <code>updateOne()</code> (aula <a href="updateOne.html">updateOne()</a>). Essa separação entre ler e escrever é o que torna um banco de dados previsível.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na biblioteca</th><th>No MongoDB</th></tr>
+<tr><td>A gaveta etiquetada "leitores"</td><td>A coleção <code>usuarios</code></td></tr>
+<tr><td>Uma ficha de papel</td><td>Um documento (um objeto JSON)</td></tr>
+<tr><td>O balcão de atendimento</td><td>O método <code>.find()</code></td></tr>
+<tr><td>O pedido escrito: "mora na rua das Acácias"</td><td>O filtro <code>{ cidade: "São Paulo" }</code></td></tr>
+<tr><td>As fichas que o atendente devolve</td><td>O <strong>cursor</strong> com os documentos que casaram</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Ler antes de escrever</strong>
+<p>Quase todo trabalho com banco de dados começa com um <code>find()</code>: você quer ver o que tem antes de mexer. Por isso esta é a aula mais importante do nível 1 — o resto do guia assume que você sabe montar filtro.</p>
+</div>
+
+<hr>
+
+<h2>2. O <code>find()</code> mais simples: me traz tudo</h2>
+
+<p>A chamada mais curta possível não tem filtro nenhum. Os parênteses ficam vazios e o MongoDB entende "nenhuma condição", ou seja, "todas as fichas cabem".</p>
+
+<pre class="file" data-file="todos.js">db.usuarios.find()</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco de dados atual</strong>, o que está aberto na sessão do <code>mongosh</code>. Aqui, o banco <code>loja</code>. Ele não é uma variável que você criou: o shell já entrega pronto, e o nome dele aparece no começo do prompt.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta). O ponto significa "dentro de": dentro do banco, pegue a coleção de nome <code>usuarios</code>. Se você errar o nome, o MongoDB <em>não</em> reclama — ele simplesmente não acha nada (seção 7).</dd>
+  <dt>.find</dt><dd>o <strong>método</strong> de busca. É uma função que já existe em toda coleção; você só chama.</dd>
+  <dt>()</dt><dd>os parênteses <strong>chamam</strong> o método. Vazios, significam "sem filtro". É o que separa "a função find" de "execute a função find".</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>Três documentos, um por cliente. Repare em detalhes que costumam passar batido:</p>
+
+<ul>
+  <li>a saída é uma <strong>lista</strong> — começa com <code>[</code> e termina com <code>]</code> — porque o <code>find()</code> sempre pode devolver vários;</li>
+  <li>os textos saem entre <strong>aspas simples</strong> (<code>'Ana'</code>), mesmo que você tenha digitado com aspas duplas. É o formatador do <code>mongosh</code> falando, não o seu código;</li>
+  <li>cada documento traz o <code>_id</code>, o identificador único que o MongoDB cria sozinho (aula <a href="_id.html">O Campo _id</a>);</li>
+  <li>o <code>vip</code> só aparece no primeiro documento. Campo que não existe simplesmente não é mostrado — e isso vai importar na aula de <code>$exists</code> (aula <a href="op-exists.html">$exists</a>).</li>
+</ul>
+
+<div class="trymongosh" data-goal="outre:nome: 'Bruno'">
+<p class="try-task"><strong>Missão:</strong> o código abaixo busca só a Ana. Mude para trazer os <strong>três</strong> usuários e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: "Ana" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find()</pre>
+</div>
+
+<hr>
+
+<h2>3. O filtro <code>{ campo: valor }</code>: só as fichas que obedecem</h2>
+
+<p>O filtro é um objeto JavaScript comum. Cada par <code>campo: valor</code> é uma condição, e o valor precisa ser do <strong>tipo certo</strong>: texto entre aspas, número sem aspas, <code>true</code>/<code>false</code> sem aspas. A comparação é <strong>exata</strong> — não é "parecido", não é "contém".</p>
+
+<pre class="file" data-file="filtro.js">db.usuarios.find({ cidade: "São Paulo" })</pre>
+
+<dl class="anatomy">
+  <dt>{ }</dt><dd>as <strong>chaves</strong> delimitam o filtro — um objeto. Um objeto vazio <code>{}</code> quer dizer "nenhuma condição", o mesmo que nada.</dd>
+  <dt>cidade</dt><dd>o <strong>nome do campo</strong>, exatamente como foi gravado. <code>Cidade</code> com C maiúsculo é outro campo; o MongoDB diferencia maiúsculas de minúsculas nos nomes dos campos.</dd>
+  <dt>:</dt><dd>a <strong>ligação</strong> entre o campo e o valor que ele deve ter. É dois-pontos, não sinal de igual: você não está atribuindo nada, está <em>comparando</em>.</dd>
+  <dt>"São Paulo"</dt><dd>o <strong>valor</strong> procurado, com aspas porque é texto, e com o acento escrito do mesmo jeito que foi gravado. <code>"Sao Paulo"</code> não casa com <code>"São Paulo"</code>.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "São Paulo" })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>O Bruno, do Rio de Janeiro, ficou de fora — do mesmo jeito que a ficha do leitor de outra rua fica na gaveta. O <code>find()</code> não "filtra depois": ele só devolve o que casa, e o que não casa você nem vê.</p>
+
+<p>Uma consequência prática: <strong>campo que não existe não casa com nada</strong>. Procure <code>{ vip: true }</code> e o resultado terá só a Ana, porque o Bruno e a Carla nem têm esse campo. Procure <code>{ vip: false }</code> e o resultado é uma lista <strong>vazia</strong> — não são "os que não são vip". Para esse tipo de pergunta existe <code>$exists</code> e <code>$ne</code>, que vêm nas aulas de operadores.</p>
+
+<div class="trymongosh" data-goal="out:'Bruno'">
+<p class="try-task"><strong>Missão:</strong> a busca abaixo traz os paulistas. Troque o filtro para trazer <strong>só quem mora no Rio de Janeiro</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: "Rio de Janeiro" })</pre>
+</div>
+
+<hr>
+
+<h2>4. Dois campos no mesmo filtro: o <strong>E</strong> lógico</h2>
+
+<p>Quando você põe dois pares no mesmo objeto, o MongoDB exige que <strong>os dois</strong> valham ao mesmo tempo. É o "E" da lógica, sem precisar escrever nada: a vírgula entre os pares já significa "e".</p>
+
+<pre class="file" data-file="dois-campos.js">db.usuarios.find({ cidade: "São Paulo", idade: 28 })</pre>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "São Paulo", idade: 28 })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<p>Só a Ana: Carla também é de São Paulo, mas tem 25 anos. Se você quisesse "quem é de São Paulo <strong>ou</strong> tem 28 anos", a resposta seria outra — e aí a vírgula não serve. Para o "ou" existe o operador <code>$or</code>, com uma lista de filtros (aula <a href="op-and-or.html">$and e $or</a>).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O MongoDB entende</th><th>Resultado nesta coleção</th></tr>
+<tr><td><code>{ cidade: "São Paulo" }</code></td><td>cidade é São Paulo</td><td>Ana e Carla (2)</td></tr>
+<tr><td><code>{ cidade: "São Paulo", idade: 28 }</code></td><td>cidade é São Paulo <strong>E</strong> idade é 28</td><td>Ana (1)</td></tr>
+<tr><td><code>{ $or: [ … ] }</code></td><td>cidade é São Paulo <strong>OU</strong> idade é 28</td><td>Ana e Carla (2)</td></tr>
+<tr><td><code>{}</code></td><td>nenhuma condição</td><td>todos (3)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. <code>find()</code> × <code>findOne()</code>: a gaveta inteira ou a primeira ficha</h2>
+
+<p>O <code>find()</code> devolve uma <strong>lista</strong>, mesmo quando só um documento casa, mesmo quando nenhum casa (lista vazia). O <code>findOne()</code> devolve <strong>um documento só</strong> — o primeiro que casar — e, quando nada casa, devolve <code>null</code>. Essa diferença muda o formato da saída, e é a razão de metade dos erros de quem começa.</p>
+
+<pre class="file" data-file="um.js">db.usuarios.findOne({ nome: "Ana" })</pre>
+
+<pre class="term">loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ],
+  vip: true
+}</pre>
+
+<p>Sem colchetes: é um objeto, não uma lista. Se você escrever <code>db.usuarios.findOne().nome</code>, o <code>mongosh</code> responde <code>'Ana'</code>, porque o resultado é o documento e dá para acessar o campo direto. Com <code>find()</code>, o mesmo acesso devolve <code>undefined</code> — o resultado é uma lista, e listas não têm campo <code>nome</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>find()</code></th><th><code>findOne()</code></th></tr>
+<tr><td>Devolve</td><td>uma lista (cursor) de documentos</td><td>um documento, ou <code>null</code></td></tr>
+<tr><td>Saída na tela</td><td>começa com <code>[</code></td><td>começa com <code>{</code> (ou <code>null</code>)</td></tr>
+<tr><td>Se nada casar</td><td><code>[]</code></td><td><code>null</code></td></tr>
+<tr><td>Usar quando</td><td>pode haver mais de um resultado</td><td>o campo é único (nome, <code>_id</code>, e-mail)</td></tr>
+<tr><td>Acessar <code>.nome</code></td><td>não funciona</td><td>funciona</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:^\{[\s\S]*nome: 'Ana'">
+<p class="try-task"><strong>Missão:</strong> abaixo o resultado vem como lista, com colchetes. Faça a busca devolver <strong>um documento só</strong> (sem os colchetes) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: "Ana" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.findOne({ nome: "Ana" })</pre>
+</div>
+
+<hr>
+
+<h2>6. Por dentro: o <code>find()</code> devolve um cursor</h2>
+
+<p>Tecnicamente, o <code>find()</code> não devolve os documentos: devolve um <strong>cursor</strong>, um objeto que sabe <em>onde</em> os resultados estão e entrega um de cada vez. O <code>mongosh</code> é gentil e já percorre o cursor para você, imprimindo até <strong>20</strong> documentos. Se houver mais, ele avisa:</p>
+
+<pre class="term">loja> db.usuarios.find()
+[ … 20 documentos … ]
+Type "it" for more
+loja> it
+[ … os próximos … ]</pre>
+
+<p>O <code>it</code> ("iterate", iterar) pede o próximo lote ao mesmo cursor. Isso existe porque uma coleção pode ter milhões de documentos, e imprimir tudo de uma vez travaria o terminal. Para <strong>contar</strong> em vez de listar, use <code>countDocuments()</code> (aula <a href="count.html">countDocuments()</a>); para <strong>limitar</strong> o tamanho da lista, <code>limit()</code> (aula <a href="limit-skip.html">limit() e skip()</a>).</p>
+
+<div class="note">
+<strong>O <code>pretty()</code> dos tutoriais antigos</strong>
+<p>Você vai encontrar por aí <code>db.usuarios.find().pretty()</code>. No <code>mongosh</code> atual isso não faz diferença: ele <em>já</em> imprime formatado. O <code>pretty()</code> é herança do shell antigo (<code>mongo</code>), onde a saída vinha numa linha só. Neste guia usamos sempre <code>find()</code> puro.</p>
+</div>
+
+<hr>
+
+<h2>7. Quando dá errado</h2>
+
+<p>Os três tropeços abaixo são os que mais aparecem em quem vem de planilha. As mensagens foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — usar <code>=</code> dentro do filtro</strong>
+<p>Na planilha, comparar é com <code>=</code>. No JavaScript, dentro de um objeto, <code>cidade = "São Paulo"</code> é <em>atribuição</em>, e o objeto não aceita isso.</p>
+<pre class="file" data-file="errado.js">db.usuarios.find({ cidade = "São Paulo" })</pre>
+<pre class="out">SyntaxError: Invalid shorthand property initializer. (1:25)</pre>
+<p>A mensagem aponta a coluna 25 — exatamente o sinal de igual. A correção é trocar por <code>:</code>:</p>
+<pre class="file" data-file="certo.js">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<p>Como o erro é de <strong>sintaxe</strong>, ele nem chega ao servidor: o próprio <code>mongosh</code> recusa o comando antes de enviar.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — passar o valor solto, sem o objeto</strong>
+<p>Querer buscar por um texto e escrever só o texto dentro dos parênteses:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find("São Paulo")</pre>
+<pre class="out">MongoInvalidArgumentError: Query filter must be a plain object or ObjectId</pre>
+<p>"Query filter must be a plain object" quer dizer: o filtro tem de ser um objeto simples, com chaves <code>{ }</code>. O servidor não tem como adivinhar em <em>qual campo</em> procurar o texto. O certo é dizer o campo:</p>
+<pre class="file" data-file="certo2.js">db.usuarios.find({ cidade: "São Paulo" })</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o nome da coleção errado não dá erro</strong>
+<p>Este é o pior dos três, porque a tela não acusa nada:</p>
+<pre class="file" data-file="errado3.js">db.usuario.find()</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p><code>usuario</code> no singular é outra coleção, que não existe. O MongoDB devolve um cursor vazio e o <code>mongosh</code> imprime só uma linha em branco. Antes de concluir que "perdeu os dados", confira os nomes com <code>show collections</code> (aula <a href="show-dbs.html">show dbs e show collections</a>) e use <code>countDocuments()</code> para ver se há documentos.</p>
+</div>
+
+<hr>
+
+<h2>8. Formas diferentes de escrever a mesma busca</h2>
+
+<p>Existem vários jeitos de chegar ao mesmo resultado. Saber os três evita susto ao ler código dos outros.</p>
+
+<pre class="file" data-file="formas.js">// 1) filtro direto (o mais comum)
+db.usuarios.find({ cidade: "São Paulo" })
+
+// 2) operador $eq, o mesmo que o anterior, escrito por extenso
+db.usuarios.find({ cidade: { $eq: "São Paulo" } })
+
+// 3) findOne quando o resultado é único
+db.usuarios.findOne({ cidade: "São Paulo" })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Quando usar</th></tr>
+<tr><td><code>{ campo: valor }</code></td><td>sempre que for igualdade simples — é o que se lê melhor</td></tr>
+<tr><td><code>{ campo: { $eq: valor } }</code></td><td>quando você precisa combinar com outros operadores no mesmo campo</td></tr>
+<tr><td><code>findOne()</code></td><td>quando o campo é único e você quer um documento só</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. Referência rápida do <code>find()</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que faz</th></tr>
+<tr><td><code>db.col.find()</code></td><td>todos os documentos da coleção</td></tr>
+<tr><td><code>db.col.find({})</code></td><td>igual ao anterior — filtro vazio</td></tr>
+<tr><td><code>db.col.find({ campo: valor })</code></td><td>só os que têm o campo igual ao valor</td></tr>
+<tr><td><code>db.col.find({ a: 1, b: 2 })</code></td><td>os que têm <strong>a E b</strong></td></tr>
+<tr><td><code>db.col.findOne({ campo: valor })</code></td><td>o primeiro que casar, ou <code>null</code></td></tr>
+<tr><td><code>db.col.find().count()</code></td><td>quantos casaram — <strong>obsoleto</strong>; use <code>countDocuments()</code></td></tr>
+<tr><td><code>db.col.countDocuments({ campo: valor })</code></td><td>a contagem com filtro</td></tr>
+<tr><td><code>it</code></td><td>próximo lote do cursor quando aparece <code>Type "it" for more</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>db.usuarios.find()</code>, sem nada dentro dos parênteses, faz?</p><label><input type="radio" name="q1"> dá erro, porque falta o filtro</label><label><input type="radio" name="q1"> devolve todos os documentos da coleção</label><label><input type="radio" name="q1"> devolve só o primeiro documento</label><label><input type="radio" name="q1"> apaga a coleção</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Como buscar só os documentos em que <code>cidade</code> é <code>"São Paulo"</code>?</p><label><input type="radio" name="q2"> <code>find("São Paulo")</code></label><label><input type="radio" name="q2"> <code>find({ cidade = "São Paulo" })</code></label><label><input type="radio" name="q2"> <code>db.usuarios.find({ cidade: "São Paulo" })</code></label><label><input type="radio" name="q2"> <code>SELECT cidade FROM usuarios</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. E se você puser dois campos no filtro, como <code>{ cidade: "São Paulo", idade: 28 }</code>?</p><label><input type="radio" name="q3"> traz quem tem os dois ao mesmo tempo (E lógico)</label><label><input type="radio" name="q3"> traz quem tem um ou outro (OU)</label><label><input type="radio" name="q3"> dá erro de sintaxe</label><label><input type="radio" name="q3"> ignora o segundo campo</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="findOne">({ nome: "Ana" })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>db.usuarios.find()</code> busca <strong>todos</strong> os documentos da coleção; o filtro vazio <code>{}</code> é o mesmo pedido.</li>
+  <li>O filtro é um <strong>objeto</strong> com pares <code>campo: valor</code> — dois-pontos, nunca sinal de igual.</li>
+  <li>Dois campos no mesmo filtro significam <strong>E</strong>; para <strong>OU</strong> existe <code>$or</code> (nível 1, grupo Operadores).</li>
+  <li><code>find()</code> devolve uma <strong>lista</strong> (cursor); <code>findOne()</code> devolve <strong>um documento</strong> ou <code>null</code>.</li>
+  <li>O <code>mongosh</code> imprime os textos entre <strong>aspas simples</strong> e para depois de 20 documentos, pedindo <code>it</code>.</li>
+  <li>Campo que não existe não casa com nada — nem com <code>false</code>.</li>
+  <li>Coleção com nome errado <strong>não dá erro</strong>: devolve lista vazia. Confira com <code>show collections</code>.</li>
+  <li>Os textos das mensagens de erro vêm em inglês; a explicação é sua.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

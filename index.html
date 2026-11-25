@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tutorial MongoDB — aprenda do zero, com o mongosh na página | Guia MongoDB</title>
+<meta name="description" content="Curso de MongoDB 8 em português para quem nunca usou banco de dados: cada comando explicado pedaço por pedaço, a saída real do mongosh, o que fazer quando dá erro e um editor para praticar na própria página.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="hero">
+<h1>Tutorial MongoDB</h1>
+<p>Aprenda a guardar e buscar dados <strong>do zero</strong>, como numa escola: cada comando é explicado pedaço por pedaço, com a saída que o <strong>MongoDB 8</strong> devolve de verdade, e você pratica num mongosh aqui mesmo na página. Não precisa instalar nada para começar — e quando instalar, o guia mostra o caminho no seu sistema.</p>
+<a class="btn btn-lg" href="o-que-e-banco.html">Comece pelo Nível 1 &#10095;</a>
+</div>
+
+<div class="pager"></div>
+
+<h2>Experimente agora</h2>
+
+<p>A caixa abaixo é o editor <strong>Experimente</strong> do guia. Em cima fica o comando; clique em <strong>▶ Rodar</strong> e o que o MongoDB responde aparece embaixo, num terminal. Pode mexer à vontade: o banco da caixa é só uma cópia, e nada que você fizer aqui estraga o guia.</p>
+
+<div class="trymongosh" data-goal="out:'Bruno'">
+<p class="try-task"><strong>Missão:</strong> a lojinha da Ana tem três clientes. Rode a busca como está e veja o resultado — depois troque o filtro para trazer <strong>só o Bruno</strong> e rode de novo.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ nome: "Bruno" })</pre>
+</div>
+
+<h2>O que é o MongoDB, em uma frase</h2>
+
+<p>Um banco de dados guarda informação de forma que você consiga <strong>achar</strong> depois. O MongoDB guarda <strong>documentos</strong> — objetos parecidos com JSON, com os campos que aquele item precisa — dentro de <strong>coleções</strong>, que são as gavetas. Não existe tabela, nem coluna fixa, nem "criar o esquema antes": cada documento pode ter os seus próprios campos.</p>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco de dados</strong> aberto na sessão, aqui o <code>loja</code>. Um servidor pode ter vários bancos, cada um com as suas coleções.</dd>
+  <dt>db.usuarios</dt><dd>a <strong>coleção</strong> — a gaveta onde ficam os documentos de um tipo. No banco <code>loja</code> deste guia existem as coleções <code>usuarios</code>, <code>produtos</code> e <code>pedidos</code>.</dd>
+  <dt>{ nome: "Ana" }</dt><dd>um <strong>documento</strong>: um objeto JavaScript com pares campo/valor. É a ficha da Ana, guardada dentro da gaveta <code>usuarios</code>.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ],
+  vip: true
+}</pre>
+
+<p>Uma ficha só, com os campos que ela tem — e os campos que ela <em>não</em> tem simplesmente não aparecem. O Bruno não tem <code>vip</code>; a loja ganhou um cliente que não preencheu tudo, e o banco não reclamou. Isso é o que muda tudo em relação a uma planilha: a coluna não é obrigatória para todos.</p>
+
+<h2>A história da Ana</h2>
+
+<p>A <strong>Ana</strong> tem uma lojinha de camisetas. Ela começou com uma planilha: uma linha por cliente, colunas de nome, endereço e telefone. Funcionou até a loja crescer. Aí vieram as colunas de "instagram", "aniversário", "preferência de tecido", "cupom"; a planilha ficou larga demais para caber na tela, começou a travar e ninguém achava mais nada. Pior: cada pedido com dois produtos exigia três linhas repetidas com o mesmo nome, e a conta do mês saía errada.</p>
+
+<p>Ela mudou para o MongoDB e a planilha virou um <strong>fichário</strong>. Cada cliente é uma ficha inteira; cada pedido é outra ficha, com a lista de itens dentro dela; e os produtos ficam numa terceira gaveta. Para achar quem mora em São Paulo, um comando. Para saber quanto o mês rendeu, uma <em>agregação</em> (Nível 2). É esse caminho — da planilha que trava ao banco que responde — que este guia percorre com você, do primeiro documento à publicação.</p>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "São Paulo" })
+[
+  { _id: 1, nome: 'Ana', idade: 28, cidade: 'São Paulo', tags: [ 'dev', 'leitura' ], vip: true },
+  { _id: 3, nome: 'Carla', idade: 25, cidade: 'São Paulo', tags: [ 'design' ] }
+]</pre>
+
+<h2>Como este guia funciona</h2>
+
+<p>São <strong>144 aulas</strong>, em cinco partes. Cada aula ensina <strong>um assunto só</strong> — nunca juntamos "os comandos essenciais" numa página, porque é aí que ninguém aprende nada. Toda aula tem a mesma estrutura:</p>
+
+<ul>
+  <li><strong>a ideia antes do código</strong>, com uma comparação do dia a dia (o fichário, o balcão, a gaveta);</li>
+  <li><strong>a anatomia</strong> do comando, pedaço por pedaço, com o que acontece se faltar cada pedaço;</li>
+  <li><strong>a saída real</strong>, colhida no MongoDB 8 de verdade — nunca inventada;</li>
+  <li><strong>o que dá errado</strong>, com a mensagem exata que o MongoDB devolve, traduzida;</li>
+  <li><strong>as caixas Experimente</strong>, onde você edita e roda ali mesmo;</li>
+  <li><strong>exercícios</strong> de múltipla escolha e de completar código;</li>
+  <li><strong>um resumo</strong> no fim, para revisar antes de fechar.</li>
+</ul>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Parte</th><th>Aulas</th><th>O que você sai sabendo</th></tr>
+<tr><td>Nível 1 · Iniciante</td><td>52</td><td>Guardar, buscar, filtrar, atualizar e remover — o CRUD completo, com todos os operadores básicos</td></tr>
+<tr><td>Nível 2 · Intermediário</td><td>40</td><td>Índices, agregação, modelagem, Mongoose e backup</td></tr>
+<tr><td>Nível 3 · Avançado</td><td>30</td><td>Desempenho, réplica, sharding, segurança e operação</td></tr>
+<tr><td>Projetos</td><td>12</td><td>Apps completos, do primeiro documento ao deploy</td></tr>
+<tr><td>Referência</td><td>10</td><td>Consulta rápida: operadores, comandos, tipos, erros</td></tr>
+</table>
+</div>
+
+<h2>O banco deste guia</h2>
+
+<p>Todas as aulas usam o mesmo banco, o <code>loja</code>, com três coleções. Assim você acompanha sem se perder: o mesmo cliente aparece na aula de busca, na de atualização e no projeto final. As caixas Experimente começam sempre com este conteúdo:</p>
+
+<pre class="file" data-file="banco-loja.js">// banco loja
+usuarios: {  _id: 1, nome: "Ana",   idade: 28, cidade: "São Paulo",      tags: ["dev", "leitura"], vip: true }
+          { _id: 2, nome: "Bruno", idade: 34, cidade: "Rio de Janeiro", tags: ["dev", "musica"] }
+          { _id: 3, nome: "Carla", idade: 25, cidade: "São Paulo",      tags: ["design"] }
+
+produtos: {  _id: 1, nome: "Camiseta", preco: 49.9, estoque: 10,  categoria: "roupa" }
+          { _id: 2, nome: "Caneca",   preco: 29.9, estoque: 0,   categoria: "casa"  }
+          { _id: 3, nome: "Adesivo",  preco: 5.0,  estoque: 100, categoria: "casa"  }</pre>
+
+<div class="note">
+<strong>O que o editor faz e o que ele não faz</strong>
+<p>O MongoDB <strong>não roda dentro do navegador</strong>: não existe versão em WebAssembly dele, como existe do Lua ou do Python. Por isso a caixa Experimente é um <strong>simulador</strong> do <code>mongosh</code>, feito em JavaScript, com o banco <code>loja</code> em memória. Ele acerta o resultado e o formato da saída para tudo o que este guia ensina, mas não tem servidor, não tem disco, não tem concorrência e não faz réplica. Nas aulas em que isso importa, o texto avisa. Toda saída mostrada nos blocos de terminal foi conferida no MongoDB 8.0 real.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:preco: 49\.9">
+<p class="try-task"><strong>Missão:</strong> a Ana quer ver o catálogo. Rode a busca abaixo e depois troque o filtro para trazer <strong>só a Camiseta</strong>, que custa 49,9.</p>
+<pre class="script" data-file="mongosh">db.produtos.find()</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({ nome: "Camiseta" })</pre>
+</div>
+
+<h2>Por onde começar</h2>
+
+<p>Se você nunca viu um banco de dados, siga na ordem: <a href="o-que-e-banco.html">O que é um Banco de Dados</a>, <a href="banco-vs-planilha.html">Banco × Planilha</a>, <a href="documentos-vs-tabelas.html">Documentos × Tabelas</a>, <a href="instalar.html">Instalando o MongoDB</a> e <a href="mongosh.html">Abrindo o mongosh</a>. A partir daí as aulas se encaixam: cada uma usa o que a anterior ensinou.</p>
+
+<p>Se você já usou SQL e quer só ver como se faz aqui, comece por <a href="ref-sql-mongo.html">SQL × MongoDB</a> e volte para o Nível 1 quando bater a dúvida.</p>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
