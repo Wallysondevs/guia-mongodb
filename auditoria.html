@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — auditoria: quem fez o quê, e o que dá para fazer de graça | Guia MongoDB</title>
+<meta name="description" content="Auditoria no MongoDB: a diferença entre log, profiler e auditoria de verdade, o que a versão gratuita registra, como montar sua coleção de auditoria com TTL e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">auditoria</span></h1>
+
+<p class="intro">A <strong>Ana</strong> descobriu na semana passada que 812 clientes tinham sido exportados do banco na madrugada de terça. Ninguém sabia dizer quem, nem por quê, nem por qual programa. O log do servidor tinha uma linha de conexão às 3h07 e nada mais. Faltava <strong>auditoria</strong>: o registro de <em>quem fez o quê</em>, com detalhe suficiente para responder a essa pergunta depois. Nesta aula você vê o que o MongoDB registra sozinho, o que é recurso pago, e como montar uma auditoria honesta com o que existe na versão gratuita — inclusive o que ela <strong>não</strong> consegue ver.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é auditoria e por que ela é diferente de log e de profiler.</li>
+  <li>O que a edição gratuita (Community) registra e o que ela não registra.</li>
+  <li>Como ler os eventos de acesso no log: autenticação, autorização negada e consulta lenta.</li>
+  <li>O que é o profiler, como ligar e por que ele <strong>não</strong> é auditoria.</li>
+  <li>Como criar uma coleção de auditoria na aplicação, com os campos que importam.</li>
+  <li>Como fazer o registro expirar sozinho com índice TTL, e o custo dessa escolha.</li>
+  <li>As consultas que respondem “quem apagou?”, “quantas falhas de login?” e “quem exportou?”.</li>
+  <li>Os erros reais: opção de auditoria que não existe, profiler fora de faixa e coleção que não se apaga.</li>
+  <li>Retenção, privacidade e o que <strong>nunca</strong> gravar num registro de auditoria.</li>
+  <li>Um desenho mínimo de auditoria para a loja da Ana.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0.4 Community</strong> com <code>mongosh</code> 2.5.6. É importante dizer desde já: a <strong>auditoria nativa</strong> do MongoDB é recurso da edição Enterprise. Nesta aula você vê a prova real disso, o que sobra na versão gratuita e como construir o registro que a Ana precisa sem inventar moda. As caixas “Experimente” usam o simulador do <code>mongosh</code>; nelas você treina as consultas de auditoria sobre uma coleção comum, que é exatamente o que se faz na prática.</p>
+
+<hr>
+
+<h2>1. A ideia: o caderno de ocorrências</h2>
+
+<p>Toda portaria de prédio tem um caderno. Não é o livro de visitas (esse diz só quem entrou). O caderno de ocorrências registra o que <em>aconteceu</em>: “3h07, portão dos fundos aberto com crachá 118”; “3h12, tentativa de abrir a sala 12 com crachá vencido, negada”; “4h00, elevador de serviço parado”. Quem lê o caderno depois consegue reconstruir a noite.</p>
+
+<p>Auditoria é esse caderno, no banco. A diferença em relação a um log comum é o <strong>propósito</strong>: o log existe para diagnosticar (“por que ficou lento?”), a auditoria existe para <strong>responder depois</strong> (“quem leu os dados dos clientes na terça?”). Isso muda o que se grava. Log pode ser rotativo e descartável; auditoria precisa de retenção definida, de proteção contra alteração e de um dono.</p>
+
+<p>E há uma terceira coisa, que confunde muito: o <strong>profiler</strong>. Ele grava consultas para você entender desempenho. Não tem nome de usuário, não tem intenção, não tem trilha — e por isso não serve como prova de nada. A tabela abaixo separa os três.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta que responde</th><th>Log do servidor</th><th>Profiler</th><th>Auditoria</th></tr>
+<tr><td>“Por que o servidor caiu?”</td><td>sim</td><td>não</td><td>não</td></tr>
+<tr><td>“Qual consulta estava lenta às 3h?”</td><td>sim (slow query)</td><td>sim</td><td>talvez</td></tr>
+<tr><td>“Quem apagou a coleção?”</td><td>às vezes</td><td>não</td><td>sim</td></tr>
+<tr><td>“Quantas tentativas de login falharam?”</td><td>sim, como evento</td><td>não</td><td>sim, com contagem</td></tr>
+<tr><td>“Qual foi o valor lido antes da exportação?”</td><td>não</td><td>não</td><td>não — nenhum dos três</td></tr>
+<tr><td>Retenção típica</td><td>dias</td><td>horas</td><td>meses ou anos</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. A má notícia: auditoria nativa é Enterprise</h2>
+
+<p>No MongoDB, as opções <code>--auditDestination</code>, <code>--auditFormat</code> e <code>--auditPath</code> existem na edição <strong>Enterprise</strong> (e no Atlas, que é Enterprise gerenciado). Na Community, o servidor nem reconhece a opção. Esta é a saída real ao tentar ligar:</p>
+
+<pre class="file" data-file="terminal">mongod --dbpath /home/ana/mongo-data --port 27017 \
+  --auditDestination file --auditFormat JSON --auditPath /home/ana/mongo-audit.json</pre>
+
+<pre class="term">$ mongod --dbpath /home/ana/mongo-data --port 27017 --auditDestination file --auditFormat JSON --auditPath /home/ana/mongo-audit.json
+Error parsing command line: unrecognised option '--auditDestination'
+try '/usr/bin/mongod --help' for more information</pre>
+
+<p><em>“Unrecognised option”</em> é “opção não reconhecida”: o binário que você instalou não tem esse recurso. E o servidor em execução também não conhece o parâmetro correspondente:</p>
+
+<pre class="term">admin> db.adminCommand({ getParameter: 1, auditLog: 1 })
+Uncaught:
+MongoServerError: no option found to get</pre>
+
+<p><em>“No option found to get”</em> — “não achei essa opção para devolver”. Não é erro de digitação: é a prova de que aquele <code>mongod</code> foi compilado sem auditoria. Vale saber onde procurar:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Edição</th><th>Auditoria nativa</th><th>Como saber</th></tr>
+<tr><td>Community</td><td>não</td><td><code>--auditDestination</code> dá <em>unrecognised option</em></td></tr>
+<tr><td>Enterprise</td><td>sim, para arquivo, syslog ou console</td><td>O log de inicialização lista o módulo <code>enterprise</code></td></tr>
+<tr><td>Atlas</td><td>sim, com configuração pelo painel</td><td>O provedor cuida da edição; a interface muda</td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>O que fazer sem Enterprise</strong>
+<p>Três caminhos honestos: (1) usar o log do servidor para os eventos de acesso, que ele registra; (2) registrar a auditoria <em>na aplicação</em>, numa coleção própria; (3) avaliar se a exigência é legal — se for, o custo da Enterprise entra no orçamento como qualquer outro requisito. O que não dá é fingir que o profiler é auditoria.</p>
+</div>
+
+<hr>
+
+<h2>3. O que a versão gratuita já registra: eventos de acesso no log</h2>
+
+<p>O log do <code>mongod</code> tem uma categoria <code>ACCESS</code>, e ela é ouro para segurança. Autenticação bem-sucedida:</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T23:15:56.770+00:00"},"s":"I",  "c":"ACCESS",   "id":5286306, "ctx":"conn91","msg":"Successfully authenticated","attr":{"client":"127.0.0.1:35846","isSpeculative":true,"isClusterMember":false,"mechanism":"SCRAM-SHA-256","user":"ana_admin","db":"admin","result":0,"metrics":{"conversation_duration":{"micros":35989}},"extraInfo":{}}}</pre>
+
+<p>Leia campo por campo: <code>client</code> é de onde veio; <code>mechanism</code> diz que foi senha SCRAM-SHA-256; <code>user</code> e <code>db</code> dizem <strong>quem</strong> e <strong>em qual banco</strong>; <code>result: 0</code> é sucesso. A linha inteira é uma frase: “ana_admin, do banco admin, autenticou por SCRAM-SHA-256, vindo de 127.0.0.1:35846, e deu certo”.</p>
+
+<p>A autorização negada também aparece — e é o evento mais útil de todos, porque indica alguém tentando o que não pode:</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T23:15:56.718+00:00"},"s":"I",  "c":"ACCESS",   "id":20436,   "ctx":"conn89","msg":"Checking authorization failed","attr":{"error":{"code":13,"codeName":"Unauthorized","errmsg":"not authorized on admin to execute command { aggregate: \"atlascli\", pipeline: [ { $match: { managedClusterType: \"atlasCliLocalDevCluster\" } }, { $group: { _id: 1, n: { $sum: 1 } } } ], cursor: {}, lsid: { id: UUID(\"6fbec3ac-5848-4e0a-bff9-6cbcb38f7db1\") }, $db: \"admin\" }"}}}</pre>
+
+<p><code>code 13</code> é <code>Unauthorized</code>; o <code>errmsg</code> carrega o comando recusado inteiro. Note que esse exemplo é do próprio <code>mongosh</code> tentando uma consulta interna (<code>atlascli</code>) sem permissão: até ferramenta de cliente gera evento. Em auditoria, ruído de ferramenta é normal — o que importa é saber separar.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem no log</th><th>Categoria</th><th>O que significa</th><th>Serve para</th></tr>
+<tr><td><code>Successfully authenticated</code></td><td><code>ACCESS</code></td><td>Login correto</td><td>Saber quem entrou e quando</td></tr>
+<tr><td><code>Checking authorization failed</code></td><td><code>ACCESS</code></td><td>Comando negado por falta de papel</td><td>Detectar tentativa indevida</td></tr>
+<tr><td><code>Authentication failed</code></td><td><code>ACCESS</code></td><td>Senha ou usuário errado</td><td>Detectar força bruta</td></tr>
+<tr><td><code>Slow query</code></td><td><code>COMMAND</code></td><td>Operação acima do limite de tempo</td><td>Desempenho, não auditoria</td></tr>
+<tr><td><code>Connection accepted</code></td><td><code>NETWORK</code></td><td>Conexão TCP aberta, sem login ainda</td><td>Ver de onde vêm tentativas</td></tr>
+<tr><td><code>No SSL certificate provided by peer</code></td><td><code>NETWORK</code></td><td>Cliente sem certificado em modo mTLS</td><td>Configuração de TLS</td></tr>
+</table>
+</div>
+
+<div class="warning">
+<strong>Limite importante</strong>
+<p>O log registra a <strong>autenticação</strong> e a <strong>recusa de autorização</strong>, mas não registra cada leitura bem-sucedida. Se a pergunta é “quem leu a coleção de clientes”, o log do servidor não responde. É aí que entra a auditoria na aplicação (seção 6).</p>
+</div>
+
+<hr>
+
+<h2>4. O profiler: ótimo para desempenho, impróprio para auditoria</h2>
+
+<p>O profiler grava operações numa coleção especial chamada <code>system.profile</code>. Ele tem três níveis: <code>0</code> (desligado), <code>1</code> (só o que passar do limite de milissegundos) e <code>2</code> (tudo). Ligar tudo num servidor com movimento é caro: cada operação vira um documento extra.</p>
+
+<pre class="file" data-file="mongosh">db.setProfilingLevel(1, { slowms: 0 })</pre>
+
+<pre class="term">loja> db.setProfilingLevel(1, { slowms: 0 })
+{ was: 0, slowms: 100, sampleRate: 1, ok: 1 }
+loja> db.usuarios.find({ cidade: "São Paulo" }).toArray().length
+2
+loja> db.system.profile.find({}, { op: 1, ns: 1, millis: 1, planSummary: 1, "command.filter": 1, _id: 0 }).sort({ ts: -1 }).limit(2).toArray()
+[
+  {
+    op: 'query',
+    ns: 'loja.usuarios',
+    command: { filter: { cidade: 'São Paulo' } },
+    millis: 0,
+    planSummary: 'COLLSCAN'
+  },
+  {
+    op: 'query',
+    ns: 'loja.system.profile',
+    command: { filter: { op: 'query' } },
+    millis: 0,
+    planSummary: 'COLLSCAN'
+  }
+]</pre>
+
+<p>O que o profiler diz: qual operação, em qual coleção, quanto tempo levou, qual plano usou (<code>COLLSCAN</code> = varreu a coleção inteira). O que ele <strong>não</strong> diz: quem. Não há campo de usuário. Duas pessoas diferentes rodando a mesma consulta produzem documentos indistinguíveis. Para desempenho é suficiente; para auditoria, é inútil.</p>
+
+<p>Desligue ao terminar. Profiler ligado esquecido é uma das causas mais comuns de banco cheio:</p>
+
+<pre class="term">loja> db.setProfilingLevel(0)
+{ was: 1, slowms: 0, sampleRate: 1, ok: 1 }
+loja> db.setProfilingLevel(5)
+Uncaught:
+MongoshInvalidInputError: [COMMON-10001] Input level 5 is out of range [0..2]</pre>
+
+<p>O valor <code>was</code> é o nível anterior — útil para voltar ao que estava. E a coleção <code>system.profile</code> não se apaga com profiler ligado:</p>
+
+<pre class="term">loja> db.system.profile.drop()
+Uncaught:
+MongoServerError: turn off profiling before dropping system.profile collection</pre>
+
+<p>“Desligue o profiler antes de apagar a coleção” — o servidor protege você de apagar o registro que ele está escrevendo. Para limpar: <code>setProfilingLevel(0)</code>, <code>db.system.profile.drop()</code>, e ligar de novo se precisar.</p>
+
+<hr>
+
+<h2>5. O log de consulta lenta, e o que ele conta sem querer</h2>
+
+<p>Independente do profiler, o servidor grava no log as operações que ultrapassam o limite configurado (<code>operationProfiling.slowOpThresholdMs</code>, 100 ms por padrão). A mensagem tem id <code>51803</code>:</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T23:21:37.616+00:00"},"s":"I",  "c":"COMMAND",  "id":51803,   "ctx":"conn587","msg":"Slow query","attr":{"type":"command","isFromUserConnection":true,"ns":"admin.atlascli","collectionType":"admin","appName":"mongosh 2.5.6","command":{"aggregate":"atlascli","pipeline":[…],"$db":"admin"},"planSummary":"EOF","keysExamined":0,"docsExamined":0,"cursorExhausted":true,"nreturned":0,"queryFramework":"sbe","reslen":103,"locks":{"Global":{"acquireCount":{"r":1}}}}}</pre>
+
+<p>Campos que valem o estudo: <code>ns</code> (banco.coleção), <code>appName</code> (qual cliente), <code>command</code> (o comando inteiro, com filtro), <code>planSummary</code> (estratégia), <code>docsExamined</code> e <code>nreturned</code> (quantos documentos varreu e quantos voltaram). <code>docsExamined</code> alto com <code>nreturned</code> baixo é o retrato de falta de índice.</p>
+
+<p>Para auditoria, o log de consulta lenta é útil de lado: se alguém exportou 812 clientes às 3h07, provavelmente a operação demorou e deixou rastro com filtro e coleção. Mas ele só aparece se passou do limite — e uma leitura rápida de 800 documentos não passa. Não conte com ele como prova.</p>
+
+<hr>
+
+<h2>6. Fazendo a auditoria de verdade: uma coleção sua</h2>
+
+<p>Se o servidor não registra cada operação, quem pode registrar é a <strong>aplicação</strong>: toda ação sensível chama uma função que grava um documento em <code>auditoria</code>. É o desenho que funciona sem Enterprise, e é o que a maioria dos sistemas faz — inclusive com banco pago.</p>
+
+<pre class="file" data-file="registra-auditoria.js">db.auditoria.insertMany([
+  { quando: new Date("2026-11-20T10:00:00Z"), quem: "ana_app", acao: "login", ok: true },
+  { quando: new Date("2026-11-20T10:02:00Z"), quem: "ana_app", acao: "dropDatabase", ok: false, motivo: "not authorized" },
+  { quando: new Date("2026-11-20T10:05:00Z"), quem: "bruno", acao: "exportar_clientes", ok: true, registros: 812 }
+])</pre>
+
+<dl class="anatomy">
+  <dt>db.auditoria</dt><dd>a coleção do caderno. Nome simples e fixo; quem consulta precisa saber onde olhar.</dd>
+  <dt>.insertMany([ … ])</dt><dd>grava vários documentos de uma vez. Auditoria raramente grava um só: um lote de eventos por requisição é comum.</dd>
+  <dt>quando</dt><dd>data e hora do evento, como <code>Date</code> do BSON — não como texto. Isso permite ordenar, filtrar por intervalo e usar índice TTL.</dd>
+  <dt>quem</dt><dd>o identificador de quem agiu: usuário do banco, e-mail do painel, nome do serviço. Use <strong>sempre o mesmo formato</strong>, senão a consulta “o que o Bruno fez” perde metade dos eventos.</dd>
+  <dt>acao</dt><dd>o verbo do evento, em texto curto e padronizado: <code>login</code>, <code>exportar_clientes</code>, <code>dropDatabase</code>. Vocabulário fechado é o que permite contar por ação.</dd>
+  <dt>ok</dt><dd>booleano: deu certo ou foi negado. Sem esse campo, você não distingue tentativa de sucesso.</dd>
+  <dt>motivo / registros</dt><dd>campos livres, específicos do evento. Guardam o detalhe que responde a pergunta do futuro — e nada além.</dd>
+</dl>
+
+<pre class="term">loja> db.auditoria.insertMany([
+...   { quando: new Date("2026-11-20T10:00:00Z"), quem: "ana_app", acao: "login", ok: true },
+...   { quando: new Date("2026-11-20T10:02:00Z"), quem: "ana_app", acao: "dropDatabase", ok: false, motivo: "not authorized" },
+...   { quando: new Date("2026-11-20T10:05:00Z"), quem: "bruno", acao: "exportar_clientes", ok: true, registros: 812 }
+... ])
+{
+  acknowledged: true,
+  insertedIds: {
+    '0': ObjectId('6b076f026e9ab0ffb589b03d'),
+    '1': ObjectId('6b076f026e9ab0ffb589b03e'),
+    '2': ObjectId('6b076f026e9ab0ffb589b03f')
+  }
+}</pre>
+
+<p>O <code>insertMany</code> devolveu os <code>_id</code> gerados. Em auditoria, o <code>_id</code> é a prova de que o registro existe e não foi reescrito — desde que ninguém tenha permissão de atualizar a coleção. É por isso que a conta da aplicação deve ter <code>insert</code> em <code>auditoria</code>, mas não <code>update</code> nem <code>remove</code>: papel sob medida, como na aula <a href="usuarios-roles.html">Usuários e Roles</a>.</p>
+
+<p>Para o caderno não crescer para sempre, um índice TTL apaga os documentos antigos sozinho:</p>
+
+<pre class="file" data-file="mongosh">db.auditoria.createIndex({ quando: 1 }, { expireAfterSeconds: 7776000 })</pre>
+
+<pre class="term">loja> db.auditoria.createIndex({ quando: 1 }, { expireAfterSeconds: 7776000 })
+quando_1
+loja> db.auditoria.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { quando: 1 },
+    name: 'quando_1',
+    expireAfterSeconds: 7776000
+  }
+]</pre>
+
+<p><code>7776000</code> segundos são 90 dias. O TTL passa a cada 60 segundos e remove o que já venceu. Três detalhes que mordem:</p>
+
+<ul>
+  <li>o campo do TTL precisa ser <code>Date</code>. Índice TTL num campo de texto é criado sem erro e <strong>nunca</strong> apaga nada — o pior tipo de falha, porque parece funcionar;</li>
+  <li>o TTL apaga sem deixar cópia. Se a sua exigência é guardar cinco anos, TTL de 90 dias é perda de prova, não economia;</li>
+  <li>índice TTL não substitui backup. Ele é limpeza, não arquivo.</li>
+</ul>
+
+<hr>
+
+<h2>7. As consultas que respondem as perguntas de verdade</h2>
+
+<p>De nada serve o caderno se ninguém sabe ler. Estas são as quatro consultas que a Ana precisa, na coleção <code>auditoria</code>:</p>
+
+<pre class="file" data-file="consultas-auditoria.js">// 1) o que falhou?
+db.auditoria.find({ ok: false }, { _id: 0 })
+
+// 2) o que o bruno fez, em ordem de tempo?
+db.auditoria.find({ quem: "bruno" }, { _id: 0 }).sort({ quando: -1 })
+
+// 3) quantos eventos por ação?
+db.auditoria.aggregate([
+  { $group: { _id: "$acao", total: { $sum: 1 } } },
+  { $sort: { total: -1 } }
+])
+
+// 4) exportações acima de 500 registros
+db.auditoria.find({ acao: "exportar_clientes", registros: { $gt: 500 } }, { _id: 0 })</pre>
+
+<pre class="term">loja> db.auditoria.find({ ok: false }, { _id: 0 })
+[
+  {
+    quando: ISODate('2026-11-20T10:02:00.000Z'),
+    quem: 'ana_app',
+    acao: 'dropDatabase',
+    ok: false,
+    motivo: 'not authorized'
+  }
+]
+loja> db.auditoria.countDocuments()
+3</pre>
+
+<p>O resultado da consulta 1 é exatamente a resposta para “alguém tentou algo que não devia?”: uma tentativa de <code>dropDatabase</code> negada, às 10h02, pela conta da aplicação. Em produção, isso vira alerta — e não uma linha esquecida num arquivo.</p>
+
+<p>A consulta 3 é a que dá visão de conjunto: agrupar por <code>acao</code> e contar. Com <code>$sort</code> decrescente, a ação mais frequente aparece em cima. Se <code>login</code> aparecer com milhares de eventos num dia e a loja tem vinte funcionários, alguém está tentando senha.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Filtro</th><th>Índice que ajuda</th></tr>
+<tr><td>Quem fez o quê?</td><td><code>{ quem: "bruno" }</code></td><td><code>{ quem: 1, quando: -1 }</code></td></tr>
+<tr><td>O que falhou hoje?</td><td><code>{ ok: false, quando: { $gte: … } }</code></td><td><code>{ ok: 1, quando: -1 }</code></td></tr>
+<tr><td>Quantos por ação?</td><td><code>$group</code> por <code>acao</code></td><td>varredura (coleção pequena)</td></tr>
+<tr><td>Exportações grandes</td><td><code>{ acao: "exportar_clientes", registros: { $gt: 500 } }</code></td><td><code>{ acao: 1, registros: -1 }</code></td></tr>
+<tr><td>Eventos antigos</td><td><code>{ quando: { $lt: … } }</code></td><td>o próprio índice TTL</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>8. O que registrar — e o que nunca registrar</h2>
+
+<p>Auditoria mal desenhada vira um segundo banco de dados pessoais, com risco jurídico. A regra prática: registre <strong>a ação</strong> e <strong>o alvo</strong>, não o <strong>conteúdo</strong>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo</th><th>Registrar?</th><th>Exemplo</th><th>Por quê</th></tr>
+<tr><td>quando</td><td>sempre</td><td><code>ISODate('2026-11-20T10:05:00Z')</code></td><td>Sem hora, não há linha do tempo</td></tr>
+<tr><td>quem</td><td>sempre</td><td><code>'bruno'</code> ou <code>'ana_app'</code></td><td>É a pergunta central</td></tr>
+<tr><td>acao</td><td>sempre</td><td><code>'exportar_clientes'</code></td><td>Verbo padronizado permite contar</td></tr>
+<tr><td>ok</td><td>sempre</td><td><code>false</code></td><td>Separa tentativa de sucesso</td></tr>
+<tr><td>alvo</td><td>quase sempre</td><td><code>{ colecao: "clientes", id: 42 }</code></td><td>Identifica o registro afetado</td></tr>
+<tr><td>origem</td><td>recomendado</td><td><code>'203.0.113.10'</code></td><td>Distingue acesso interno de externo</td></tr>
+<tr><td>senha</td><td><strong>nunca</strong></td><td>—</td><td>Auditoria não é cofre; ela é lida por muita gente</td></tr>
+<tr><td>conteúdo do documento</td><td>nunca</td><td>—</td><td>Duplica dado pessoal e aumenta o estrago de um vazamento</td></tr>
+<tr><td>token de sessão</td><td>nunca</td><td>—</td><td>Quem lê a auditoria passaria a poder se passar pelo usuário</td></tr>
+</table>
+</div>
+
+<p>O campo <code>origem</code> merece um aviso: o IP de exemplo <code>203.0.113.10</code> pertence à faixa reservada para documentação (assim como <code>198.51.100.0/24</code> e <code>192.0.2.0/24</code>). Use essas faixas em exemplo e nunca o IP real de um cliente.</p>
+
+<div class="tip">
+<strong>Retenção é decisão, não padrão</strong>
+<p>“Guardar para sempre” parece seguro e costuma ser o contrário: aumenta a superfície de vazamento e o custo de armazenamento. Defina o prazo com quem entende do assunto (contador, advogado, cliente) e escreva no README do projeto. O TTL implementa a decisão; ele não a toma por você.</p>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — a opção que não existe nesta edição</strong>
+<p>Você copiou o comando da documentação de auditoria e o servidor não sobe.</p>
+<pre class="out">Error parsing command line: unrecognised option '--auditDestination'</pre>
+<p>Não é erro de sintaxe: o binário Community não tem o recurso. Confira a edição antes de culpar o comando. Em Enterprise a mesma linha funciona; em Atlas, a configuração é pelo painel. O caminho sem Enterprise é log + auditoria na aplicação.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o profiler que “não acha ninguém”</strong>
+<p>Você liga o profiler no nível 2, espera a noite e consulta <code>system.profile</code> procurando o nome do usuário que apagou a coleção.</p>
+<pre class="out">Uncaught:
+MongoshInvalidInputError: [COMMON-10001] Input level 5 is out of range [0..2]</pre>
+<p>Esse erro é de outro comando (nível inválido), mas ilustra o mesmo problema de expectativa: o profiler só aceita 0, 1 ou 2, e mesmo no 2 não grava usuário. O documento de <code>system.profile</code> tem <code>op</code>, <code>ns</code>, <code>millis</code>, <code>planSummary</code> — e nenhum campo <code>user</code>. Conclusão: profiler responde “o que foi lento”, não “quem fez”.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o TTL que nunca apaga</strong>
+<p>Você cria o índice TTL no campo errado e ele é aceito sem reclamar.</p>
+<pre class="out">loja&gt; db.auditoria.createIndex({ quem: 1 }, { expireAfterSeconds: 60 })
+quem_1</pre>
+<p>“Criou” não é “funciona”: TTL só apaga documento cujo campo seja <code>Date</code>. <code>quem</code> é texto, então nada expira — e você descobre isso meses depois, com a coleção enorme. O índice certo é no campo de data: <code>{ quando: 1 }</code>. E lembre: com profiler ligado, <code>db.system.profile.drop()</code> responde <code>turn off profiling before dropping system.profile collection</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th><th>Custo</th></tr>
+<tr><td><code>db.setProfilingLevel(0)</code></td><td>Desliga o profiler</td><td>nenhum</td></tr>
+<tr><td><code>db.setProfilingLevel(1, { slowms: 100 })</code></td><td>Grava só o que passar de 100 ms</td><td>baixo</td></tr>
+<tr><td><code>db.setProfilingLevel(2)</code></td><td>Grava tudo</td><td>alto em servidor com movimento</td></tr>
+<tr><td><code>db.system.profile.find()</code></td><td>Consulta o que foi gravado</td><td>leitura comum</td></tr>
+<tr><td><code>db.system.profile.drop()</code></td><td>Limpa a coleção (profiler desligado)</td><td>perde histórico de desempenho</td></tr>
+<tr><td><code>db.auditoria.insertMany([ … ])</code></td><td>Grava eventos da aplicação</td><td>uma escrita por evento</td></tr>
+<tr><td><code>db.auditoria.createIndex({ quando: 1 }, { expireAfterSeconds: n })</code></td><td>Expira registros antigos</td><td>passa a cada 60 s; apaga sem cópia</td></tr>
+<tr><td><code>db.adminCommand({ getLog: "global" })</code></td><td>Lê as últimas linhas do log em memória</td><td>uma chamada; não é arquivo</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Evento que você quer provar</th><th>Onde ele aparece</th></tr>
+<tr><td>Login bem-sucedido</td><td>Log, categoria <code>ACCESS</code>, <code>Successfully authenticated</code></td></tr>
+<tr><td>Login falhado</td><td>Log, categoria <code>ACCESS</code></td></tr>
+<tr><td>Comando negado</td><td>Log, <code>Checking authorization failed</code></td></tr>
+<tr><td>Consulta lenta</td><td>Log id <code>51803</code> ou <code>system.profile</code></td></tr>
+<tr><td>Leitura de dados sensíveis</td><td>Só na auditoria da aplicação</td></tr>
+<tr><td>Exportação de dados</td><td>Só na auditoria da aplicação</td></tr>
+<tr><td>Alteração de papel de usuário</td><td>Log (parte) + auditoria da aplicação (ideal)</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:find\(\{\s*ok:\s*true;;outre:exportar">
+<p class="try-task"><strong>Missão:</strong> o simulador tem uma coleção <code>auditoria</code> com eventos da loja. Liste <strong>só os eventos que deram certo</strong> e confira a exportação do Bruno (<code>ok: true</code>).</p>
+<pre class="script" data-file="mongosh">db.auditoria.insertMany([
+  { quando: ISODate("2026-11-20T10:00:00Z"), quem: "ana_app", acao: "login", ok: true },
+  { quando: ISODate("2026-11-20T10:02:00Z"), quem: "ana_app", acao: "dropDatabase", ok: false, motivo: "not authorized" },
+  { quando: ISODate("2026-11-20T10:05:00Z"), quem: "bruno", acao: "exportar_clientes", ok: true, registros: 812 }
+])
+db.auditoria.find({ ok: false })</pre>
+<pre class="solucao" data-file="mongosh">db.auditoria.insertMany([
+  { quando: ISODate("2026-11-20T10:00:00Z"), quem: "ana_app", acao: "login", ok: true },
+  { quando: ISODate("2026-11-20T10:02:00Z"), quem: "ana_app", acao: "dropDatabase", ok: false, motivo: "not authorized" },
+  { quando: ISODate("2026-11-20T10:05:00Z"), quem: "bruno", acao: "exportar_clientes", ok: true, registros: 812 }
+])
+db.auditoria.find({ ok: true })</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\{\s*quem:\s*&quot;bruno&quot;|countDocuments\(\{\s*quem:\s*'bruno';;semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana quer saber <strong>quantos</strong> eventos o Bruno gerou. Conte os documentos de <code>quem: "bruno"</code>.</p>
+<pre class="script" data-file="mongosh">db.auditoria.insertMany([
+  { quando: ISODate("2026-11-20T10:00:00Z"), quem: "ana_app", acao: "login", ok: true },
+  { quando: ISODate("2026-11-20T10:05:00Z"), quem: "bruno", acao: "exportar_clientes", ok: true, registros: 812 },
+  { quando: ISODate("2026-11-20T11:00:00Z"), quem: "bruno", acao: "login", ok: true }
+])
+db.auditoria.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.auditoria.insertMany([
+  { quando: ISODate("2026-11-20T10:00:00Z"), quem: "ana_app", acao: "login", ok: true },
+  { quando: ISODate("2026-11-20T10:05:00Z"), quem: "bruno", acao: "exportar_clientes", ok: true, registros: 812 },
+  { quando: ISODate("2026-11-20T11:00:00Z"), quem: "bruno", acao: "login", ok: true }
+])
+db.auditoria.countDocuments({ quem: "bruno" })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual das três coisas responde “quem leu a coleção de clientes”?</p><label><input type="radio" name="q1"> o profiler no nível 2</label><label><input type="radio" name="q1"> o log de consulta lenta</label><label><input type="radio" name="q1"> a auditoria da aplicação</label><label><input type="radio" name="q1"> o índice TTL</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Na edição Community, o que acontece ao subir o <code>mongod</code> com <code>--auditDestination file</code>?</p><label><input type="radio" name="q2"> a auditoria começa em arquivo</label><label><input type="radio" name="q2"> o servidor não sobe: opção não reconhecida</label><label><input type="radio" name="q2"> a auditoria vai para o log normal</label><label><input type="radio" name="q2"> o servidor pede licença</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Para o índice TTL apagar documentos, o campo indexado precisa ser de qual tipo?</p><label><input type="radio" name="q3"> <code>Date</code></label><label><input type="radio" name="q3"> texto com data ISO</label><label><input type="radio" name="q3"> número com timestamp</label><label><input type="radio" name="q3"> qualquer tipo; o TTL converte</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.<input data-answer="setProfilingLevel">(0)</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Auditoria responde <strong>quem fez o quê</strong>; log responde “o que aconteceu no servidor”; profiler responde “o que ficou lento”. São três coisas diferentes.</li>
+  <li>A auditoria nativa do MongoDB é <strong>Enterprise</strong>. Na Community, <code>--auditDestination</code> dá <em>unrecognised option</em> e <code>getParameter auditLog</code> dá <em>no option found to get</em>.</li>
+  <li>O log da versão gratuita registra eventos de acesso: <code>Successfully authenticated</code>, <code>Checking authorization failed</code> e as conexões.</li>
+  <li>O profiler grava em <code>system.profile</code>, aceita níveis 0, 1 e 2, e <strong>não</strong> registra usuário — não serve como auditoria.</li>
+  <li>Com profiler ligado, <code>system.profile.drop()</code> é recusado: desligue antes.</li>
+  <li>A auditoria que funciona é a da aplicação: uma coleção com <code>quando</code>, <code>quem</code>, <code>acao</code>, <code>ok</code> e o alvo.</li>
+  <li>Índice TTL no campo de data mantém a coleção pequena; TTL em texto é criado e nunca apaga nada.</li>
+  <li>Nunca grave senha, token ou conteúdo de documento na auditoria. Registre a ação e o alvo.</li>
+  <li>A conta da aplicação deve poder <strong>inserir</strong> na auditoria, e não atualizar nem apagar.</li>
+  <li>Defina retenção com quem entende do assunto, e escreva a decisão no projeto.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

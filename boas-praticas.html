@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — boas práticas de segurança em sete camadas | Guia MongoDB</title>
+<meta name="description" content="Boas práticas de segurança no MongoDB sem enrolação: autenticação, menor privilégio, rede, TLS, segredos, backup testado e monitoramento — com as saídas reais do servidor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">boas práticas de segurança</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já ligou a autenticação, criou usuários com papéis, fechou a rede e aprendeu o que é TLS. Cada aula resolveu um pedaço. O que falta é a visão de conjunto: em que ordem fazer, o que conferir uma vez por mês e quais hábitos custam caro. Segurança de banco não é um recurso que se liga — é um conjunto de <strong>camadas</strong>, e cada uma existe porque a anterior pode falhar. Nesta aula você vê o checklist honesto da Ana, com as provas reais de cada camada e os erros que aparecem quando uma delas falta.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que segurança se faz em camadas (defesa em profundidade) em vez de um recurso mágico.</li>
+  <li>O que conferir na camada de autenticação, com o comando que prova cada item.</li>
+  <li>Como aplicar menor privilégio de verdade, sabendo o que cada papel inclui.</li>
+  <li>O que a rede protege e o que ela não protege.</li>
+  <li>Por que TLS é obrigatório fora de <code>127.0.0.1</code>.</li>
+  <li>Onde guardar senha e onde nunca guardar (com a prova de que o banco não guarda a sua).</li>
+  <li>Por que backup só conta quando o restore foi testado.</li>
+  <li>O que monitorar para descobrir problema antes do cliente reclamar.</li>
+  <li>As cinco coisas que nunca fazer — e as três mensagens reais que denunciam cada uma.</li>
+  <li>Uma rotina mensal de dez minutos que mantém o banco da loja saudável.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0.4</strong> com <code>mongosh</code> 2.5.6, em servidores de teste com e sem autenticação. Os exemplos usam a máquina fictícia da Ana (<code>ana@notebook</code>, <code>/home/ana</code>). O que exige <code>root</code> ou uma segunda máquina está marcado como ilustrativo. As caixas “Experimente” rodam no simulador do <code>mongosh</code> e treinam a parte que sobra para você mesmo com todas as camadas ligadas: consultar só o necessário.</p>
+
+<hr>
+
+<h2>1. A ideia: a loja fechada em camadas</h2>
+
+<p>Pense numa joalheria. Ela não confia em uma tranca só. Tem a porta de vidro com fechadura, o alarme, o cofre com segredo, o vidro blindado, a câmera e o seguro. Se a fechadura falhar, o alarme ainda toca. Se o alarme falhar, o cofre ainda resiste. Nenhuma camada é perfeita; juntas, elas fazem o custo do roubo passar do que o ladrão está disposto a pagar.</p>
+
+<p>Banco de dados é igual, e o inimigo é mais barato de contratar: um programa que varre a internet procurando portas 27017 abertas. Ele não escolhe alvo, não tem pressa e não dorme. Sua defesa não precisa ser impenetrável — precisa ser mais cara de furar do que a do vizinho.</p>
+
+<p>Em MongoDB, as camadas têm nomes concretos: autenticação, autorização, rede, criptografia, gestão de segredos, atualização e monitoramento. Cada aula deste nível cuidou de uma; agora você vê como elas se encaixam e em que ordem conferir.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Camada</th><th>Na joalheria</th><th>No MongoDB</th><th>Aula</th></tr>
+<tr><td>Autenticação</td><td>Documento na portaria</td><td><code>--auth</code>, usuário e senha</td><td><a href="autenticacao.html">Ativando a Autenticação</a></td></tr>
+<tr><td>Autorização</td><td>Só o gerente abre o cofre</td><td>Roles: <code>read</code>, <code>readWrite</code>, papel sob medida</td><td><a href="usuarios-roles.html">Usuários e Roles</a></td></tr>
+<tr><td>Rede</td><td>Rua sem saída, porta blindada</td><td><code>bindIp</code>, firewall</td><td><a href="rede.html">Protegendo a Rede</a></td></tr>
+<tr><td>Criptografia</td><td>Malote lacrado</td><td>TLS entre cliente e servidor</td><td><a href="tls.html">TLS</a></td></tr>
+<tr><td>Segredos</td><td>Cofre pequeno do cofre</td><td>Senhas fora do código, permissões de arquivo</td><td>esta aula</td></tr>
+<tr><td>Atualização</td><td>Troca da fechadura antiga</td><td>Versão corrigida, <code>mongod</code> atualizado</td><td><a href="atualizar.html">Atualizando a Versão</a></td></tr>
+<tr><td>Vigilância</td><td>Câmera e alarme</td><td>Log, auditoria, alertas</td><td><a href="logs.html">Lendo os Logs</a></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Camada 1 — autenticação: prove com um comando</h2>
+
+<p>Não pergunte “está ligado?”; prove. O primeiro teste é o estado da sessão: num servidor sem autenticação, qualquer conexão nova tem as duas listas vazias e, ainda assim, lê tudo. O segundo é o aviso do próprio servidor no log de inicialização.</p>
+
+<pre class="term">admin> db.runCommand({ connectionStatus: 1 })
+{
+  authInfo: { authenticatedUsers: [], authenticatedUserRoles: [] },
+  ok: 1
+}
+admin> db.adminCommand({ getLog: "startupWarnings" }).log
+[
+  '{"t":{"$date":"2026-11-25T23:13:24.917+00:00"},"s":"W",  "c":"CONTROL",  "id":22120,   "ctx":"initandlisten","msg":"Access control is not enabled for the database. Read and write access to data and configuration is unrestricted","tags":["startupWarnings"]}\n',
+  …
+]</pre>
+
+<p>Se a sua sessão consegue rodar <code>find</code> com <code>authenticatedUsers</code> vazio, a autenticação <strong>não</strong> está protegendo nada. Isso é diferente de “o usuário anônimo foi autorizado”: o servidor simplesmente não está pedindo identidade.</p>
+
+<p>O terceiro teste confirma o que o servidor aceita como prova:</p>
+
+<pre class="term">admin> db.adminCommand({ getParameter: 1, authenticationMechanisms: 1 })
+{
+  authenticationMechanisms: [ 'MONGODB-X509', 'SCRAM-SHA-1', 'SCRAM-SHA-256' ],
+  ok: 1
+}
+admin> db.adminCommand({ getParameter: 1, enableLocalhostAuthBypass: 1 })
+{ enableLocalhostAuthBypass: true, ok: 1 }</pre>
+
+<p>Os dois SCRAM são senha; <code>MONGODB-X509</code> é certificado. A presença de <code>SCRAM-SHA-1</code> não é problema (o servidor aceita para compatibilidade com driver antigo), mas o ideal é que a aplicação negocie SHA-256. Já <code>enableLocalhostAuthBypass: true</code> é uma porta que só deve existir enquanto você cria o primeiro usuário — em servidor maduro, desligue com <code>--setParameter enableLocalhostAuthBypass=false</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Item</th><th>Como conferir</th><th>Saudável</th><th>Preocupante</th></tr>
+<tr><td>Autenticação</td><td><code>connectionStatus</code> + log</td><td>Ler exige usuário</td><td>Ler com listas vazias</td></tr>
+<tr><td>Mecanismos</td><td><code>getParameter authenticationMechanisms</code></td><td>SCRAM-SHA-256 e/ou x.509</td><td>Só SCRAM-SHA-1</td></tr>
+<tr><td>Exceção localhost</td><td><code>getParameter enableLocalhostAuthBypass</code></td><td><code>false</code></td><td><code>true</code> em produção</td></tr>
+<tr><td>Contas</td><td><code>db.getUsers()</code></td><td>Uma por serviço, papel mínimo</td><td><code>root</code> para tudo</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>3. Camada 2 — menor privilégio, com os olhos abertos</h2>
+
+<p>“Dê o menor papel que resolve” é fácil de dizer e difícil de fazer, porque os papéis embutidos são largos. A prova está na lista de ações do <code>readWrite</code>: ela inclui <code>dropCollection</code> e <code>dropIndex</code>. Ou seja, a conta que só deveria inserir pedidos pode apagar a coleção de pedidos.</p>
+
+<pre class="term">loja> db.getSiblingDB("loja").getRole("readWrite", { showPrivileges: true }).privileges[0].actions
+[
+  'changeStream',     'collStats',   'compactStructuredEncryptionData',
+  'convertToCapped',  'createCollection', 'createIndex',
+  'createSearchIndexes', 'dbHash',   'dbStats',   'dropCollection',
+  'dropIndex',        'find',        'insert',    'killCursors',
+  'listCollections',  'listIndexes', 'remove',    'renameCollectionSameDB',
+  'update'
+]</pre>
+
+<p>Quando a aplicação só lê e grava documentos, um papel sob medida resolve:</p>
+
+<pre class="file" data-file="papel-da-api.js">db.getSiblingDB("loja").createRole({
+  role: "api_pedidos",
+  privileges: [
+    { resource: { db: "loja", collection: "pedidos" },
+      actions: ["find", "insert", "update"] }
+  ],
+  roles: []
+})</pre>
+
+<pre class="term">admin> db.getSiblingDB("loja").createRole({
+...   role: "api_pedidos",
+...   privileges: [ { resource: { db: "loja", collection: "pedidos" }, actions: ["find", "insert", "update"] } ],
+...   roles: []
+... })
+{ ok: 1 }</pre>
+
+<dl class="anatomy">
+  <dt>db.getSiblingDB("loja")</dt><dd>mira o banco <code>loja</code> sem sair do <code>admin</code>. A conta que administra usuários costuma estar autenticada em <code>admin</code>, então esse é o caminho para criar o papel no banco certo.</dd>
+  <dt>.createRole</dt><dd>o método que grava o papel em <code>system.roles</code>. Ele não dá o papel a ninguém: só o define.</dd>
+  <dt>role</dt><dd>o nome do papel. Use o nome do serviço que vai usá-lo (<code>api_pedidos</code>) em vez do nome de uma pessoa — papel é para processo, não para gente.</dd>
+  <dt>privileges</dt><dd>a lista de <strong>recurso + ação</strong>. Um papel pode ter várias entradas; cada uma libera ações num recurso.</dd>
+  <dt>resource</dt><dd>o alvo do privilégio: <code>db</code> e <code>collection</code>. Com <code>collection: ""</code>, vale para o banco inteiro.</dd>
+  <dt>actions</dt><dd>o que é permitido naquele recurso. Aqui, <code>find</code>, <code>insert</code> e <code>update</code> — e <strong>não</strong> <code>remove</code>, que é o que apaga documento.</dd>
+  <dt>roles</dt><dd>papéis herdados. Vazio significa “começa do zero”; preenchido, o papel novo soma as permissões dos citados.</dd>
+</dl>
+
+<p>Compare: a API não pode apagar pedidos (<code>remove</code> fora da lista), não pode tocar em <code>usuarios</code> e não pode derrubar a coleção. Se um dia ela precisar apagar, é uma decisão explícita, registrada, com data — e não um acidente.</p>
+
+<p>O custo dessa escolha aparece no dia a dia: cada coleção nova pede um papel novo ou a ampliação do existente. Papel largo dá menos manutenção e mais risco; papel estreito dá o contrário. Para a loja da Ana, o meio-termo é ter papéis por serviço (API, relatório, importação), não por pessoa.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Quem</th><th>Papel sugerido</th><th>Por quê</th><th>O que não pode</th></tr>
+<tr><td>API da loja</td><td><code>api_pedidos</code> sob medida</td><td>Só lê e grava pedidos</td><td>Apagar coleção, ler usuários</td></tr>
+<tr><td>Relatório</td><td><code>read</code> em <code>loja</code></td><td>Consulta, não altera</td><td>Gravar, criar índice</td></tr>
+<tr><td>Importação</td><td><code>readWrite</code> em <code>loja</code> + janela de uso</td><td>Precisa inserir em massa</td><td>Mexer em usuários</td></tr>
+<tr><td>Administração</td><td><code>userAdminAnyDatabase</code> em <code>admin</code></td><td>Cria contas</td><td>Ler dados</td></tr>
+<tr><td>Emergência</td><td><code>root</code> em <code>admin</code>, senha no cofre</td><td>Conserto raro</td><td>Uso diário</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. Camada 3 — rede: a porta que ninguém vê</h2>
+
+<p>Antes de senha, existe endereço. O <code>mongod</code> nasce escutando em <code>127.0.0.1</code> — só a própria máquina. A conferência é de dois segundos:</p>
+
+<pre class="term">$ ss -lntp | grep mongod
+LISTEN 0      4096       127.0.0.1:27042      0.0.0.0:*    users:(("mongod",pid=144562,fd=10))
+$ mongosh --quiet --port 27042
+test> db.adminCommand({ getCmdLineOpts: 1 }).parsed.net
+{ bindIp: '127.0.0.1', port: 27042 }</pre>
+
+<p>Duas fontes, uma resposta. Se o <code>ss</code> mostrar <code>0.0.0.0</code>, o servidor aceita conexão de qualquer placa — e a autenticação passa a ser a única coisa entre a internet e os seus dados. É exatamente a situação em que a próxima camada deixa de ser opcional.</p>
+
+<p>O firewall é a segunda tranca e não substitui o <code>bindIp</code>: regra de firewall se perde numa migração, e o <code>bindIp</code> fica no arquivo que você versiona. Configure os dois, mais o firewall do provedor de nuvem, se houver.</p>
+
+<div class="warning">
+<strong>O erro clássico de quem está começando</strong>
+<p>A aplicação não consegue conectar, e a solução encontrada é <code>--bind_ip 0.0.0.0</code>. O problema quase sempre era outro: porta errada, serviço parado, firewall, <code>authSource</code>. Abrir para todos resolve o sintoma e cria um risco que sobrevive ao aprendizado.</p>
+</div>
+
+<hr>
+
+<h2>5. Camada 4 — TLS sempre que sair da máquina</h2>
+
+<p>Dentro de <code>127.0.0.1</code>, a conversa não passa por cabo nenhum: TLS agrega pouco. Fora da máquina, a conversa atravessa switches, roteadores e, na nuvem, redes de terceiros. Aí TLS deixa de ser luxo.</p>
+
+<pre class="term">$ mongosh --tls --tlsCAFile /home/ana/mongo-tls/ca.pem "mongodb://127.0.0.1:27017/"
+test> db.adminCommand({ getCmdLineOpts: 1 }).parsed.net.tls
+{
+  CAFile: '/home/ana/mongo-tls/ca.pem',
+  allowConnectionsWithoutCertificates: true,
+  certificateKeyFile: '/home/ana/mongo-tls/server.pem',
+  mode: 'requireTLS'
+}</pre>
+
+<p><code>mode: 'requireTLS'</code> é o que você quer ver. <code>allowTLS</code> significa que a porta aceita cliente sem criptografia — útil só durante uma migração, e perigoso se ficar. E <code>tlsAllowInvalidCertificates</code> é a opção que transforma TLS em teatro: o tráfego é cifrado com qualquer chave, inclusive a de um impostor.</p>
+
+<p>Lembre do que a TLS não faz: ela não impede conexão de um cliente autenticado, não protege contra alguém com a senha certa e não protege os arquivos em disco. Para disco existe criptografia de armazenamento (WiredTiger com chave, ou cifra de volume do sistema operacional) — assunto de outra aula, mas anote que é uma camada separada.</p>
+
+<hr>
+
+<h2>6. Camada 5 — segredos: onde a senha pode morar</h2>
+
+<p>A pergunta não é “qual senha forte usar”, é “onde ela fica”. Cinco lugares, do pior ao melhor:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Onde</th><th>Risco</th><th>Veredito</th></tr>
+<tr><td>No código-fonte, <code>const pwd = "…"</code></td><td>Vai para o Git e para o backup do Git</td><td>Nunca</td></tr>
+<tr><td>Na linha de comando</td><td>Histórico do shell, lista de processos</td><td>Só em teste</td></tr>
+<tr><td>No <code>mongod.conf</code></td><td>Arquivo com permissão frouxa vira vazamento</td><td>Com <code>chmod 600</code></td></tr>
+<tr><td>Em variável de ambiente do serviço</td><td>Visível para quem lê <code>/proc</code></td><td>Aceitável</td></tr>
+<tr><td>Em cofre de segredos (Vault, secret manager)</td><td>Exige infraestrutura</td><td>Ideal em produção</td></tr>
+</table>
+</div>
+
+<p>Do lado do servidor, uma boa notícia: o MongoDB <strong>não guarda a sua senha</strong>. Ele guarda um derivado (hash) com sal. A prova está em <code>getUsers</code> com <code>showCredentials</code>:</p>
+
+<pre class="term">admin> db.getSiblingDB("loja").getUsers({ showCredentials: true }).users[0].credentials["SCRAM-SHA-256"]
+{
+  iterationCount: 15000,
+  salt: '10MN2WctgvW6YH1HQFcfC7TWYXbWva45S39UjA==',
+  storedKey: 'pW6aZfxxnju4v6I0Cc3V1BehAkNid/lagGnGA9t/TuY=',
+  serverKey: 'QxHxFlDPDhyeUNgugVpn7b5oFRn2FPhmrl2gSs7Sepo='
+}</pre>
+
+<p><code>salt</code> é o tempero aleatório, <code>iterationCount</code> é quantas vezes o algoritmo repetiu (15.000 no SHA-256), e <code>storedKey</code> é o que sobra. Não há como voltar disso para a senha — e é por isso que “recuperar senha” nunca significa “o sistema me diz qual era”.</p>
+
+<div class="tip">
+<strong>Regra de bolso</strong>
+<p>Se a senha aparece num <code>git diff</code>, ela já vazou: troque a senha, não só o arquivo. O histórico do Git guarda o que você apagou, e o backup do repositório guarda o histórico.</p>
+</div>
+
+<hr>
+
+<h2>7. Camada 6 — atualização e backup testado</h2>
+
+<p>Versão desatualizada é vulnerabilidade conhecida com data de publicação. O MongoDB 8.0.4 deste laboratório declara a versão em dois lugares que você pode checar em qualquer servidor:</p>
+
+<pre class="term">$ mongod --version
+db version v8.0.4
+Build Info: {
+    "version": "8.0.4",
+    "gitVersion": "bc35ab4305d9920d9d0491c1c9ef9b72383d31f9",
+    "openSSLVersion": "OpenSSL 3.0.13 30 Jan 2024",
+    "modules": [],
+    "allocator": "tcmalloc-google",
+    "environment": { "distmod": "ubuntu2404", "distarch": "x86_64", "target_arch": "x86_64" }
+}</pre>
+
+<pre class="term">test> db.version()
+8.0.4
+test> db.adminCommand({ getParameter: 1, featureCompatibilityVersion: 1 })
+{ featureCompatibilityVersion: { version: '8.0' }, ok: 1 }</pre>
+
+<p>A versão do binário e a compatibilidade de recursos (FCV) são coisas diferentes: você pode ter binário 8.0 com FCV 7.0 durante uma migração. A aula <a href="atualizar.html">Atualizando a Versão</a> mostra a ordem segura.</p>
+
+<p>Backup é parte da segurança porque ransomware e erro humano apagam dado, não só invadem. Mas backup que nunca foi restaurado é esperança, não plano. A regra mínima: <strong>backup diário, restore testado uma vez por trimestre</strong>, com o tempo de restauração medido. Se o banco tem 8 GB e o restore leva seis horas, isso precisa estar escrito antes do incidente.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Item</th><th>Mínimo aceitável</th><th>Bom</th></tr>
+<tr><td>Backup</td><td>Diário, em outra máquina</td><td>Diário + incremental, cifrado, em outra região</td></tr>
+<tr><td>Teste de restore</td><td>Uma vez por trimestre</td><td>Mensal, automatizado, com tempo medido</td></tr>
+<tr><td>Retenção</td><td>7 dias</td><td>30 dias + mensal por um ano</td></tr>
+<tr><td>Quem sabe restaurar</td><td>Uma pessoa</td><td>Duas pessoas, com procedimento escrito</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>8. Camada 7 — monitorar para descobrir antes</h2>
+
+<p>O log já conta muita coisa de graça. Duas linhas, lidas em conjunto, valem um alarme:</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T23:15:56.718+00:00"},"s":"I",  "c":"ACCESS",   "id":20436,   "ctx":"conn89","msg":"Checking authorization failed","attr":{"error":{"code":13,"codeName":"Unauthorized","errmsg":"not authorized on admin to execute command { aggregate: \"atlascli\", … }"}}}
+{"t":{"$date":"2026-11-25T23:15:56.770+00:00"},"s":"I",  "c":"ACCESS",   "id":5286306, "ctx":"conn91","msg":"Successfully authenticated","attr":{"client":"127.0.0.1:35846","mechanism":"SCRAM-SHA-256","user":"ana_admin","db":"admin","result":0}}</pre>
+
+<p><code>Checking authorization failed</code> é comando negado; <code>Successfully authenticated</code> é login aceito. Um punhado de cada por dia é rotina. Cem logins aceitos de um IP desconhecido em dez minutos é incidente. O que monitorar, em ordem de utilidade:</p>
+
+<ul>
+  <li><strong>falhas de autenticação por origem</strong> — força bruta aparece aqui primeiro;</li>
+  <li><strong>comandos negados</strong> — tentativa de escalar privilégio;</li>
+  <li><strong>conexões abertas</strong> (<code>db.serverStatus().connections</code>) — vazamento de conexão derruba aplicação;</li>
+  <li><strong>espaço em disco</strong> — banco cheio para de aceitar escrita, e isso é indisponibilidade;</li>
+  <li><strong>versão e certificado</strong> — lembrete de vencimento vale mais que qualquer dashboard.</li>
+</ul>
+
+<p>O custo é baixo: um script diário que lê o log, conta linhas por mensagem e manda um e-mail quando o número sai do normal. A aula <a href="monitoramento.html">Monitoramento</a> mostra as ferramentas prontas (<code>mongostat</code>, <code>mongotop</code>) e a <a href="logs.html">Lendo os Logs</a> ensina a filtrar as linhas.</p>
+
+<hr>
+
+<h2>9. As cinco coisas que nunca fazer</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Nunca</th><th>Por quê</th><th>Mensagem que denuncia</th></tr>
+<tr><td>Deixar o servidor sem <code>--auth</code></td><td>Qualquer um lê e apaga</td><td><code>Access control is not enabled for the database…</code></td></tr>
+<tr><td>Usar <code>root</code> na aplicação</td><td>Um bug vira perda total</td><td><code>getUsers()</code> mostrando <code>root</code></td></tr>
+<tr><td>Abrir <code>0.0.0.0</code> sem firewall</td><td>Escaneamento chega em minutos</td><td><code>ss</code> mostrando <code>0.0.0.0</code></td></tr>
+<tr><td>Desligar a validação de TLS</td><td>Cifra com a chave de qualquer um</td><td><code>tlsAllowInvalidCertificates: true</code></td></tr>
+<tr><td>Guardar senha no repositório</td><td>Fica no histórico para sempre</td><td><code>git log -S "pwd"</code></td></tr>
+</table>
+</div>
+
+<p>Às cinco, some uma sexta que não é comando: <strong>não ter uma pessoa responsável</strong>. Servidor sem dono não é atualizado, não é monitorado e não é auditado. O nome dela vai no README do projeto.</p>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — o servidor que “funciona” sem senha</strong>
+<p>Você seguiu um tutorial, criou o administrador e nunca reiniciou com <code>--auth</code>. Tudo funciona, e é justamente esse o problema.</p>
+<pre class="out">{"s":"W","c":"CONTROL","id":22120,"msg":"Access control is not enabled for the database. Read and write access to data and configuration is unrestricted"}</pre>
+<p>O aviso está no log desde a primeira inicialização. Enquanto ele aparecer, a camada 1 está ausente: usuário e senha existem, mas ninguém é obrigado a usá-los. Reinicie com <code>--auth</code> ou com <code>security.authorization: enabled</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — a conta de aplicação com poder de administrador</strong>
+<p>Para “não ter problema de permissão”, alguém deu <code>root</code> à API. Semanas depois, um relatório interno não carrega e a investigação mostra que a API podia desligar o servidor:</p>
+<pre class="out">MongoServerError: not authorized on admin to execute command { serverStatus: 1, lsid: { id: UUID("1fedd16b-b4f5-46b6-a333-2dce3e963e18") }, $db: "admin" }</pre>
+<p>Essa mensagem é o <strong>contrário</strong> do problema: é o servidor recusando <code>serverStatus</code> a uma conta que só administra usuários. É o comportamento saudável. O sintoma de privilégio largo é o oposto — a conta consegue rodar <code>serverStatus</code>, <code>getCmdLineOpts</code> e <code>listDatabases</code> sem precisar. Teste negando: se a conta passa onde deveria falhar, o papel está largo.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — “só o administrador pode ler a senha”</strong>
+<p>Alguém pede a senha de um usuário para “conferir se está certa”. Não existe esse comando, e a resposta do banco é a coleção de hashes:</p>
+<pre class="out">{
+  iterationCount: 15000,
+  salt: '10MN2WctgvW6YH1HQFcfC7TWYXbWva45S39UjA==',
+  storedKey: 'pW6aZfxxnju4v6I0Cc3V1BehAkNid/lagGnGA9t/TuY=',
+  serverKey: 'QxHxFlDPDhyeUNgugVpn7b5oFRn2FPhmrl2gSs7Sepo='
+}</pre>
+<p>Não há senha para ler. O caminho correto é redefinir com <code>updateUser(nome, { pwd: "…" })</code> e avisar quem usa a conta. Se alguém insistir que “o banco guarda a senha”, mostre esta saída: é a prova de que a única coisa guardada é o derivado.</p>
+</div>
+
+<hr>
+
+<h2>11. A rotina mensal de dez minutos</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>#</th><th>O que fazer</th><th>Comando</th><th>Esperado</th></tr>
+<tr><td>1</td><td>Autenticação ligada</td><td><code>connectionStatus</code> + log</td><td>Sem aviso <code>22120</code></td></tr>
+<tr><td>2</td><td>Contas revisadas</td><td><code>db.getUsers()</code></td><td>Sem conta de ex-funcionário</td></tr>
+<tr><td>3</td><td>Papéis conferidos</td><td><code>db.getRole(p, {showPrivileges:true})</code></td><td>Nenhum <code>root</code> de aplicação</td></tr>
+<tr><td>4</td><td>Rede fechada</td><td><code>ss -lntp | grep mongod</code></td><td>Só <code>127.0.0.1</code> ou IP interno</td></tr>
+<tr><td>5</td><td>TLS exigido</td><td><code>getCmdLineOpts().parsed.net.tls</code></td><td><code>requireTLS</code></td></tr>
+<tr><td>6</td><td>Versão e certificado</td><td><code>db.version()</code>, <code>openssl x509 -enddate</code></td><td>Sem pendência nos próximos 60 dias</td></tr>
+<tr><td>7</td><td>Backup restaurado</td><td><code>mongorestore</code> num banco de teste</td><td>Restore completo, tempo medido</td></tr>
+<tr><td>8</td><td>Log revisado</td><td><code>grep "Authentication failed"</code></td><td>Volume normal</td></tr>
+<tr><td>9</td><td>Segredos fora do código</td><td><code>git log -S "pwd"</code></td><td>Nada encontrado</td></tr>
+<tr><td>10</td><td>Dono do servidor definido</td><td>README do projeto</td><td>Nome e contato atualizados</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando de verificação</th><th>O que prova</th><th>Papel necessário</th></tr>
+<tr><td><code>db.runCommand({ connectionStatus: 1 })</code></td><td>Quem está autenticado na sessão</td><td>qualquer um</td></tr>
+<tr><td><code>db.adminCommand({ getLog: "startupWarnings" })</code></td><td>Aviso de autenticação desligada</td><td><code>clusterMonitor</code></td></tr>
+<tr><td><code>db.adminCommand({ getParameter: 1, authenticationMechanisms: 1 })</code></td><td>Mecanismos aceitos</td><td><code>clusterMonitor</code></td></tr>
+<tr><td><code>db.getUsers({ showCredentials: true })</code></td><td>Que a senha é hash, não texto</td><td><code>userAdmin</code></td></tr>
+<tr><td><code>db.getRole(p, { showPrivileges: true })</code></td><td>Ações de cada papel</td><td>autenticado</td></tr>
+<tr><td><code>db.adminCommand({ getCmdLineOpts: 1 })</code></td><td>Rede e TLS carregados</td><td><code>root</code> / <code>hostManager</code></td></tr>
+<tr><td><code>db.adminCommand({ listDatabases: 1 })</code></td><td>Quais bancos existem</td><td><code>listDatabases</code></td></tr>
+<tr><td><code>db.serverStatus().connections</code></td><td>Conexões abertas</td><td><code>clusterMonitor</code></td></tr>
+<tr><td><code>ss -lntp</code></td><td>Endereços realmente escutados</td><td>usuário local</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sintoma</th><th>Camada</th><th>Primeira ação</th></tr>
+<tr><td><code>Access control is not enabled</code></td><td>Autenticação</td><td>Reiniciar com <code>--auth</code></td></tr>
+<tr><td><code>not authorized on …</code></td><td>Autorização</td><td>Dar o papel mínimo que falta</td></tr>
+<tr><td><code>ECONNREFUSED</code></td><td>Rede</td><td><code>ss</code>, serviço, <code>bindIp</code></td></tr>
+<tr><td><code>self-signed certificate in certificate chain</code></td><td>TLS</td><td>Apontar a CA no cliente</td></tr>
+<tr><td><code>Authentication failed.</code></td><td>Autenticação</td><td>Conferir senha e <code>authSource</code></td></tr>
+<tr><td>Muitos logins aceitos de IP estranho</td><td>Monitoramento</td><td>Trocar senha, revisar usuários</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:\$ne;;outre:Bruno">
+<p class="try-task"><strong>Missão:</strong> antes de exportar dados para um relatório, descubra quem é <strong>não VIP</strong> — o filtro abaixo mostra só a Ana. Inverta a condição para trazer quem <strong>não</strong> tem <code>vip: true</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ vip: true })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ vip: { $ne: true } })</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:find\(\{\},\s*\{\s*nome:\s*1,\s*cidade:\s*1,\s*_id:\s*0\s*\}">
+<p class="try-task"><strong>Missão final:</strong> a rotina mensal pede uma lista de contatos. Traga <strong>só</strong> <code>nome</code> e <code>cidade</code>, sem <code>_id</code> — o mínimo necessário, que é a regra de ouro de qualquer exportação.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({}, { nome: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}, { nome: 1, cidade: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O log mostra <code>"Access control is not enabled"</code>. O que está faltando?</p><label><input type="radio" name="q1"> um índice na coleção de usuários</label><label><input type="radio" name="q1"> a autenticação ligada (<code>--auth</code>)</label><label><input type="radio" name="q1"> TLS</label><label><input type="radio" name="q1"> backup</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Por que <code>readWrite</code> pode ser largo demais para uma API que só insere e lê?</p><label><input type="radio" name="q2"> porque não permite ler</label><label><input type="radio" name="q2"> porque exige TLS</label><label><input type="radio" name="q2"> porque inclui <code>dropCollection</code> e <code>dropIndex</code></label><label><input type="radio" name="q2"> porque só funciona em <code>admin</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que <code>getUsers({ showCredentials: true })</code> devolve?</p><label><input type="radio" name="q3"> o hash da senha com sal e contagem de iterações</label><label><input type="radio" name="q3"> a senha em texto puro</label><label><input type="radio" name="q3"> a senha criptografada de forma reversível</label><label><input type="radio" name="q3"> nada, é proibido</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.adminCommand({ <input data-answer="getParameter">: 1, authenticationMechanisms: 1 })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Segurança é feita de <strong>camadas</strong>: autenticação, autorização, rede, TLS, segredos, atualização e monitoramento. Cada uma cobre a falha da anterior.</li>
+  <li>A camada 1 se prova com <code>connectionStatus</code> e com o aviso <code>22120</code> no log — não com a crença de que “está ligado”.</li>
+  <li>Menor privilégio exige conhecer o papel: <code>readWrite</code> inclui <code>dropCollection</code>. Papel sob medida por serviço é o caminho.</li>
+  <li><code>ss -lntp</code> mostra o que a máquina realmente escuta; <code>0.0.0.0</code> sem firewall é convite.</li>
+  <li>TLS é obrigatório fora de <code>127.0.0.1</code>; <code>requireTLS</code> é o valor saudável, e <code>tlsAllowInvalidCertificates</code> é teatro.</li>
+  <li>O banco guarda hash com sal, não senha. “Recuperar senha” é sempre redefinir.</li>
+  <li>Backup só conta depois de um restore testado, com tempo medido.</li>
+  <li>Monitorar falhas de autenticação e comandos negados descobre invasão antes do cliente.</li>
+  <li>As cinco proibições: sem <code>--auth</code>, <code>root</code> na aplicação, <code>0.0.0.0</code> sem firewall, validação de TLS desligada e senha no repositório.</li>
+  <li>Dez minutos por mês, com o checklist da seção 11, mantêm essas camadas de pé.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
