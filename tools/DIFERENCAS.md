@@ -38,6 +38,10 @@ para o caso de a máquina estar com dois mongod ao mesmo tempo.
 `SyntaxError`), 0 falhas.** O teste também roda 1.500 valores aleatórios pelo formatador e compara
 com o `util.inspect` do Node — os 1.500 batem.
 
+Fora das fixtures, o §5.11 a §5.15 registra cinco diferenças **relatadas pelos autores** (com o
+comportamento real ao lado) e o §5.16 registra uma que foi corrigida. Nenhuma delas aparece nos 43
+casos.
+
 ## 2. O que é cópia fiel (conferida linha a linha)
 
 - **A formatação da saída** é um porte do `util.inspect` que o mongosh usa (`depth`, `maxArrayLength`
@@ -124,7 +128,8 @@ Nenhuma delas aparece nas fixtures; todas foram provocadas de propósito para es
 
 `Cursor.explain()`, `bulkWrite`, `watch`, `stats`, `validate`, `mapReduce`, `insert`, `remove`,
 `findAndModify`, `renameCollection`, `aggregateRaw`, `latencyStats`, `initializeOrderedBulkOp`,
-`initializeUnorderedBulkOp`, `reIndex`, `getShardDistribution`.
+`initializeUnorderedBulkOp`, `reIndex`, `getShardDistribution` — e `db.adminCommand()`, que tem
+seção própria (§5.11).
 
 Eles respondem com um erro **do simulador**, deixando claro que é limitação daqui:
 
@@ -136,7 +141,8 @@ tem hostname, hashes e ~40 parâmetros do servidor
 
 Um método que **nem existe** no mongosh (`db.usuarios.zzz()`) recebe a mesma mensagem, enquanto o
 mongosh real diria `Uncaught TypeError: db.usuarios.zzz is not a function`. Não use os dois na mesma
-aula.
+aula. A exceção são os cinco métodos de cursor chamados na coleção, que já dão o `TypeError` real
+(§5.16).
 
 ### 5.2 `$group` não promete ordem — e o simulador também não
 
@@ -175,7 +181,8 @@ Só existe o que as aulas precisam: `_id_`, índices simples/compostos, `unique`
 `sparse`, `partialFilterExpression`, `expireAfterSeconds`, `collation`, texto, `2dsphere`,
 `wildcard`, nem o custo real de escrita. O índice único **é** validado em `insertOne`, `insertMany`,
 `updateOne`, `updateMany`, upsert e `createIndex` (com a mensagem `E11000 … index: nome_1 dup key:
-{ nome: "Camiseta" }`, igual à do laboratório).
+{ nome: "Camiseta" }`, igual à do laboratório). Opção que chega e é **ignorada**: `sparse: true`
+(ver §5.17).
 
 `insertMany` com documento repetido: o laboratório devolve um bloco grande (`Result: BulkWriteResult
 {…}` + `Write Errors: [ WriteError {…} ]`) e deixa gravados os documentos anteriores ao erro; o
@@ -254,6 +261,115 @@ e comentários — não de um parser JavaScript completo. Consequências:
 - `show dbs` sempre lista `admin`, `config` e `local`; `db.dropDatabase()` apaga o banco da memória
   (e ele volta a existir se você escrever nele de novo).
 
+### 5.11 `db.adminCommand()` não existe no simulador (relatado pelos autores)
+
+| | |
+|---|---|
+| **Simulador** | `loja> db.adminCommand({ ping: 1 })` → `Uncaught TypeError: db.adminCommand is not a function` |
+| **mongosh real** | `loja> db.adminCommand({ ping: 1 })` → `{ ok: 1 }` · `db.adminCommand({ serverStatus: 1 }).ok` → `1` (o documento do `serverStatus` é enorme: host, versão, contadores, memória) |
+
+O `db` do simulador só tem `getName`, `getCollection`, `createCollection`, `dropDatabase`,
+`getCollectionNames`, `getCollectionInfos`, `version` e `stats`. Comando administrativo não é
+assunto de aula de MongoDB para quem nunca viu banco, e o `serverStatus` traria dado da máquina
+para a saída — por isso ele não entrou. Quem quiser mostrar a versão do servidor tem `db.version()`
+→ `8.0.4` nos dois.
+
+**Na aula**: se precisar de `adminCommand` (ping, serverStatus), mostre num `pre.term` com a saída do
+laboratório e um `div.note` dizendo que é ilustrativo. Não peça `adminCommand` numa caixa.
+
+### 5.12 `$type: "decimal"` não casa com `NumberDecimal` (relatado pelos autores)
+
+| | |
+|---|---|
+| **Simulador** | `db.ztipos.insertOne({ v: NumberDecimal("1.5") })` e `db.ztipos.find({ v: { $type: "decimal" } })` → `[]` (e `$type: "object"` casaria, errado) |
+| **mongosh real** | `[ { _id: 1, v: Decimal128('1.5') } ]` para `"decimal"` e **nada** para `"object"` |
+
+A **impressão** do valor está fiel (`Decimal128('1.5')`); o que não está é a classificação usada pelo
+`$type`, que devolve `object` para o `Decimal128`. Funcionam: `string`, `int`, `double`, `number`,
+`bool`, `array`, `object`, `objectId`, `date`, `null`, `regex` e `missing`.
+
+**Na aula**: ensine `$type` com esses tipos; para `Decimal128`, mostre a saída no `pre.term` e não
+use `$type` em meta.
+
+### 5.13 `findOne(filtro, projeção, { sort })` ignora o terceiro argumento (relatado pelos autores)
+
+| | |
+|---|---|
+| **Simulador** | `db.usuarios.findOne({}, { nome: 1, _id: 0 }, { sort: { idade: -1 } })` → `{ nome: 'Ana' }` |
+| **mongosh real** | `{ nome: 'Bruno' }` (o mais velho, idade 34) |
+
+O `findOne` do simulador aceita dois argumentos e ignora o terceiro — inclusive `{ sort }`. O
+`find(...).sort(...).limit(1)` faz o mesmo trabalho e funciona nos dois.
+
+**Na aula**: para "o documento mais velho", use `db.usuarios.find({}).sort({ idade: -1 }).limit(1)`
+ou um filtro que já isole o documento; deixe o `findOne` com `{ sort }` para o `pre.term`.
+
+### 5.14 `db.version` sem parênteses (relatado pelos autores)
+
+| | |
+|---|---|
+| **Simulador** | `loja> db.version` → `[Function: (anonymous)]` |
+| **mongosh real** | `[Function: version] AsyncFunction { apiVersions: [ 0, 0 ], returnsPromise: true, serverVersions: [ '0.0.0', '999.999.999' ], topologies: [ 'ReplSet', 'Sharded', 'LoadBalanced', 'Standalone' ], … }` (multilinha; abreviado aqui) |
+
+O simulador imprime a função sem nome porque ela é criada como propriedade do objeto `db`
+(`alvo.version = function () {…}`), sem a inferência de nome que o `util.inspect` do mongosh mostra.
+
+**Na aula**: escreva sempre `db.version()` — devolve `8.0.4` nos dois. `db.version` sem parênteses
+não é conteúdo de aula.
+
+### 5.15 Resultado vazio: `[]` em vez de silêncio (relatado pelos autores; mantido de propósito)
+
+| | |
+|---|---|
+| **Simulador** | `loja> db.usuarios.find({ nome: "Zeca" })` → `[]` |
+| **mongosh real** | não imprime nada: a linha seguinte já é o prompt `loja>` |
+
+O simulador mostra `[]` porque há páginas escritas contando com essa saída; o comportamento foi
+mantido de propósito, a pedido dos autores. Efeito colateral a observar: uma meta como
+`outre:^\s*\[\s*\]$` prova "nada encontrado" **no simulador**, mas no mongosh real a saída é uma
+linha vazia.
+
+**Na aula**: para "nada encontrado", prefira `countDocuments()` → `0` (igual nos dois) ou
+`findOne()` → `null`. E cuidado com `outre:^\s*$` (passa no simulador e falha no real).
+
+### 5.16 (corrigido) métodos de cursor chamados na coleção
+
+Antes, `db.usuarios.limit(2)` caía no erro genérico do simulador
+(`Uncaught MongoshSimError: o simulador do Guia MongoDB não reproduz db.usuarios.limit()`), enquanto o
+laboratório responde `Uncaught TypeError: db.usuarios.limit is not a function`.
+
+Agora os cinco métodos que só existem no cursor — **`limit`, `skip`, `sort`, `pretty`, `toArray`** —
+chamados **na coleção** dão exatamente o erro do real:
+
+```
+loja> db.usuarios.limit(2)
+Uncaught TypeError: db.usuarios.limit is not a function
+```
+
+No cursor (`db.usuarios.find({}).limit(2)`) eles continuam funcionando normalmente, e os outros
+métodos desconhecidos seguem com a mensagem própria do simulador (§5.1).
+
+### 5.17 `sparse: true` é aceito e ignorado (achado ao testar a página `indice-unico.html`)
+
+| | |
+|---|---|
+| **Simulador** | `db.usuarios.createIndex({ email: 1 }, { unique: true, sparse: true })` → `Uncaught MongoServerError: E11000 duplicate key error collection: loja.usuarios index: email_1 dup key: { email: undefined }` (todo documento do banco padrão não tem `email`) |
+| **mongosh real** | `email_1` — a criação passa, porque o índice *sparse* ignora os documentos sem o campo |
+
+O `sparse` não é guardado no índice nem consultado na checagem de unicidade: o simulador trata
+`sparse: true` como `false`. Duas consequências:
+
+- a caixa de `indice-unico.html` que cria o índice único *sparse* falha com `E11000`, e a meta
+  `semerro` não pode ser cumprida;
+- a mensagem do simulador diz `{ email: undefined }`, enquanto o laboratório diz `{ email: null }` e,
+  para erro **na construção** do índice, prefixa `Index build failed: <uuid>: Collection
+  loja.usuarios ( <uuid> ) :: caused by :: ` antes do `E11000`. Nos erros de `insertOne` o
+  laboratório não tem esse prefixo, e o simulador acerta nesse caso.
+
+**Na aula**: para falar de índice único, use documentos que **tenham** o campo (o caso do
+`nome` repetido, §5.5). Para `sparse`, mostre a saída do laboratório num `pre.term` e explique; não
+peça `sparse` numa meta.
+
 ## 6. O que fazer quando a aula precisa de algo desta lista
 
 1. **Saída real, sempre**: se a aula precisa mostrar `explain()`, `$lookup`, `bulkWrite` ou o bloco
@@ -277,3 +393,7 @@ e comentários — não de um parser JavaScript completo. Consequências:
   `util.inspect` para garantir que continua batendo.
 - O restante das mensagens de erro e formatos de resultado saiu de execuções no laboratório
   registradas em `tools/lab-fixtures.json` e nas seções acima.
+- As seções §5.11 a §5.17 vieram do relato dos autores que já escrevem as páginas com o simulador
+  (a §5.17 apareceu ao rodar `tools/testar-missoes.js --todas` sobre a página `indice-unico.html`).
+  Só a §5.16 foi corrigida no código (é o `TypeError` do real); as outras ficaram documentadas de
+  propósito, porque corrigi-las mudaria saída em que páginas já publicadas se apoiam.

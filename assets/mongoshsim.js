@@ -1319,6 +1319,9 @@
      12. Sessão do shell
      ========================================================================== */
 
+  // métodos de cursor que, chamados na coleção, não existem no mongosh real
+  var METODOS_SO_DE_CURSOR = ["limit", "skip", "sort", "pretty", "toArray"];
+
   var NOMES_API = ["db", "ObjectId", "ISODate", "Long", "NumberLong", "NumberInt",
     "NumberDecimal", "Decimal128", "Double", "Int32", "print", "printjson", "sleep"];
 
@@ -1736,6 +1739,9 @@
         get: function (obj, prop) {
           if (prop in obj) return obj[prop];
           if (typeof prop === "symbol") return undefined;
+          // métodos que só existem no cursor: na coleção o mongosh real não tem nada,
+          // então `db.colecao.limit(2)` dá TypeError: db.colecao.limit is not a function
+          if (METODOS_SO_DE_CURSOR.indexOf(String(prop)) !== -1) return undefined;
           return function () { throw erroSimulador("db." + nomeCol + "." + String(prop)); };
         }
       });
