@@ -216,8 +216,14 @@ loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { "itens.sku": 1, "itens.qtd":
 loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { itens: 1, _id: 0 })
 {
   itens: [
-    { sku: 'CAN-BRA-UNI', qtd: 3 },
-    { sku: 'ADE-RED-UNI', qtd: 4 }
+    {
+      sku: 'CAM-BAS-P-BRA',
+      nome: 'Camiseta Básica',
+      qtd: 1,
+      preco: 49.9
+    },
+    { sku: 'CAN-BRA-UNI', nome: 'Caneca Branca', qtd: 3, preco: 29.9 },
+    { sku: 'ADE-RED-UNI', nome: 'Adesivo Redondo', qtd: 4, preco: 5 }
   ]
 }</pre>
 
@@ -241,7 +247,7 @@ loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { itens: 1, _id: 0 })
 }
 loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { "itens.sku": 1, "itens.qtd": 1, _id: 0 })
 {
-  itens: [ { sku: 'CAN-BRA-UNI', qtd: 3 }, { sku: 'ADE-RED-UNI', qtd: 3 } ]
+  itens: [ { sku: 'CAN-BRA-UNI', qtd: 3 }, { sku: 'ADE-RED-UNI', qtd: 4 } ]
 }</pre>
 
 <p>A camiseta saiu; caneca e adesivo ficaram. O <code>$pull</code> com documento compara <strong>campo por campo, por igualdade</strong> — mas só os campos que você escreveu. Se você escrever um campo a mais, com valor diferente, nada é removido e nenhum erro aparece. É o tema do erro 3 da seção 13.</p>
@@ -338,7 +344,7 @@ db.carrinhos.aggregate([
   upsertedCount: 0
 }
 loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { total: 1, atualizadoEm: 1, _id: 0 })
-{ atualizadoEm: ISODate('2024-05-10T13:20:00.000Z'), total: 104.7 }</pre>
+{ atualizadoEm: ISODate('2024-05-10T13:20:00.000Z'), total: 109.7 }</pre>
 
 <p>O <code>$map</code> percorre a lista aplicando a multiplicação a cada item; <code>$$this</code> é o item da vez. O <code>$round</code> devolve <code>104.7</code> limpo, em vez de <code>104.69999999999999</code>. A diferença entre uma atualização normal e essa: na normal, você diz <em>como</em> mudar um campo (<code>$inc</code>, <code>$set</code>); no pipeline, você diz <em>qual é o novo valor</em>, calculado a partir do próprio documento.</p>
 
@@ -348,11 +354,11 @@ loja&gt; db.carrinhos.findOne({ cliente: "Ana" }, { total: 1, atualizadoEm: 1, _
 
 <h2>10. Versão 3: cupom e desconto</h2>
 
-<p>O cupom é um documento pequeno dentro do carrinho: <code>{ codigo: "VOLTEI10", percentual: 10 }</code>. Ele não precisa de coleção própria enquanto não houver regra de validade, limite de uso e campanha — quando houver, vira coleção e o carrinho guarda só o código. O cálculo do desconto pode ficar no pipeline, e é isso que a Ana usa para mostrar "de R$ 104,70 por R$ 94,23".</p>
+<p>O cupom é um documento pequeno dentro do carrinho: <code>{ codigo: "VOLTEI20", percentual: 20 }</code>. Ele não precisa de coleção própria enquanto não houver regra de validade, limite de uso e campanha — quando houver, vira coleção e o carrinho guarda só o código. O cálculo do desconto pode ficar no pipeline, e é isso que a Ana usa para mostrar "de R$ 109,70 por R$ 87,76".</p>
 
 <pre class="file" data-file="cupom.js">db.carrinhos.updateOne(
   { cliente: "Ana" },
-  { $set: { cupom: { codigo: "VOLTEI10", percentual: 10 } } }
+  { $set: { cupom: { codigo: "VOLTEI20", percentual: 20 } } }
 )
 
 db.carrinhos.aggregate([
@@ -360,10 +366,10 @@ db.carrinhos.aggregate([
   { $unwind: "$itens" },
   { $group: { _id: "$cliente",
       subtotal: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } },
-  { $set: { total: { $round: [ { $multiply: ["$subtotal", 0.9] }, 2 ] } } }
+  { $set: { total: { $round: [ { $multiply: ["$subtotal", 0.8] }, 2 ] } } }
 ])</pre>
 
-<pre class="term">loja&gt; db.carrinhos.updateOne({ cliente: "Ana" }, { $set: { cupom: { codigo: "VOLTEI10", percentual: 10 } } })
+<pre class="term">loja&gt; db.carrinhos.updateOne({ cliente: "Ana" }, { $set: { cupom: { codigo: "VOLTEI20", percentual: 20 } } })
 {
   acknowledged: true,
   insertedId: null,
@@ -371,10 +377,10 @@ db.carrinhos.aggregate([
   modifiedCount: 1,
   upsertedCount: 0
 }
-loja&gt; db.carrinhos.aggregate([ { $match: { cliente: "Ana" } }, { $unwind: "$itens" }, { $group: { _id: "$cliente", subtotal: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } }, { $set: { total: { $round: [ { $multiply: ["$subtotal", 0.9] }, 2 ] } } } ])
-[ { _id: 'Ana', subtotal: 104.69999999999999, total: 94.23 } ]</pre>
+loja&gt; db.carrinhos.aggregate([ { $match: { cliente: "Ana" } }, { $unwind: "$itens" }, { $group: { _id: "$cliente", subtotal: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } }, { $set: { total: { $round: [ { $multiply: ["$subtotal", 0.8] }, 2 ] } } } ])
+[ { _id: 'Ana', subtotal: 109.69999999999999, total: 87.76 } ]</pre>
 
-<p>Aqui o desconto está fixo em <code>0.9</code>, e isso é uma simplificação: o certo é usar o percentual do documento, com <code>$divide</code> e <code>$subtract</code>. Deixei fixo porque o ponto didático é outro — o cupom mostra que <strong>desconto é uma conta derivada</strong>, e portanto não deve ser gravado sem que os itens também sejam. No dia em que a cliente adicionar mais uma caneca, o pipeline tem de rodar de novo.</p>
+<p>Aqui o desconto está fixo em <code>0.8</code> (os 20% do cupom), e isso é uma simplificação: o certo é usar o percentual do documento, com <code>$divide</code> e <code>$subtract</code>. Deixei fixo porque o ponto didático é outro — o cupom mostra que <strong>desconto é uma conta derivada</strong>, e portanto não deve ser gravado sem que os itens também sejam. No dia em que a cliente adicionar mais uma caneca, o pipeline tem de rodar de novo.</p>
 
 <hr>
 
@@ -430,7 +436,7 @@ loja&gt; db.carrinhos.getIndexes()
   },
   {
     cliente: 'Ana',
-    itens: { sku: 'ADE-RED-UNI', qtd: 3 },
+    itens: { sku: 'ADE-RED-UNI', qtd: 4 },
     produto: [ { nome: 'Adesivo Redondo', estoque: 100 } ]
   }
 ]</pre>

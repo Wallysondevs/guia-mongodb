@@ -292,7 +292,10 @@ db.contatos.find({ nome: "Ana Souza" }, { telefones: 1, _id: 0 })</pre>
 
 <p>Na versão 2, o endereço viraria <code>rua</code>, <code>cidade</code>, <code>uf</code>, <code>cep</code> — quatro campos soltos no meio da ficha, ao lado de <code>nome</code> e <code>tags</code>. Funciona, mas perde uma informação: esses quatro campos andam <strong>juntos</strong>. Um documento dentro de outro diz isso sem precisar de comentário. É o mesmo que grampear a ficha de endereço na ficha do contato em vez de colar os dados dela na ficha principal.</p>
 
-<pre class="file" data-file="v3.js">db.contatos.insertMany([
+<p>Para começar limpo, a Ana apaga a coleção antes de gravar a v3 — e é bom saber o que o <code>drop()</code> leva junto: os documentos <strong>e os índices</strong>. O índice único da seção 7 some, e por isso a seção 12 vai precisar recriá-lo antes de mostrar o erro de duplicata.</p>
+
+<pre class="file" data-file="v3.js">db.contatos.drop()
+db.contatos.insertMany([
   { nome: "Ana Souza",
     emails: ["ana@notebook"],
     telefones: [ { rotulo: "celular", numero: "11 98888-1010" },
@@ -431,8 +434,9 @@ SyntaxError: Invalid shorthand property initializer. (1:24)
 
 <div class="cenario">
 <strong>Erro 2 — o e-mail que já existe</strong>
-<p>Com o índice único da seção 7, cadastrar duas vezes o mesmo e-mail é barrado pelo servidor:</p>
-<pre class="file" data-file="errado2.js">db.contatos.insertOne({ nome: "Diego Alves", emails: ["ana@notebook"], telefones: [] })</pre>
+<p>Com um índice único em <code>emails</code>, cadastrar duas vezes o mesmo e-mail é barrado pelo servidor. O <code>drop()</code> da seção 9 apagou o índice antigo, então ele é recriado antes:</p>
+<pre class="file" data-file="errado2.js">db.contatos.createIndex({ emails: 1 }, { unique: true })
+db.contatos.insertOne({ nome: "Diego Alves", emails: ["ana@notebook"], telefones: [] })</pre>
 <pre class="out">Uncaught MongoServerError: E11000 duplicate key error collection: loja.contatos index: emails_1 dup key: { emails: "ana@notebook" }</pre>
 <p>Leia a mensagem em pedaços: <code>E11000</code> é o código de chave duplicada; <code>collection: loja.contatos</code> diz onde; <code>index: emails_1</code> diz qual índice foi violado (o nome que o <code>createIndex</code> devolveu); <code>dup key</code> mostra o valor repetido. A correção não é "tentar de novo": é procurar antes com <code>findOne({ emails: "ana@notebook" })</code> ou usar <code>updateOne(…, …, { upsert: true })</code>, que atualiza se existir e insere se não existir.</p>
 </div>

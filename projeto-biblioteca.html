@@ -154,7 +154,10 @@ db.livros.findOne({ titulo: "Vinte Mil Léguas Submarinas" }, { _id: 0 })</pre>
 
 <p>Três coleções, cada uma com seu papel: <code>livros</code> guarda o que é permanente, <code>socios</code> guarda quem lê, <code>emprestimos</code> guarda o que aconteceu. O empréstimo é a <strong>relação</strong> entre livro e sócio, com data de saída, prazo e devolução.</p>
 
-<pre class="file" data-file="v2.js">db.livros.insertMany([
+<p>A v2 troca o formato, então a coleção de livros recomeça: o <code>drop()</code> apaga os documentos da v1 e o índice que houvesse neles.</p>
+
+<pre class="file" data-file="v2.js">db.livros.drop()
+db.livros.insertMany([
   { _id: 1, titulo: "Vinte Mil Léguas Submarinas", autor: "Júlio Verne", ano: 1870 },
   { _id: 2, titulo: "Dom Casmurro", autor: "Machado de Assis", ano: 1899 },
   { _id: 3, titulo: "O Pequeno Príncipe", autor: "Antoine de Saint-Exupéry", ano: 1943 }

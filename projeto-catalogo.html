@@ -157,7 +157,10 @@ db.catalogo.find({}, { nome: 1, preco: 1, _id: 0 }).sort({ preco: -1 })</pre>
 
 <p>Em vez de uma linha por peça, um documento por modelo, com a lista de peças dentro. Cada peça é um documento pequeno com <code>tamanho</code>, <code>cor</code> e <code>estoque</code>. O nome e o preço passam a existir <strong>uma vez só</strong> — e mudar o preço é mudar um campo, não quarenta.</p>
 
-<pre class="file" data-file="v2.js">db.catalogo.insertMany([
+<p>Como sempre que o formato muda, a coleção começa do zero — e o <code>drop()</code> leva os documentos e os índices junto:</p>
+
+<pre class="file" data-file="v2.js">db.catalogo.drop()
+db.catalogo.insertMany([
   { nome: "Camiseta Básica", preco: 49.9, categoria: "roupa",
     tags: ["algodao", "unissex"],
     variacoes: [
@@ -248,7 +251,10 @@ loja&gt; db.catalogo.countDocuments({ variacoes: { $elemMatch: { estoque: { $gt:
 
 <p>A v3 acrescenta o que transforma um catálogo de brinquedo num catálogo de loja: um identificador de negócio (<code>sku</code>), um jeito de tirar o produto da vitrine sem apagar (<code>ativo</code>) e um preço promocional que só existe em alguns documentos (<code>precoPromocional</code>). O SKU — <em>stock keeping unit</em>, "unidade de manutenção de estoque" — é o código que o fornecedor usa, do tipo <code>CAM-BAS-P-BRA</code>. Ele não pode repetir: dois produtos com o mesmo SKU é o mesmo produto contado duas vezes, e o estoque passa a mentir.</p>
 
-<pre class="file" data-file="v3.js">db.catalogo.insertMany([
+<p>A v3 também começa de uma coleção limpa: o documento muda de forma (cada SKU é uma peça), e misturar os dois formatos na mesma coleção estragaria as consultas das duas versões.</p>
+
+<pre class="file" data-file="v3.js">db.catalogo.drop()
+db.catalogo.insertMany([
   { sku: "CAM-BAS-P-BRA", nome: "Camiseta Básica", categoria: "roupa",
     preco: 49.9, precoPromocional: 39.9, tags: ["algodao", "unissex"],
     estoque: 4, ativo: true, criadoEm: ISODate("2024-02-10T09:00:00Z") },
