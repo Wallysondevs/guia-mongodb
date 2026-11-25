@@ -104,7 +104,7 @@ main().catch((erro) =&gt; console.log(erro.name + ': ' + erro.message));</pre>
 <dl class="anatomy">
   <dt>mongoose</dt><dd>o objeto que a biblioteca exporta. É por ele que você chega a tudo: <code>mongoose.connect</code>, <code>mongoose.Schema</code>, <code>mongoose.model</code>. Ele é um só no programa inteiro (um <em>singleton</em>), e carrega a conexão padrão dentro dele.</dd>
   <dt>.connect(…)</dt><dd>o método que abre a conexão. Ele devolve uma <strong>promessa</strong>: só depois do <code>await</code> é que o banco está realmente pronto. Se você esquecer o <code>await</code>, o programa segue correndo e as consultas entram na fila (seção 7).</dd>
-  <dt>'mongodb://127.0.0.1:27017/loja'</dt><dd>a <strong>URI de conexão</strong>, um endereço com quatro pedaços: o esquema <code>mongodb://</code>, o servidor <code>127.0.0.1</code> (a própria máquina), a porta <code>27017</code> (a padrão do MongoDB) e, no fim, o <strong>nome do banco</strong>, <code>loja</code>. Sem o nome no fim, o Mongoose conecta no banco <code>test</code> — e você grava no lugar errado sem ver erro nenhum.</dd>
+  <dt>URI</dt><dd>a <strong>URI de conexão</strong>: o texto <code>'mongodb://127.0.0.1:27017/loja'</code> tem quatro pedaços — o esquema <code>mongodb://</code>, o servidor <code>127.0.0.1</code> (a própria máquina), a porta <code>27017</code> (a padrão do MongoDB) e, no fim, o <strong>nome do banco</strong>, <code>loja</code>. Sem o nome no fim, o Mongoose conecta no banco <code>test</code> — e você grava no lugar errado sem ver erro nenhum.</dd>
   <dt>main()</dt><dd>uma função <code>async</code> que embrulha tudo. Ela existe para que o <code>await</code> funcione e para que qualquer erro caia no <code>.catch</code> no fim do arquivo, em vez de virar uma promessa rejeitada sem dono.</dd>
 </dl>
 
@@ -428,7 +428,7 @@ Use mongoose.model(name, schema)</pre>
 <tr><td><code>mongoose.models</code></td><td>os Models já registrados no programa</td></tr>
 <tr><td><code>Model.find(filtro)</code></td><td>busca e devolve documentos (instâncias do Model)</td></tr>
 <tr><td><code>Model.collection.name</code></td><td>o nome real da coleção no banco</td></tr>
-<tr><td><code>mongoose.set('bufferTimeoutMS', n)</code></td><td>quanto tempo um comando espera a conexão</td></tr>
+<tr><td><code>mongoose.set(op, v)</code></td><td>muda uma opção global, como <code>bufferTimeoutMS</code></td></tr>
 </table>
 </div>
 
