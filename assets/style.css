@@ -583,6 +583,7 @@ pre.term {
 }
 .anat-parte {
   position: relative;
+  overflow-wrap: anywhere;
   padding: 2px 8px 2px;
   border-bottom: 3px solid;
   border-radius: 4px 4px 0 0;
@@ -608,6 +609,8 @@ dl.anatomy dt {
   background: var(--example-bg);
 }
 dl.anatomy dt::before { content: attr(data-n) ". "; color: var(--muted); }
+/* sem JS, o dt não tem data-n: não deixar um ". " solto na frente */
+dl.anatomy dt:not([data-n])::before { content: ""; }
 dl.anatomy dd { margin: 0; }
 .anat-0 { border-color: #c7401f; } .anat-parte.anat-0 { background: rgba(0,89,156,.28); }
 .anat-1 { border-color: #8ae234; } .anat-parte.anat-1 { background: rgba(138,226,52,.18); }

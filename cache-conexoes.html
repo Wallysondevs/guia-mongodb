@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cache e conexões no MongoDB — memória do WiredTiger e pool | Guia MongoDB</title>
+<meta name="description" content="Cache do WiredTiger e conexões no MongoDB: os contadores do serverStatus, o teto de memória, o tamanho do pool do driver e o connection churn, com números reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">cache e conexões</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já sabe que a consulta dela lê 2.000 documentos — mas a tela continua lenta e o gráfico do servidor mostra um dente de serra esquisito: a cada acesspike, o número de conexões sobe, depois cai. Ninguém escreveu código errado; a aplicação só abre uma conexão nova por requisição. Nesta aula você entende as duas coisas que ficam <strong>entre</strong> o seu código e o disco: a memória que o banco usa para não ler o disco (o cache) e as linhas abertas entre a aplicação e o servidor (as conexões). Com números medidos, não com analogias.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o <strong>cache do WiredTiger</strong> e como o tamanho dele é calculado.</li>
+  <li>Os cinco contadores que dizem se o cache está trabalhando ou sofrendo.</li>
+  <li>A diferença entre o cache do banco, o cache do sistema operacional e o cache da sua aplicação.</li>
+  <li>Quanto de memória o processo do MongoDB realmente ocupa (<code>serverStatus().mem</code>).</li>
+  <li>O que é uma conexão, quanto custa abrir uma e por que isso aparece no seu tempo de resposta.</li>
+  <li>O teto de conexões do servidor e o campo <code>available</code>.</li>
+  <li>Como dimensionar o <strong>pool</strong> do driver — com uma medição de 686 ms contra 419 ms.</li>
+  <li>O que é <em>connection churn</em> e como detectá-lo em <code>totalCreated</code>.</li>
+  <li>Os erros de conexão que você vai ver (e o que cada um quer dizer).</li>
+  <li>Como listar quem está conectado com <code>$currentOp</code>.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0.4</strong> com o <code>mongosh</code> 2.5.6 e com o driver do Node.js 6.22 na máquina fictícia da Ana (<code>ana@notebook</code>). O laboratório tem 8 GB de RAM e o banco <code>loja</code> com 2.000 pedidos mais uma coleção de 30.000 documentos grandes, usada de propósito para encher o cache. Quando uma saída longa é cortada, aparece <code>…</code>.</p>
+
+<hr>
+
+<h2>1. A ideia: a mesa de trabalho e a porta da loja</h2>
+
+<p>Duas imagens resolvem esta aula. A primeira é a <strong>mesa de trabalho</strong>. O estoque é grande, mas o atendente não vai ao estoque para cada item: ele mantém na mesa os produtos que está usando naquele momento. Se o produto está na mesa, o atendimento leva segundos; se não está, ele levanta, caminha, volta — e isso leva minutos. A mesa é o <strong>cache</strong>.</p>
+
+<p>A segunda é a <strong>porta da loja</strong>. Cada cliente que entra precisa que alguém abra a porta, confira o crachá e anote o nome: isso custa tempo. Se o cliente sai e volta a cada pergunta, a loja gasta o dia abrindo porta. O ideal é o cliente entrar uma vez, ficar, e fazer todas as perguntas na mesma visita. A porta é a <strong>conexão</strong>.</p>
+
+<p>As duas coisas são de <em>infraestrutura</em>, e é por isso que confundem: você não as escreve no seu código de consulta. Você as configura — uma no servidor (memória) e outra no cliente (pool de conexões). E as duas aparecem nos mesmos gráficos de "está lento".</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No MongoDB</th></tr>
+<tr><td>A mesa com os produtos do dia</td><td>O cache do WiredTiger</td></tr>
+<tr><td>O estoque no fundo</td><td>O disco</td></tr>
+<tr><td>Levantar e caminhar até o estoque</td><td>Ler uma página do disco para o cache</td></tr>
+<tr><td>A porta com conferência de crachá</td><td>Abrir uma conexão (TCP + autenticação)</td></tr>
+<tr><td>O cliente que fica e faz várias perguntas</td><td>O pool de conexões do driver</td></tr>
+<tr><td>Cliente que entra e sai a cada pergunta</td><td><em>Connection churn</em></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O cache do WiredTiger: a memória que evita o disco</h2>
+
+<p>O MongoDB não lê o disco documento por documento. Ele trabalha em <strong>páginas</strong> (blocos de dados) e mantém as páginas usadas numa área de memória gerenciada pelo motor de armazenamento, o <strong>WiredTiger</strong>. Quando você pede um documento que está numa página já carregada, a resposta sai da memória. Quando não está, o servidor lê a página do disco — e traz junto todos os documentos vizinhos, mesmo os que você não pediu.</p>
+
+<p>O tamanho dessa área não é escolha livre: por padrão é <strong>metade da RAM da máquina menos 1 GB</strong>, com mínimo de 256 MB. Numa máquina de 8 GB: (8 − 1) ÷ 2 = 3,5 GB. E aparece exatamente assim:</p>
+
+<pre class="file" data-file="cache.js">const c = db.serverStatus().wiredTiger.cache;
+printjson({
+  emCache: c["bytes currently in the cache"],
+  maximo: c["maximum bytes configured"],
+  paginasLidas: c["pages read into cache"],
+  paginasPedidas: c["pages requested from the cache"],
+  evictPags: c["unmodified pages evicted"],
+  sujas: c["tracked dirty bytes in the cache"]
+})</pre>
+
+<dl class="anatomy">
+  <dt>db.serverStatus</dt><dd>o comando que devolve o estado do servidor: memória, conexões, contadores de cache, rede. É grande de propósito — você escolhe o pedaço.</dd>
+  <dt>()</dt><dd>chama o comando. Sem argumentos, devolve <em>todo</em> o estado. Com um argumento (<code>serverStatus({{ repl: 1 }})</code>), devolve só aquela seção.</dd>
+  <dt>.wiredTiger</dt><dd>a seção do motor de armazenamento. Se você vir <code>undefined</code> aqui, o servidor não está usando WiredTiger (raro, mas existe).</dd>
+  <dt>.cache</dt><dd>a seção do cache: os contadores de páginas, evicção e bytes. É um objeto com dezenas de chaves de nome comprido.</dd>
+  <dt>c["pages read into cache"]</dt><dd>o acesso é por <strong>colchetes e texto</strong>, porque o nome da chave tem espaços — <code>c.pages read into cache</code> não é JavaScript válido.</dd>
+</dl>
+
+<pre class="term">loja> const c = db.serverStatus().wiredTiger.cache;
+loja> printjson({
+...   emCache: c["bytes currently in the cache"],
+...   maximo: c["maximum bytes configured"],
+...   paginasLidas: c["pages read into cache"],
+...   paginasPedidas: c["pages requested from the cache"],
+...   evictPags: c["unmodified pages evicted"],
+...   sujas: c["tracked dirty bytes in the cache"]
+... })
+{
+  emCache: 133883396,
+  maximo: Long('3625975808'),
+  paginasLidas: 124,
+  paginasPedidas: 126819,
+  evictPags: 16,
+  sujas: 0
+}</pre>
+
+<p>Traduzindo, número por número:</p>
+
+<ul>
+  <li><code>maximo: 3625975808</code> — 3,4 GB, o teto calculado pela fórmula acima.</li>
+  <li><code>emCache: 133883396</code> — 128 MB em uso agora, depois de varrer a coleção de 120 MB de documentos grandes. O cache guarda o que foi lido, não o que você pediu.</li>
+  <li><code>paginasPedidas: 126819</code> — quantas páginas o motor <strong>pediu</strong> ao cache.</li>
+  <li><code>paginasLidas: 124</code> — quantas precisaram <strong>vir do disco</strong>. A razão é eloquente: 124 de 126.819 pedidos foram ao disco. O resto (99,9%) saiu da memória.</li>
+  <li><code>evictPags: 16</code> — páginas limpas retiradas do cache para dar lugar a outras. Poucas, porque ainda há espaço de sobra.</li>
+  <li><code>sujas: 0</code> — bytes alterados que ainda não foram gravados. Zero quer dizer que a gravação em disco está em dia.</li>
+</ul>
+
+<p>O par <code>paginasPedidas</code> / <code>paginasLidas</code> é o termômetro mais útil do cache. Se os dois números crescem juntos, seu conjunto de dados não cabe na memória e cada consulta vai ao disco. Se as páginas lidas ficam muito abaixo das pedidas, o cache está fazendo o trabalho dele.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Contador</th><th>O que mede</th><th>Sinal de problema</th></tr>
+<tr><td><code>bytes currently in the cache</code></td><td>memória ocupada por páginas</td><td>colado no máximo o tempo todo</td></tr>
+<tr><td><code>maximum bytes configured</code></td><td>o teto desta máquina</td><td>menor que o conjunto de dados ativo</td></tr>
+<tr><td><code>pages requested from the cache</code></td><td>pedidos de página</td><td>—</td></tr>
+<tr><td><code>pages read into cache</code></td><td>páginas que vieram do disco</td><td>crescendo na mesma proporção dos pedidos</td></tr>
+<tr><td><code>unmodified pages evicted</code></td><td>páginas descartadas (limpas)</td><td>subindo rápido: cache pequeno para o uso</td></tr>
+<tr><td><code>tracked dirty bytes</code></td><td>alterações ainda não gravadas</td><td>quase todo o cache sujo: gravação atrasada</td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>Mudar o tamanho do cache</strong>
+<p>O tamanho vem da linha de comando do <code>mongod</code> (<code>--wiredTigerCacheSizeGB 2</code>) ou do arquivo de configuração. Não é um comando de shell: mudar exige reiniciar o servidor. Em contêiner, o MongoDB lê o limite do contêiner, não o da máquina — detalhe que já causou muitos caches menores do que o esperado.</p>
+</div>
+
+<hr>
+
+<h2>3. Cache do banco, cache do sistema e cache da aplicação</h2>
+
+<p>Existem três caches no caminho entre o seu código e o disco, e confundi-los leva a otimizar o lugar errado.</p>
+
+<p><strong>1. O cache da aplicação.</strong> É o seu: um objeto em memória, um Redis, um CDN. Guarda <em>resultados</em> (a lista de produtos, o perfil do usuário) por alguns segundos ou minutos. Você controla a validade, e o risco é servir dado velho.</p>
+
+<p><strong>2. O cache do WiredTiger.</strong> É do banco: guarda <em>páginas de dados e índices</em>, não resultados de consulta. Ele não sabe o que é "a lista de produtos"; ele sabe que a página 42 está na memória. Você não invalida nada: o banco mantém a coerência sozinho.</p>
+
+<p><strong>3. O cache do sistema operacional.</strong> O Linux também guarda arquivos na RAM (o <em>page cache</em>). O MongoDB usa memória mapeada, então parte do que o WiredTiger "lê do disco" na verdade sai da RAM do sistema. É por isso que <code>serverStatus().mem.resident</code> (a memória que o processo ocupa) é menor que <code>emCache</code> somado ao resto.</p>
+
+<pre class="term">loja> db.serverStatus().mem
+{
+  bits: 64,
+  resident: 144,
+  virtual: 3620,
+  supported: true,
+  secureAllocByteCount: 0,
+  secureAllocBytesInPages: 0
+}</pre>
+
+<p><code>resident: 144</code> são <strong>144 MB de memória física</strong> ocupados pelo processo neste momento; <code>virtual: 3620</code> são 3,6 GB de espaço de endereçamento reservado (o mapeamento dos arquivos, que não é memória gasta). Ver <code>virtual</code> grande e se assustar é um clássico: o número que importa é <code>resident</code>, e ele inclui o cache do WiredTiger <em>quando as páginas já foram tocadas</em>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Cache</th><th>Guarda</th><th>Quem invalida</th><th>Serve para</th></tr>
+<tr><td>Da aplicação (Redis, memória)</td><td>resultado de consulta</td><td>você (TTL, evento)</td><td>evitar consultar</td></tr>
+<tr><td>Do WiredTiger</td><td>páginas de dados e índices</td><td>o próprio banco</td><td>evitar o disco</td></tr>
+<tr><td>Do sistema operacional</td><td>arquivos lidos</td><td>o próprio sistema</td><td>evitar o disco físico</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. Conexões: a porta que se abre e fecha</h2>
+
+<p>Toda conversa com o MongoDB acontece por uma <strong>conexão TCP</strong>. Abrir uma custa: uma negociação de rede (três pacotes de ida e volta), o aperto de mão do protocolo, a autenticação (quando há) e a criação de estruturas no servidor — inclusive uma sessão lógica, que guarda o contexto da conversa.</p>
+
+<p>Numa rede local isso leva poucos milissegundos. Atrás de internet, com TLS, pode passar de 50 ms. Parece pouco até você multiplicar: uma aplicação que abre conexão por requisição, com 100 requisições por segundo, gasta 5 segundos de trabalho por segundo só abrindo portas — mais do que tem disponível. A conta não fecha, e aí nascem os <em>timeouts</em> que ninguém entende.</p>
+
+<p>A solução é o <strong>pool</strong>: o driver abre um conjunto de conexões na primeira consulta e as reaproveita. O servidor vê sempre as mesmas linhas abertas; a aplicação não paga o custo de abrir de novo. É o cliente que fica na loja fazendo várias perguntas.</p>
+
+<pre class="file" data-file="conexoes.js">db.serverStatus().connections</pre>
+
+<pre class="term">loja> db.serverStatus().connections
+{
+  current: 5,
+  available: 814,
+  totalCreated: 1016,
+  rejected: 0,
+  active: 2,
+  threaded: 5,
+  exhaustIsMaster: Long('0'),
+  exhaustHello: Long('0'),
+  awaitingTopologyChanges: Long('0'),
+  loadBalanced: Long('0')
+}</pre>
+
+<ul>
+  <li><code>current: 5</code> — conexões abertas agora, somando todos os clientes.</li>
+  <li><code>available: 814</code> — quantas ainda podem ser abertas antes do teto. Somando as duas, o teto é <strong>819</strong>: neste servidor ele vem do limite de arquivos abertos do sistema, não de uma configuração do MongoDB. Em produção o padrão costuma ser 65.536, ou o valor de <code>--maxConns</code>.</li>
+  <li><code>totalCreated: 1016</code> — conexões criadas desde que o servidor subiu. Este é o número do <em>churn</em>: 1.016 aberturas é muito para um laboratório de dez minutos com cinco conexões vivas.</li>
+  <li><code>rejected: 0</code> — conexões recusadas por falta de vaga. Se este número sobe, sua aplicação está vendo erro de rede.</li>
+  <li><code>active: 2</code> — quantas estão executando algo neste instante.</li>
+</ul>
+
+<p>O campo <code>totalCreated</code> é o mais revelador e o mais ignorado. Uma conta simples: se o seu sistema tem 100 conexões no pool e o servidor atende 50 requisições por segundo, <code>totalCreated</code> deve ficar praticamente parado — as mesmas 100 conexões são reaproveitadas. Se ele cresce sem parar, alguém está abrindo cliente novo a cada operação.</p>
+
+<div class="trymongosh" data-goal="outre:^\s*\[\s*\{\s*nome: 'Ana',\s*cidade: 'São Paulo'">
+<p class="try-task"><strong>Missão:</strong> tudo o que volta do servidor atravessa a rede e ocupa memória nos dois lados. Faça a consulta devolver <strong>só</strong> <code>nome</code> e <code>cidade</code>, sem <code>_id</code> e sem as tags.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}, { _id: 0, nome: 1, cidade: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>5. Dimensionar o pool: a medição que decide</h2>
+
+<p>"Quantas conexões no pool?" tem resposta empírica. O experimento: seis operações que demoram ~200 ms cada, disparadas ao mesmo tempo, com pools de tamanhos diferentes. Se o pool é menor que o número de operações, elas fazem fila dentro do cliente.</p>
+
+<pre class="file" data-file="pool.js">const { MongoClient } = require("mongodb");
+
+async function rodar(maxPool) {
+  const cli = new MongoClient("mongodb://127.0.0.1:27031", { maxPoolSize: maxPool });
+  await cli.connect();
+  const col = cli.db("loja").collection("pedidos");
+  const t0 = Date.now();
+  await Promise.all(Array.from({ length: 6 }, () =&gt;
+    col.find({ $where: "sleep(200) || true" }).limit(1).toArray()));
+  const ms = Date.now() - t0;
+  await cli.close();
+  return ms;
+}
+
+(async () =&gt; {
+  console.log("maxPoolSize 2  -&gt;", await rodar(2), "ms");
+  console.log("maxPoolSize 6  -&gt;", await rodar(6), "ms");
+  console.log("maxPoolSize 20 -&gt;", await rodar(20), "ms");
+})();</pre>
+
+<pre class="term">$ node pool.js
+maxPoolSize 2  -> 686 ms
+maxPoolSize 6  -> 445 ms
+maxPoolSize 20 -> 419 ms</pre>
+
+<p>Leia a tabela com atenção, porque ela é a aula inteira. Com pool de 2, seis operações de 200 ms levaram 686 ms: elas fizeram três rodadas (2 + 2 + 2). Com pool de 6, todas couberam de uma vez e o tempo caiu para 445 ms. Com pool de 20, o tempo praticamente não melhorou (419 ms) — as seis operações já cabiam.</p>
+
+<p>A conclusão prática: <strong>o pool precisa ser do tamanho da sua concorrência, não maior</strong>. Conexão ociosa ocupa memória no servidor (cada uma tem buffers) e não acelera nada. O padrão do driver Node é <code>maxPoolSize: 100</code>, generoso de propósito; para uma API pequena, 10 a 20 é mais que suficiente.</p>
+
+<pre class="file" data-file="conexao.js">// opções na string de conexão
+const url = "mongodb://127.0.0.1:27017/loja?maxPoolSize=20&amp;minPoolSize=2";
+
+// ou no objeto de opções (mais legível)
+const cli = new MongoClient("mongodb://127.0.0.1:27017", {
+  maxPoolSize: 20,          // teto de conexões do pool
+  minPoolSize: 2,           // mantém duas abertas (evita abrir na primeira consulta)
+  serverSelectionTimeoutMS: 5000,   // quanto esperar por um servidor disponível
+  socketTimeoutMS: 0,       // 0 = sem limite por operação (padrão)
+});</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção</th><th>O que faz</th><th>Valor típico</th></tr>
+<tr><td><code>maxPoolSize</code></td><td>teto de conexões do pool</td><td>10 a 100, conforme a concorrência</td></tr>
+<tr><td><code>minPoolSize</code></td><td>conexões mantidas abertas</td><td>0 a 5</td></tr>
+<tr><td><code>maxIdleTimeMS</code></td><td>fecha conexão ociosa depois de X ms</td><td>600000</td></tr>
+<tr><td><code>serverSelectionTimeoutMS</code></td><td>espera por um servidor antes de falhar</td><td>30000</td></tr>
+<tr><td><code>connectTimeoutMS</code></td><td>limite para abrir a conexão TCP</td><td>10000</td></tr>
+<tr><td><code>socketTimeoutMS</code></td><td>limite para uma resposta; <code>0</code> = sem limite</td><td>0</td></tr>
+<tr><td><code>maxTimeMS</code></td><td>limite por consulta, no servidor</td><td>por consulta</td></tr>
+</table>
+</div>
+
+<p>Cuidado com a diferença entre os dois últimos: <code>socketTimeoutMS</code> é do <strong>socket</strong> (a conexão em si) e vale para tudo o que passa por ela; <code>maxTimeMS</code> é do <strong>comando</strong> e é o servidor que interrompe a operação. Para "esta consulta não pode passar de 2 segundos", use <code>maxTimeMS</code> — é o único que interrompe o trabalho do banco.</p>
+
+<hr>
+
+<h2>6. Quantas conexões o servidor vê: o teste</h2>
+
+<p>Nada substitui ver. Quatro clientes novos foram abertos e fechados, um de cada vez, com um <code>ping</code> para forçar a conexão:</p>
+
+<pre class="term">$ node conexoes.js
+com 1 cliente: current = 2
+com 5 clientes: current = 10
+depois de fechar 4: current = 2</pre>
+
+<p>Cada cliente do driver Node mantém <strong>duas</strong> conexões: uma para monitorar o servidor (o <em>heartbeat</em>, que descobre se o servidor está vivo) e uma para as consultas. Cinco clientes = dez conexões; ao fechar quatro, volta a duas. É por isso que "eu só abri um cliente" pode aparecer como duas conexões no servidor — e por isso o cálculo de "quantos clientes cabem" precisa contar o dobro.</p>
+
+<p>Para listar quem está conectado, use o <code>$currentOp</code> com <code>idleSessions</code>, no banco <code>admin</code>:</p>
+
+<pre class="file" data-file="quem.js">db.getSiblingDB("admin").aggregate([
+  { $currentOp: { allUsers: true, idleSessions: true } },
+  { $project: { appName: 1, client: 1, connectionId: 1, active: 1, type: 1 } }
+]).toArray()</pre>
+
+<pre class="term">loja> db.getSiblingDB("admin").aggregate([
+...   { $currentOp: { allUsers: true, idleSessions: true } },
+...   { $project: { appName: 1, client: 1, connectionId: 1, active: 1, type: 1 } }
+... ]).toArray()
+[
+  {
+    type: 'op',
+    connectionId: 1033,
+    client: '127.0.0.1:43770',
+    appName: 'mongosh 2.5.6',
+    active: true
+  },
+  { type: 'op', active: true },
+  { type: 'op', active: true }
+]</pre>
+
+<p><code>connectionId</code> é o número da conexão; <code>client</code> é de onde ela vem; <code>appName</code> é o nome que o driver declarou. É a ferramenta para responder "quem está aberto às 3h da manhã" e "de qual serviço vem esse tráfego". As duas linhas sem <code>client</code> são as conexões internas do servidor — ele também conversa consigo mesmo.</p>
+
+<hr>
+
+<h2>7. O tráfego também é memória: quanto sai do servidor</h2>
+
+<p>Há um terceiro "cache" involuntário: o que você devolve. Cada campo projetado atravessa a rede, é desserializado na aplicação e ocupa memória nos dois lados. Se você devolve 2.000 documentos de 2 KB, são 4 MB por consulta — e 4 MB × 100 consultas por segundo não cabem em lugar nenhum.</p>
+
+<pre class="term">loja> db.serverStatus().network
+{
+  bytesIn: Long('123920635'),
+  bytesOut: Long('489601424'),
+  physicalBytesIn: Long('123920501'),
+  physicalBytesOut: Long('489601424'),
+  numSlowDNSOperations: Long('0'),
+  numSlowSSLOperations: Long('0'),
+  numRequests: Long('10928'),
+  ...
+}</pre>
+
+<p><code>bytesOut: 489601424</code> contra <code>bytesIn: 123920635</code>: o servidor mandou quatro vezes mais do que recebeu. Num banco de leitura, essa proporção é normal — e é exatamente o número que projeção e <code>limit()</code> controlam. <code>numRequests: 10928</code> é o total de pedidos desde que o servidor subiu; divida <code>bytesOut</code> por ele para ter o tamanho médio da resposta.</p>
+
+<p>A conta que fecha: <strong>filtrar no servidor não é só velocidade, é tráfego</strong>. Trazer 2.000 documentos para mostrar 10 na tela é pagar rede, memória e tempo por 1.990 documentos que o usuário nunca vai ver.</p>
+
+<div class="trymongosh" data-goal="outre:^\s*2\s*$">
+<p class="try-task"><strong>Missão:</strong> você só precisa saber <strong>quantos</strong> pedidos existem — não os documentos. Faça o banco devolver o número, sem trazer nenhum documento.</p>
+<pre class="script" data-file="mongosh">db.pedidos.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.countDocuments({})</pre>
+</div>
+
+<div class="trymongosh" data-goal="outre:^\s*\[\s*\{\s*_id: 2,">
+<p class="try-task"><strong>Missão:</strong> traga só o usuário <strong>mais velho</strong>, em vez da coleção inteira: use <code>sort()</code> por <code>idade</code> decrescente e <code>limit(1)</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}).sort({ idade: -1 }).limit(1)</pre>
+</div>
+
+<hr>
+
+<h2>8. Connection churn: o inimigo invisível</h2>
+
+<p><em>Churn</em> é a rotatividade de conexões: abrir e fechar o tempo todo. O sintoma clássico é <code>totalCreated</code> crescendo muito acima do número de clientes ativos. As causas mais comuns:</p>
+
+<ul>
+  <li>instanciar <code>MongoClient</code> dentro do <em>handler</em> da requisição (uma conexão nova por acesso);</li>
+  <li>criar cliente dentro de uma função chamada em laço;</li>
+  <li>fechar o cliente no fim de cada função (o pool morre a cada chamada);</li>
+  <li>funções serverless sem reaproveitamento entre invocações;</li>
+  <li><code>maxIdleTimeMS</code> muito baixo, fechando conexões sadias.</li>
+</ul>
+
+<p>O conserto é arquitetural, não de configuração: <strong>um cliente por processo</strong>, criado na inicialização e reaproveitado. Em Node.js:</p>
+
+<pre class="file" data-file="cliente.js">// errado: um cliente por requisição
+app.get("/pedidos", async (req, res) =&gt; {
+  const cli = new MongoClient(url);          // abre conexão a cada acesso
+  await cli.connect();
+  const dados = await cli.db("loja").collection("pedidos").find().toArray();
+  await cli.close();                          // fecha a cada acesso
+  res.json(dados);
+});
+
+// certo: um cliente para o processo inteiro
+const cli = new MongoClient(url);            // criado uma vez
+await cli.connect();
+app.get("/pedidos", async (req, res) =&gt; {
+  const dados = await cli.db("loja").collection("pedidos").find().limit(20).toArray();
+  res.json(dados);
+});</pre>
+
+<p>O ganho não é só de latência: com pool, o driver também reaproveita a autenticação e o cache de descoberta de servidores (importante em replica set, assunto da próxima aula). E o servidor deixa de gastar tempo criando estruturas para conexões que vão morrer em milissegundos.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As três mensagens abaixo foram copiadas do ambiente de laboratório — a primeira do driver Node, as outras do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4.</p>
+
+<div class="cenario">
+<strong>Erro 1 — ninguém atendendo naquela porta</strong>
+<p>Conectar a uma porta onde não há servidor MongoDB é o erro de conexão mais comum:</p>
+<pre class="file" data-file="errado.js">./bin/mongosh --quiet --port 27999 --eval 'db.runCommand({ ping: 1 })'</pre>
+<pre class="out">MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27999</pre>
+<p><code>ECONNREFUSED</code> quer dizer "conexão recusada": o computador respondeu, mas não havia ninguém escutando naquela porta. As causas: o <code>mongod</code> não está rodando, está em outra porta, ou está com <code>bind_ip</code> que não inclui esse endereço. Note que o erro é de <strong>rede</strong> (<code>MongoNetworkError</code>), não de banco.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>$currentOp</code> no banco errado</strong>
+<p>O <code>$currentOp</code> é global: só funciona no banco <code>admin</code>. Rodá-lo em <code>loja</code> falha com uma mensagem que diz exatamente isso:</p>
+<pre class="file" data-file="errado2.js">db.aggregate([ { $currentOp: { allUsers: true } } ]).toArray()</pre>
+<pre class="out">MongoServerError: $currentOp must be run against the 'admin' database with {aggregate: 1}</pre>
+<p>"must be run against the 'admin' database" — tem de rodar no banco <code>admin</code>. O conserto é uma linha: <code>db.getSiblingDB("admin").aggregate([ … ])</code>. A parte <code>with {{aggregate: 1}}</code> lembra que o comando por trás é o <code>aggregate</code>, e não um <code>find</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — pedir uma configuração que não existe</strong>
+<p>Nem toda opção do <code>mongod</code> pode ser lida com <code>getParameter()</code> em tempo de execução. Tentar adivinhar o nome dá erro:</p>
+<pre class="file" data-file="errado3.js">db.adminCommand({ getParameter: 1, maxIncomingConnections: 1 })</pre>
+<pre class="out">MongoServerError: no option found to get</pre>
+<p>"no option found to get" quer dizer: não existe opção com esse nome para consultar. O caminho correto para o teto de conexões é o próprio <code>serverStatus().connections.available</code> somado a <code>current</code> — ou a linha de comando com que o <code>mongod</code> foi iniciado.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de ver a mesma coisa</h2>
+
+<pre class="file" data-file="formas.js">// 1) resumo de conexões
+db.serverStatus().connections
+
+// 2) quem está conectado (no admin)
+db.getSiblingDB("admin").aggregate([ { $currentOp: { allUsers: true, idleSessions: true } } ])
+
+// 3) memória do processo e do cache
+db.serverStatus().mem
+db.serverStatus().wiredTiger.cache
+
+// 4) tráfego
+db.serverStatus().network</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Comando</th><th>Campo que responde</th></tr>
+<tr><td>Tem vaga para mais conexão?</td><td><code>serverStatus().connections</code></td><td><code>available</code>, <code>rejected</code></td></tr>
+<tr><td>Estou abrindo conexão demais?</td><td><code>serverStatus().connections</code></td><td><code>totalCreated</code></td></tr>
+<tr><td>Quem está conectado?</td><td><code>$currentOp</code> (admin)</td><td><code>client</code>, <code>appName</code></td></tr>
+<tr><td>O dado cabe na memória?</td><td><code>serverStatus().wiredTiger.cache</code></td><td><code>pages read into cache</code></td></tr>
+<tr><td>Quanta RAM o processo usa?</td><td><code>serverStatus().mem</code></td><td><code>resident</code></td></tr>
+<tr><td>Quanto sai na rede?</td><td><code>serverStatus().network</code></td><td><code>bytesOut</code></td></tr>
+<tr><td>Qual é o teto de conexões?</td><td><code>connections</code></td><td><code>current + available</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. O pool e o replica set</h2>
+
+<p>Num <strong>replica set</strong> (três servidores com os mesmos dados, um primário e dois secundários) o driver mantém conexões com <strong>todos</strong> os membros, não só com o primário. Ele precisa saber quem está vivo para trocar de servidor quando o primário cair — e essa troca é o assunto da aula <a href="replica-set.html">Replica set</a> e de <a href="eleicao.html">Eleição e failover</a>.</p>
+
+<p>Consequência prática para o dimensionamento: com três membros e <code>maxPoolSize: 20</code>, um único processo pode abrir até 60 conexões de trabalho, mais as de monitoramento. Some os processos da sua aplicação antes de escolher o número — e confira <code>available</code> no servidor depois de subir tudo.</p>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Item</th><th>Valor / significado</th><th>Onde</th></tr>
+<tr><td>Cache padrão</td><td>(RAM − 1 GB) ÷ 2, mínimo 256 MB</td><td><code>maximum bytes configured</code></td></tr>
+<tr><td><code>pages read into cache</code></td><td>páginas vindas do disco</td><td>cache do WiredTiger</td></tr>
+<tr><td><code>resident</code></td><td>memória física do processo (MB)</td><td><code>serverStatus().mem</code></td></tr>
+<tr><td><code>current</code> / <code>available</code></td><td>conexões abertas / vagas</td><td><code>serverStatus().connections</code></td></tr>
+<tr><td><code>totalCreated</code></td><td>conexões criadas desde o início</td><td>idem</td></tr>
+<tr><td><code>rejected</code></td><td>conexões recusadas por falta de vaga</td><td>idem</td></tr>
+<tr><td><code>maxPoolSize</code></td><td>teto de conexões do driver</td><td>string de conexão ou opções</td></tr>
+<tr><td><code>minPoolSize</code></td><td>conexões mantidas abertas</td><td>idem</td></tr>
+<tr><td><code>maxTimeMS</code></td><td>limite por comando, no servidor</td><td>na consulta</td></tr>
+<tr><td><code>socketTimeoutMS</code></td><td>limite por resposta, no cliente</td><td>no driver</td></tr>
+<tr><td><code>bytesOut</code></td><td>tráfego enviado pelo servidor</td><td><code>serverStatus().network</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="1"><p class="mc-q">1. Numa máquina de 8 GB, qual é o tamanho padrão do cache do WiredTiger?</p><label><input type="radio" name="q1"> cerca de 3,5 GB (metade da RAM menos 1 GB)</label><label><input type="radio" name="q1"> 8 GB, tudo o que a máquina tem</label><label><input type="radio" name="q1"> 256 MB, o mínimo</label><label><input type="radio" name="q1"> 100 MB, o mesmo teto da ordenação</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O campo <code>totalCreated</code> cresce sem parar num sistema estável. O que isso sugere?</p><label><input type="radio" name="q2"> o cache está cheio</label><label><input type="radio" name="q2"> o banco está com pouca memória</label><label><input type="radio" name="q2"> a aplicação está abrindo e fechando conexão (churn)</label><label><input type="radio" name="q2"> o índice <code>_id</code> foi removido</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. O que <code>pages requested from the cache</code> muito maior que <code>pages read into cache</code> indica?</p><label><input type="radio" name="q3"> o disco está rápido</label><label><input type="radio" name="q3"> quase todas as páginas foram servidas da memória</label><label><input type="radio" name="q3"> o cache está desligado</label><label><input type="radio" name="q3"> as consultas estão sem índice</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.serverStatus().<input data-answer="connections">.available</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O cache do WiredTiger guarda <strong>páginas</strong> de dados e índices; o padrão é metade da RAM menos 1 GB (mínimo 256 MB).</li>
+  <li><code>pages read into cache</code> perto de <code>pages requested</code> significa que o conjunto de dados não cabe na memória.</li>
+  <li>Existem três caches: o da aplicação (resultado), o do banco (página) e o do sistema operacional (arquivo).</li>
+  <li><code>serverStatus().mem.resident</code> é a memória que o processo realmente ocupa; <code>virtual</code> não é memória gasta.</li>
+  <li>Abrir conexão custa rede, autenticação e estruturas no servidor — por isso existe o pool.</li>
+  <li>O pool deve ter o tamanho da concorrência: com 6 operações simultâneas, 6 conexões deram 445 ms contra 686 ms com 2.</li>
+  <li>Um cliente Node mantém duas conexões (uma de monitoramento e uma de trabalho).</li>
+  <li><code>totalCreated</code> crescendo é sinal de <em>connection churn</em>; o conserto é um cliente por processo.</li>
+  <li><code>available</code> + <code>current</code> dão o teto de conexões; <code>rejected</code> é o sintoma de estar no limite.</li>
+  <li><code>bytesOut</code> mostra o tráfego: projetar e limitar economiza rede, memória e tempo.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

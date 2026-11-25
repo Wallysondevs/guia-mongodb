@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replica set no MongoDB — três cópias, um primário | Guia MongoDB</title>
+<meta name="description" content="Replica set do MongoDB na prática: rs.initiate, rs.status, rs.conf, o oplog, write concern (w:1, majority, w:0), read preference e como adicionar ou remover membros, com saídas reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">replica set</span></h1>
+
+<p class="intro">A <strong>Ana</strong> perdeu uma manhã inteira quando o disco do servidor da lojinha falhou: o banco voltou de um backup da noite anterior e os pedidos da manhã sumiram. Um <strong>replica set</strong> (conjunto de réplicas) existe para isso: três servidores guardam as <em>mesmas</em> fichas, um deles é o oficial (o <strong>primário</strong>) e os outros dois copiam cada alteração. Se o oficial cair, um dos outros assume em segundos — sem backup manual, sem perder o dia. Nesta aula você cria um replica set de verdade, lê o estado dele e aprende o que cada número da saída significa.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um replica set e por que ele resolve disponibilidade (e o que ele <em>não</em> resolve).</li>
+  <li>Os papéis: primário, secundário e árbitro — e os estados <code>STARTUP2</code>, <code>RECOVERING</code>, <code>SECONDARY</code>.</li>
+  <li>Como iniciar um conjunto com <code>rs.initiate()</code> e o que o <code>--replSet</code> muda no servidor.</li>
+  <li>Ler o estado com <code>rs.status()</code> e <code>db.hello()</code>.</li>
+  <li>A configuração com <code>rs.conf()</code>: <code>priority</code>, <code>votes</code>, <code>heartbeatIntervalMillis</code>, <code>electionTimeoutMillis</code>.</li>
+  <li>O <strong>oplog</strong>: o diário que os secundários copiam, e por que ele é uma coleção capped.</li>
+  <li><strong>Write concern</strong>: <code>w: 1</code>, <code>w: "majority"</code>, <code>w: 3</code> e <code>w: 0</code> — com o custo de cada um.</li>
+  <li><strong>Read preference</strong>: ler do primário, do secundário e o preço do atraso.</li>
+  <li>Adicionar e remover membros sem parar o conjunto.</li>
+  <li>Os erros reais de quem trata um replica set como se fosse um servidor solteiro.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade: três <code>mongod</code> na mesma máquina fictícia da Ana (<code>ana@notebook</code>), nas portas 27501, 27502 e 27503, com os nomes de membro em <code>127.0.0.1</code> para a aula ficar legível. Num servidor real os três ficam em máquinas diferentes e os nomes são <code>db1.loja.com:27017</code> e assim por diante — a mecânica é idêntica.</p>
+
+<div class="note">
+<strong>Isto só se testa em servidor real</strong>
+<p>Replica set não existe no simulador deste guia, e não dá para simular de mentira: os estados mudam por relógio e por eleição entre processos. Os comandos desta aula rodaram no laboratório de verdade; as caixas "Experimente" treinam os <em>comandos de escrita e leitura</em> que você usa em volta do conjunto.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: três cadernos iguais e o caderno oficial</h2>
+
+<p>Imagine o caderno de pedidos da lojinha. Se ele é único, um copo de café derrubado no caderno apaga a manhã inteira. A solução humana é óbvia: três cadernos, um deles o oficial. Quem escreve pedido escreve <em>no oficial</em>; os outros dois copiam a página nova assim que ela fica pronta. Se o oficial desaparecer, um dos copiadores vira oficial — e a loja continua.</p>
+
+<p>É exatamente isso: no MongoDB, o primário recebe as escritas, e os secundários aplicam as mesmas operações, na mesma ordem, lendo um diário chamado <strong>oplog</strong>. Não é cópia de arquivo: é replicação de <em>operações</em> ("insira este documento", "some 1 neste campo"). Por isso os três têm os mesmos dados em poucos milissegundos.</p>
+
+<p>O que o replica set <strong>não</strong> resolve: consulta lenta (isso é índice), coleção grande demais para um servidor (isso é sharding) e erro de programação. Ele resolve uma coisa só, e resolve bem: <strong>o servidor pode falhar sem o sistema parar</strong>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No caderno</th><th>No MongoDB</th></tr>
+<tr><td>O caderno oficial, onde se escreve</td><td>O <strong>primário</strong> (<code>PRIMARY</code>)</td></tr>
+<tr><td>Os cadernos que copiam</td><td>Os <strong>secundários</strong> (<code>SECONDARY</code>)</td></tr>
+<tr><td>A página nova copiada de hora em hora</td><td>O <strong>oplog</strong></td></tr>
+<tr><td>O caderno que virou oficial</td><td>A <strong>eleição</strong> (aula <a href="eleicao.html">Eleição e failover</a>)</td></tr>
+<tr><td>Escrever nos três antes de dizer "pronto"</td><td><code>writeConcern: {{ w: "majority" }}</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Os papéis e os estados</h2>
+
+<p>Três papéis possíveis para um membro:</p>
+
+<p><strong>Primário.</strong> Um só por conjunto, por vez. É o único que aceita escrita. Toda aplicação que escreve conversa com ele.</p>
+
+<p><strong>Secundário.</strong> Copia o oplog do primário (ou de outro secundário, em cascata) e aplica as operações. Pode atender leituras, se você pedir. Pode votar em eleição.</p>
+
+<p><strong>Árbitro.</strong> Um membro que <em>não guarda dados</em>: só vota. Serve para dar maioria a conjuntos de dois membros de dados, sem pagar um terceiro servidor. Não atende leitura nem escrita, e o custo é que ele é um ponto de falha votante.</p>
+
+<p>Além do papel, cada membro tem um <strong>estado</strong>, e é ele que aparece no <code>rs.status()</code>:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estado</th><th>Significa</th><th>É normal?</th></tr>
+<tr><td><code>PRIMARY</code></td><td>o oficial, aceitando escrita</td><td>sim, em um membro</td></tr>
+<tr><td><code>SECONDARY</code></td><td>copiando e aplicando o oplog</td><td>sim, nos demais</td></tr>
+<tr><td><code>STARTUP2</code></td><td>fazendo a sincronização inicial (copiando tudo)</td><td>sim, ao adicionar um membro</td></tr>
+<tr><td><code>RECOVERING</code></td><td>atrasado, recuperando</td><td>sim, por alguns segundos</td></tr>
+<tr><td><code>ARBITER</code></td><td>só vota</td><td>sim, se for árbitro</td></tr>
+<tr><td><code>DOWN</code></td><td>o servidor não responde</td><td>não</td></tr>
+<tr><td><code>(not reachable/healthy)</code></td><td>o membro não é alcançável</td><td>não</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>3. Iniciar um conjunto: <code>--replSet</code> e <code>rs.initiate()</code></h2>
+
+<p>Primeiro, cada <code>mongod</code> precisa subir sabendo que pertence a um conjunto. Isso é uma opção de inicialização, não um comando de shell:</p>
+
+<pre class="file" data-file="subir.sh">./bin/mongod --dbpath ./data-rs-27501 --port 27501 --bind_ip 127.0.0.1 \
+  --replSet rs0 --wiredTigerCacheSizeGB 0.25 --logpath ./log/rs-27501.log --fork</pre>
+
+<dl class="anatomy">
+  <dt>mongod</dt><dd>o processo do servidor. Sem ele, não há banco — o <code>mongosh</code> é só o cliente que conversa com ele.</dd>
+  <dt>--dbpath</dt><dd>a pasta onde os dados ficam. <strong>Um por membro</strong>: três servidores com o mesmo <code>--dbpath</code> não sobem.</dd>
+  <dt>--port</dt><dd>a porta de cada um (27501, 27502, 27503). É o que permite três servidores na mesma máquina.</dd>
+  <dt>--replSet rs0</dt><dd>o <strong>nome do conjunto</strong>. Só sobe quem declara o mesmo nome; sem esta opção, o servidor é solteiro (<em>standalone</em>).</dd>
+  <dt>--wiredTigerCacheSizeGB 0.25</dt><dd>o cache de cada membro. Em laboratório, pequeno; em produção, o padrão de metade da RAM menos 1 GB.</dd>
+  <dt>--fork</dt><dd>roda em segundo plano, liberando o terminal.</dd>
+</dl>
+
+<p>Subir os três não cria o conjunto: eles ficam esperando alguém dizer quem são os membros. Essa é a função do <code>rs.initiate()</code>, executado <strong>em um</strong> deles:</p>
+
+<pre class="file" data-file="iniciar.js">rs.initiate({
+  _id: "rs0",
+  members: [
+    { _id: 0, host: "127.0.0.1:27501" },
+    { _id: 1, host: "127.0.0.1:27502" },
+    { _id: 2, host: "127.0.0.1:27503" }
+  ]
+})</pre>
+
+<pre class="term">loja> rs.initiate({
+...   _id: "rs0",
+...   members: [
+...     { _id: 0, host: "127.0.0.1:27501" },
+...     { _id: 1, host: "127.0.0.1:27502" },
+...     { _id: 2, host: "127.0.0.1:27503" }
+...   ]
+... })
+{
+  ok: 1,
+  '$clusterTime': {
+    clusterTime: Timestamp({ t: 1795648800, i: 1 }),
+    signature: {
+      hash: Binary.createFromBase64('AAAAAAAAAAAAAAAAAAAAAAAAAAA=', 0),
+      keyId: Long('0')
+    }
+  },
+  operationTime: Timestamp({ t: 1795648800, i: 1 })
+}</pre>
+
+<p>O <code>ok: 1</code> é a resposta útil: o conjunto foi iniciado. O resto é o carimbo de tempo interno (<code>$clusterTime</code>) do protocolo — útil para depurar replicação, dispensável no dia a dia. Depois disso, leva alguns segundos até alguém ser eleito primário: os membros precisam se encontrar e votar.</p>
+
+<hr>
+
+<h2>4. Ler o estado: <code>rs.status()</code></h2>
+
+<p><code>rs.status()</code> devolve um objeto grande com a visão de <em>um</em> membro sobre o conjunto: quem está onde, qual é o primário, quanto cada um já copiou. O resumo que interessa:</p>
+
+<pre class="file" data-file="status-rs.js">const s = rs.status();
+printjson({
+  set: s.set,
+  term: s.term,
+  membros: s.members.map(m => ({ name: m.name, stateStr: m.stateStr, health: m.health }))
+})</pre>
+
+<pre class="term">loja> const s = rs.status();
+loja> printjson({
+...   set: s.set,
+...   term: s.term,
+...   membros: s.members.map(m => ({ name: m.name, stateStr: m.stateStr, health: m.health }))
+... })
+{
+  set: 'rs0',
+  term: Long('2'),
+  membros: [
+    { name: '127.0.0.1:27501', stateStr: 'SECONDARY', health: 1 },
+    { name: '127.0.0.1:27502', stateStr: 'PRIMARY', health: 1 },
+    { name: '127.0.0.1:27503', stateStr: 'SECONDARY', health: 1 }
+  ]
+}</pre>
+
+<p>Leia três coisas, nesta ordem:</p>
+
+<ul>
+  <li><code>set: 'rs0'</code> — o nome do conjunto, o mesmo do <code>--replSet</code>.</li>
+  <li><code>term: Long('2')</code> — o <strong>mandato</strong>: cada eleição começa um mandato novo. Dois quer dizer que já houve uma eleição desde que o conjunto nasceu (o número aparece como <code>Long</code> porque é um inteiro de 64 bits).</li>
+  <li><code>stateStr</code> e <code>health</code> — o estado de cada membro e se ele está respondendo (<code>1</code> = saudável). O ideal é exatamente isto: um <code>PRIMARY</code> e dois <code>SECONDARY</code>, todos com <code>health: 1</code>.</li>
+</ul>
+
+<p>Há um segundo comando que parece redundante e não é: <code>db.hello()</code> (o antigo <code>isMaster</code>). Ele responde rápido, é o que o driver usa para descobrir o conjunto, e traz a visão do membro <em>sobre si mesmo</em>:</p>
+
+<pre class="term">loja> const h = db.hello();
+loja> printjson({ setName: h.setName, isWritablePrimary: h.isWritablePrimary, primary: h.primary, me: h.me, hosts: h.hosts })
+{
+  setName: 'rs0',
+  isWritablePrimary: true,
+  primary: '127.0.0.1:27502',
+  me: '127.0.0.1:27502',
+  hosts: [
+    '127.0.0.1:27501',
+    '127.0.0.1:27502',
+    '127.0.0.1:27503'
+  ]
+}</pre>
+
+<p><code>isWritablePrimary: true</code> é a resposta que o driver procura: "sou eu que aceito escrita". <code>me</code> é o endereço deste membro, <code>hosts</code> é a lista do conjunto. É esse comando que o driver chama a cada 10 segundos por conexão — e é por isso que o cache e as conexões da aula anterior importam aqui.</p>
+
+<hr>
+
+<h2>5. A configuração: <code>rs.conf()</code></h2>
+
+<p>Onde o <code>rs.status()</code> mostra a <em>situação</em>, o <code>rs.conf()</code> mostra a <strong>configuração</strong>: o que o conjunto deve ser. É esse objeto que você edita para mudar prioridade, adicionar membro ou ajustar tempos de eleição.</p>
+
+<pre class="file" data-file="conf.js">const c = rs.conf();
+printjson({
+  _id: c._id,
+  membros: c.members.map(m => ({ _id: m._id, host: m.host, priority: m.priority, votes: m.votes })),
+  settings: c.settings
+})</pre>
+
+<pre class="term">loja> const c = rs.conf();
+loja> printjson({
+...   _id: c._id,
+...   membros: c.members.map(m => ({ _id: m._id, host: m.host, priority: m.priority, votes: m.votes })),
+...   settings: c.settings
+... })
+{
+  _id: 'rs0',
+  membros: [
+    { _id: 0, host: '127.0.0.1:27501', priority: 1, votes: 1 },
+    { _id: 1, host: '127.0.0.1:27502', priority: 1, votes: 1 },
+    { _id: 2, host: '127.0.0.1:27503', priority: 1, votes: 1 }
+  ],
+  settings: {
+    chainingAllowed: true,
+    heartbeatIntervalMillis: 2000,
+    heartbeatTimeoutSecs: 10,
+    electionTimeoutMillis: 10000,
+    catchUpTimeoutMillis: -1,
+    catchUpTakeoverDelayMillis: 30000,
+    getLastErrorModes: {},
+    getLastErrorDefaults: { w: 1, wtimeout: 0 },
+    ...</pre>
+
+<p>Cada campo tem um papel na vida do conjunto:</p>
+
+<ul>
+  <li><code>priority: 1</code> — o "peso" do membro na eleição. Quem tem prioridade maior é preferido como primário. Igual para todos significa "qualquer um serve".</li>
+  <li><code>votes: 1</code> — quantos votos o membro tem (0 ou 1). Um membro com <code>votes: 0</code> nunca vota nem pode ser primário.</li>
+  <li><code>heartbeatIntervalMillis: 2000</code> — de quanto em quanto tempo cada membro cumprimenta os outros. Dois segundos é o padrão.</li>
+  <li><code>heartbeatTimeoutSecs: 10</code> — quantos segundos de silêncio até considerar o outro morto.</li>
+  <li><code>electionTimeoutMillis: 10000</code> — o tempo máximo que um secundário espera antes de se declarar candidato quando o primário desaparece. É o número que dá o "uns dez segundos" de indisponibilidade no failover.</li>
+  <li><code>catchUpTimeoutMillis: -1</code> — o membro que assume pode tentar alcançar o atraso antes de virar primário; <code>-1</code> desliga essa espera.</li>
+  <li><code>getLastErrorDefaults: {{ w: 1 }}</code> — o write concern padrão do conjunto. É o motivo pelo qual, sem pedir nada, uma escrita confirma assim que o primário grava.</li>
+</ul>
+
+<div class="tip">
+<strong>Configuração × situação</strong>
+<p>Se o <code>rs.conf()</code> diz que um membro existe e o <code>rs.status()</code> diz que ele está <code>DOWN</code>, o problema é o servidor ou a rede — não a configuração. Os dois comandos contam histórias diferentes e é juntando as duas que se diagnostica.</p>
+</div>
+
+<hr>
+
+<h2>6. O oplog: o diário que todos copiam</h2>
+
+<p>Toda escrita que chega ao primário vira uma entrada num diário de operações, o <strong>oplog</strong> (do inglês <em>operations log</em>). Os secundários leem esse diário continuamente e aplicam as mesmas operações. O oplog fica no banco <code>local</code>, na coleção <code>oplog.rs</code>, e é uma coleção <strong>capped</strong>: ocupa um tamanho fixo e as entradas antigas são sobrescritas.</p>
+
+<pre class="file" data-file="oplog.js">db.getSiblingDB("local").oplog.rs.stats().maxSize</pre>
+
+<pre class="term">loja> db.getSiblingDB("local").oplog.rs.stats().maxSize
+1357717760</pre>
+
+<p>1.357.717.760 bytes: cerca de <strong>1,3 GB</strong>. O padrão é 5% do espaço livre em disco (com mínimo de 990 MB); em produção, com disco grande, costuma dar vários GB. Esse tamanho define a <strong>janela do oplog</strong>: quanto tempo de história cabe nele.</p>
+
+<p>A janela é o número mais importante do conjunto e quase ninguém olha. Se o oplog guarda 6 horas de operações e um secundário fica 8 horas fora do ar, ele não consegue se recuperar: as operações que faltam já foram sobrescritas, e o membro precisa ser <strong>ressincronizado do zero</strong>. Em conjuntos de muito movimento, a janela encolhe rápido — 1,3 GB pode ser meia hora.</p>
+
+<pre class="term">loja> db.getSiblingDB("local").oplog.rs.find().sort({ $natural: -1 }).limit(1).toArray()
+[
+  {
+    lsid: { id: UUID('f2b83714-cec5-4f5b-84d4-593719f923db'), uid: Binary.createFromBase64('47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=', 0) },
+    t: Long('2'),
+    ts: Timestamp({ t: 1795648912, i: 1 }),
+    op: 'c',
+    ns: 'admin.$cmd',
+    wall: ISODate('2026-11-25T23:21:52.000Z'),
+    o: { reconfig: 'rs0' }
+  }
+]</pre>
+
+<p>Cada entrada tem <code>op</code> (o tipo: <code>i</code> de inserção, <code>u</code> de atualização, <code>d</code> de remoção, <code>c</code> de comando), <code>ns</code> (onde), <code>o</code> (o documento ou a operação) e <code>ts</code> (o carimbo de tempo). O <code>t: Long('2')</code> é o mandato em que a entrada foi criada. Repare no <code>op: 'c'</code> com <code>reconfig</code>: até a mudança de configuração do conjunto passa pelo diário.</p>
+
+<hr>
+
+<h2>7. Write concern: quanto o banco espera antes de dizer "gravei"</h2>
+
+<p>Aqui está a primeira decisão de verdade do replica set. Quando você escreve, o MongoDB pode confirmar de três jeitos diferentes, e cada um tem um custo:</p>
+
+<pre class="file" data-file="wc.js">db.usuarios.insertOne({ _id: 30, nome: "Joana" }, { writeConcern: { w: 3 } })
+db.usuarios.insertOne({ _id: 31, nome: "Kleber" }, { writeConcern: { w: 5, wtimeout: 2000 } })
+db.usuarios.insertOne({ _id: 32, nome: "Lia" }, { writeConcern: { w: 0 } })</pre>
+
+<pre class="term">loja> db.usuarios.insertOne({ _id: 30, nome: "Joana" }, { writeConcern: { w: 3 } })
+{ acknowledged: true, insertedId: 30 }
+loja> db.usuarios.insertOne({ _id: 31, nome: "Kleber" }, { writeConcern: { w: 5, wtimeout: 2000 } })
+MongoWriteConcernError: Not enough data-bearing nodes
+loja> db.usuarios.insertOne({ _id: 32, nome: "Lia" }, { writeConcern: { w: 0 } })
+{ acknowledged: false, insertedId: 32 }</pre>
+
+<ul>
+  <li><code>{{ w: 3 }}</code> — espere 3 membros com os dados gravados. Respondeu <code>acknowledged: true</code>: os três estão em dia. É a escrita mais "segura" das três primeiras.</li>
+  <li><code>{{ w: 5 }}</code> — pedir 5 confirmações num conjunto de 3 dá erro: <code>Not enough data-bearing nodes</code> ("nós com dados insuficientes"). Repare que o erro é de <strong>write concern</strong> (<code>MongoWriteConcernError</code>), não de escrita: o documento provavelmente foi gravado, mas a confirmação pedida é impossível.</li>
+  <li><code>{{ w: 0 }}</code> — não espere confirmação nenhuma. Respondeu <code>acknowledged: false</code>: o driver já devolveu o controle sem saber se o servidor gravou. Rapidíssimo e perigoso.</li>
+</ul>
+
+<p>O valor mais usado em produção não é um número, é a palavra <code>"majority"</code>: "a maioria dos membros que votam". Num conjunto de três, é 2 — e continua sendo 2 se você adicionar um quarto membro sem voto. A vantagem: a regra se adapta ao tamanho do conjunto, enquanto o número fixo quebra quando o conjunto muda.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>writeConcern</th><th>Espera por</th><th>Risco</th><th>Quando usar</th></tr>
+<tr><td><code>{{ w: 1 }}</code></td><td>o primário gravar</td><td>se o primário cair antes de replicar, a escrita se perde</td><td>dado descartável (log, métrica)</td></tr>
+<tr><td><code>{{ w: "majority" }}</code></td><td>a maioria dos votantes</td><td>um pouco mais lento</td><td>o padrão recomendado</td></tr>
+<tr><td><code>{{ w: 3 }}</code></td><td>três membros</td><td>quebra se o conjunto mudar de tamanho</td><td>conjunto fixo de três</td></tr>
+<tr><td><code>{{ w: 0 }}</code></td><td>ninguém</td><td>perda silenciosa, sem erro</td><td>quase nunca</td></tr>
+<tr><td><code>j: true</code></td><td>gravação no diário do disco</td><td>mais lento ainda</td><td>dado financeiro</td></tr>
+<tr><td><code>wtimeout</code></td><td>limite de espera</td><td>erro em vez de espera infinita</td><td>sempre em produção</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:writeConcern semerro">
+<p class="try-task"><strong>Missão:</strong> insira o usuário <code>_id: 5</code>, <code>nome: "Nina"</code> exigindo confirmação da <strong>maioria</strong> dos membros: passe o segundo argumento <code>{{ writeConcern: {{ w: "majority" }} }}</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertOne({ _id: 5, nome: "Nina" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ _id: 5, nome: "Nina" }, { writeConcern: { w: "majority" } })</pre>
+</div>
+
+<hr>
+
+<h2>8. Read preference: de quem você aceita ler</h2>
+
+<p>Se as três cópias têm os mesmos dados, por que não ler dos três e dividir o trabalho? Porque a cópia <strong>chega atrasada</strong>. Entre o primário gravar e o secundário aplicar podem passar milissegundos — ou minutos, se o secundário estiver sobrecarregado. Ler de um secundário é aceitar dado possivelmente velho.</p>
+
+<p>O driver permite escolher, e o nome disso é <strong>read preference</strong>:</p>
+
+<pre class="file" data-file="conectar.js">// string de conexão: prefere secundários
+mongodb://127.0.0.1:27501,127.0.0.1:27502,127.0.0.1:27503/loja?replicaSet=rs0&amp;readPreference=secondary
+
+// no driver
+const cli = new MongoClient("mongodb://127.0.0.1:27501,127.0.0.1:27502,127.0.0.1:27503/loja?replicaSet=rs0", {
+  readPreference: "secondaryPreferred",
+});</pre>
+
+<pre class="term">$ mongosh --quiet "mongodb://127.0.0.1:27501,127.0.0.1:27502,127.0.0.1:27503/loja?replicaSet=rs0&amp;readPreference=secondary" --eval 'db.usuarios.findOne({ _id: 1 })'
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ],
+  vip: true
+}</pre>
+
+<p>A leitura funcionou, e a Ana não tem como saber (por esse resultado) se veio do primário ou de um secundário. Compare com tentar <strong>escrever</strong> direto num secundário:</p>
+
+<pre class="term">$ mongosh --quiet "mongodb://127.0.0.1:27502/?directConnection=true" loja --eval 'db.usuarios.insertOne({ _id: 13, nome: "Gil" })'
+MongoServerError: not primary</pre>
+
+<p><code>not primary</code> é literal: "não sou o primário". A conexão direta forçou a conversa com aquele membro específico, e ele se recusa a escrever. Com a string de conjunto (<code>replicaSet=rs0</code>), o driver descobre o primário e manda a escrita para ele — você nunca vê esse erro.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>readPreference</th><th>Lê de</th><th>Use para</th></tr>
+<tr><td><code>primary</code> (padrão)</td><td>só o primário</td><td>tudo o que precisa do dado mais novo</td></tr>
+<tr><td><code>primaryPreferred</code></td><td>primário; secundário se ele faltar</td><td>leitura tolerante a dado velho</td></tr>
+<tr><td><code>secondary</code></td><td>só secundários</td><td>relatórios pesados, que não podem atrapalhar a escrita</td></tr>
+<tr><td><code>secondaryPreferred</code></td><td>secundário; primário se não houver</td><td>alívio de carga na leitura</td></tr>
+<tr><td><code>nearest</code></td><td>o membro com menor latência</td><td>aplicação espalhada geograficamente</td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>O preço de ler do secundário</strong>
+<p>Leitura em secundário é a origem da frase "gravei e não aparece". A aplicação escreve no primário e, na tela seguinte, lê de um secundário que ainda não aplicou a operação. Para o carrinho de compras isso é um bug; para o relatório do mês passado, é economia de carga. Escolha por consulta, não por sistema.</p>
+</div>
+
+<hr>
+
+<h2>9. Atraso de replicação: acompanhando com números</h2>
+
+<p>Quanto cada secundário está atrás do primário? A resposta vem de <code>optimeDate</code>, no <code>rs.status()</code>, e o MongoDB também tem um resumo pronto:</p>
+
+<pre class="file" data-file="lag.js">const s = rs.status();
+printjson(s.members.map(m => ({ name: m.name, stateStr: m.stateStr, optimeDate: m.optimeDate })))</pre>
+
+<p>Comparar o <code>optimeDate</code> de cada membro com o do primário dá o atraso em segundos. Um ou dois segundos é normal e saudável. Minutos indicam secundário sobrecarregado, rede ruim ou disco lento — e aí a leitura em secundário começa a devolver dados visivelmente velhos.</p>
+
+<p>O comando pronto do shell é <code>rs.printSecondaryReplicationInfo()</code>, que imprime o atraso de cada um. A saída dele usa o fuso do servidor, por isso não a reproduzimos aqui: prefira sempre o campo <code>optimeDate</code>, que vem em formato neutro e compara melhor entre máquinas.</p>
+
+<hr>
+
+<h2>10. Adicionar e remover membros sem parar nada</h2>
+
+<p>O conjunto cresce em tempo de execução. Basta subir o novo <code>mongod</code> com o mesmo <code>--replSet</code> e avisar o conjunto:</p>
+
+<pre class="file" data-file="adicionar.js">rs.add("127.0.0.1:27504")</pre>
+
+<pre class="term">loja> rs.add("127.0.0.1:27504")
+{
+  ok: 1,
+  '$clusterTime': { clusterTime: Timestamp({ t: 1795649740, i: 1 }), signature: { ... } },
+  operationTime: Timestamp({ t: 1795649740, i: 1 })
+}</pre>
+
+<p>Nos primeiros segundos o novo membro aparece como <code>STARTUP2</code>: ele está copiando a coleção inteira (a <em>sincronização inicial</em>). Depois passa a <code>SECONDARY</code> e a copiar pelo oplog:</p>
+
+<pre class="term">loja> rs.status().members.map(m => m.name + " " + m.stateStr)
+[
+  '127.0.0.1:27501 SECONDARY',
+  '127.0.0.1:27502 PRIMARY',
+  '127.0.0.1:27503 SECONDARY',
+  '127.0.0.1:27504 SECONDARY'
+]</pre>
+
+<p>Remover é igualmente simples, e também não para o conjunto:</p>
+
+<pre class="term">loja> rs.remove("127.0.0.1:27504")
+{ ok: 1, '$clusterTime': { ... }, operationTime: Timestamp({ t: 1795649763, i: 1 }) }</pre>
+
+<p>O cuidado que a documentação repete: um conjunto precisa de <strong>maioria</strong> dos votantes para eleger. Com três membros, maioria é dois — derrubar dois deixa o conjunto sem primário. Com quatro, maioria é três. Por isso o número ímpar: 3, 5 ou 7 membros votantes. Adicionar o quarto membro (como fizemos) não muda a maioria (continua 3 de 4), e é justamente por isso que se usa número ímpar.</p>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Mensagens reais do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4.</p>
+
+<div class="cenario">
+<strong>Erro 1 — pedir o estado do conjunto num servidor solteiro</strong>
+<p>Este é o mais comum: você instala o MongoDB normalmente, sem <code>--replSet</code>, e tenta usar os comandos de replica set.</p>
+<pre class="file" data-file="errado.js">rs.status()</pre>
+<pre class="out">MongoServerError: not running with --replSet</pre>
+<p>"not running with --replSet" quer dizer: este servidor não foi iniciado como membro de conjunto. O conserto não é comando: é reiniciar o <code>mongod</code> com a opção <code>--replSet</code> e depois iniciar o conjunto com <code>rs.initiate()</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — iniciar o conjunto duas vezes</strong>
+<p>Depois do <code>rs.initiate()</code>, a configuração fica guardada. Repetir o comando — por exemplo, num script que roda a cada reinício — falha:</p>
+<pre class="file" data-file="errado2.js">rs.initiate({ _id: "rs0", members: [ { _id: 0, host: "127.0.0.1:27501" } ] })</pre>
+<pre class="out">MongoServerError: already initialized</pre>
+<p>"already initialized" — já inicializado. Para mudar a composição de um conjunto existente use <code>rs.add()</code>, <code>rs.remove()</code> ou <code>rs.reconfig()</code>. O <code>rs.initiate()</code> é só para o primeiro momento.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — exigir mais confirmações do que existem membros</strong>
+<p>O conjunto tem três membros e a escrita pede cinco confirmações:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.insertOne({ _id: 31, nome: "Kleber" }, { writeConcern: { w: 5, wtimeout: 2000 } })</pre>
+<pre class="out">MongoWriteConcernError: Not enough data-bearing nodes</pre>
+<p>"Not enough data-bearing nodes" — nós com dados insuficientes. A escrita pode ter sido aplicada, mas a confirmação pedida nunca chegaria. Nesse caso o driver devolve erro, e a aplicação precisa decidir se repete. É a razão de preferir <code>"majority"</code>: ele se adapta ao tamanho do conjunto e nunca pede o impossível.</p>
+</div>
+
+<hr>
+
+<h2>12. Formas de conectar: a string certa importa</h2>
+
+<pre class="file" data-file="strings.js">// 1) conjunto completo: o driver descobre o primário sozinho (recomendado)
+mongodb://127.0.0.1:27501,127.0.0.1:27502,127.0.0.1:27503/loja?replicaSet=rs0
+
+// 2) um único membro, direto (para manutenção)
+mongodb://127.0.0.1:27502/loja?directConnection=true
+
+// 3) conjunto com leitura em secundário
+mongodb://127.0.0.1:27501,127.0.0.1:27502,127.0.0.1:27503/loja?replicaSet=rs0&amp;readPreference=secondaryPreferred
+
+// 4) maioria nas escritas, para dados que não podem se perder
+mongodb://127.0.0.1:27501,127.0.0.1:27502,127.0.0.1:27503/loja?replicaSet=rs0&amp;w=majority</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>O que faz</th><th>Quando usar</th></tr>
+<tr><td><code>replicaSet=rs0</code></td><td>o driver conhece o conjunto e segue o primário</td><td>aplicação normal — sempre</td></tr>
+<tr><td><code>directConnection=true</code></td><td>conversa só com aquele membro</td><td>manutenção e diagnóstico</td></tr>
+<tr><td><code>readPreference=…</code></td><td>onde as leituras podem cair</td><td>relatórios, telas tolerantes a atraso</td></tr>
+<tr><td><code>w=majority</code></td><td>confirmação da maioria em toda escrita</td><td>dado que não pode se perder</td></tr>
+<tr><td>um só host, sem <code>replicaSet</code></td><td>o driver se perde na eleição</td><td>nunca em produção</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>13. Referência rápida do replica set</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando / campo</th><th>O que faz</th></tr>
+<tr><td><code>rs.initiate({{ … }})</code></td><td>cria o conjunto com a lista de membros</td></tr>
+<tr><td><code>rs.status()</code></td><td>a situação de cada membro, com <code>health</code>, <code>stateStr</code> e <code>optimeDate</code></td></tr>
+<tr><td><code>rs.conf()</code></td><td>a configuração: <code>priority</code>, <code>votes</code>, <code>settings</code></td></tr>
+<tr><td><code>rs.add(host)</code></td><td>adiciona um membro ao conjunto</td></tr>
+<tr><td><code>rs.remove(host)</code></td><td>remove um membro</td></tr>
+<tr><td><code>rs.reconfig(cfg)</code></td><td>aplica uma configuração modificada</td></tr>
+<tr><td><code>rs.printSecondaryReplicationInfo()</code></td><td>atraso de cada secundário</td></tr>
+<tr><td><code>db.hello()</code></td><td>o que este membro é: <code>isWritablePrimary</code>, <code>primary</code>, <code>hosts</code></td></tr>
+<tr><td><code>stateStr</code></td><td><code>PRIMARY</code>, <code>SECONDARY</code>, <code>STARTUP2</code>, <code>RECOVERING</code>, <code>ARBITER</code></td></tr>
+<tr><td><code>term</code></td><td>o mandato atual (sobe a cada eleição)</td></tr>
+<tr><td><code>writeConcern</code></td><td><code>w</code>, <code>j</code>, <code>wtimeout</code></td></tr>
+<tr><td><code>readPreference</code></td><td><code>primary</code>, <code>secondary</code>, <code>nearest</code>…</td></tr>
+<tr><td><code>local.oplog.rs</code></td><td>o diário de operações; <code>stats().maxSize</code> dá o tamanho</td></tr>
+<tr><td><code>electionTimeoutMillis</code></td><td>quanto se espera antes de eleger (padrão 10 s)</td></tr>
+<tr><td><code>heartbeatIntervalMillis</code></td><td>intervalo de cumprimento entre membros (padrão 2 s)</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="erro:E11000">
+<p class="try-task"><strong>Missão:</strong> o código abaixo grava o usuário <code>_id: 9</code> e funciona. Troque o <code>_id</code> para <strong>1</strong> — que já existe — e clique em Rodar: é isso que acontece quando um driver repete uma escrita depois de um failover.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertOne({ _id: 9, nome: "Ana" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ _id: 1, nome: "Ana" })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Quantos primários um replica set pode ter ao mesmo tempo?</p><label><input type="radio" name="q1"> três, um por membro</label><label><input type="radio" name="q1"> um só</label><label><input type="radio" name="q1"> depende do número de votos</label><label><input type="radio" name="q1"> nenhum: todos são secundários</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Para que serve o oplog?</p><label><input type="radio" name="q2"> para desfazer escritas erradas</label><label><input type="radio" name="q2"> para guardar índices em disco</label><label><input type="radio" name="q2"> para os secundários copiarem as operações do primário, na ordem</label><label><input type="radio" name="q2"> para comprimir os documentos</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Um conjunto de três membros. Qual <code>writeConcern</code> confirma que a escrita chegou a todos?</p><label><input type="radio" name="q3"> <code>{{ w: 3 }}</code></label><label><input type="radio" name="q3"> <code>{{ w: 1 }}</code></label><label><input type="radio" name="q3"> <code>{{ w: 0 }}</code></label><label><input type="radio" name="q3"> não existe como garantir isso</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const s = rs.<input data-answer="status">(); printjson(s.members.map(m =&gt; m.stateStr))</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Replica set = três (ou mais) servidores com os mesmos dados: um <strong>primário</strong> e os <strong>secundários</strong>.</li>
+  <li>O <code>--replSet</code> declara o conjunto na inicialização; o <code>rs.initiate()</code> define os membros.</li>
+  <li><code>rs.status()</code> mostra a situação (<code>stateStr</code>, <code>health</code>, <code>term</code>); <code>rs.conf()</code> mostra a configuração.</li>
+  <li>O <code>rs.conf()</code> traz <code>priority</code>, <code>votes</code>, <code>heartbeatIntervalMillis</code> e <code>electionTimeoutMillis</code> (10 s).</li>
+  <li>Os secundários copiam o <strong>oplog</strong>, uma coleção capped no banco <code>local</code> — 1,3 GB no laboratório.</li>
+  <li>A janela do oplog define por quanto tempo um membro pode ficar fora antes de precisar ressincronizar.</li>
+  <li><code>writeConcern</code>: <code>w: 1</code> (padrão, rápido), <code>"majority"</code> (recomendado), <code>w: 3</code> (todos), <code>w: 0</code> (sem confirmação).</li>
+  <li><code>readPreference</code> permite ler de secundário — ao preço de dado possivelmente atrasado.</li>
+  <li>Escrever num secundário dá <code>not primary</code>; a string com <code>replicaSet=rs0</code> evita o problema.</li>
+  <li><code>rs.add()</code> e <code>rs.remove()</code> mudam o conjunto sem parar; use sempre número ímpar de votantes.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
