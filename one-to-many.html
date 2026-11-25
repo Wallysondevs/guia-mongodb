@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Um para Muitos — lista embutida, lista de ids ou id no filho | Guia MongoDB</title>
+<meta name="description" content="Relação um para muitos no MongoDB para iniciantes: os três desenhos possíveis, a notação de ponto e o $elemMatch, o índice no lado do filho e o custo de cada escolha.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Um para Muitos</span></h1>
+
+<p class="intro">Um cliente tem muitos pedidos. Um pedido tem muitos itens. Uma camiseta aparece em muitos pedidos. A <strong>Ana</strong> convive com essas ligações todos os dias, mas só percebeu que elas eram um problema quando precisou responder "quais pedidos são da Ana?" e não sabia onde olhar. No MongoDB existem <strong>três desenhos</strong> para dizer "um tem muitos": a lista embutida no lado um, a lista de identificadores no lado um e o identificador do pai em cada filho. Cada um resolve um caso e cobra um preço diferente. Nesta aula você vai ver os três com documentos reais e descobrir por que a consulta "Camiseta com quantidade 2" pode devolver um pedido que não tem nenhuma camiseta com quantidade 2.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é uma relação <strong>um para muitos</strong> e como reconhecê-la no seu negócio.</li>
+  <li>Os três desenhos possíveis e o que cada um otimiza.</li>
+  <li>A <strong>notação de ponto</strong> para buscar dentro de um array de documentos.</li>
+  <li>A diferença entre <code>"itens.produto"</code> e <code>$elemMatch</code> — e o erro silencioso que ela causa.</li>
+  <li>Como funciona uma lista de identificadores no lado "um" e o operador <code>$in</code>.</li>
+  <li>Por que o índice no campo do filho muda tudo no desempenho.</li>
+  <li>Como ler o plano de execução (<code>COLLSCAN</code> × <code>IXSCAN</code>) sem susto.</li>
+  <li>Como listar os pedidos de cada usuário com <code>$lookup</code>.</li>
+  <li>O custo de cada desenho: espaço, consultas e risco de inconsistência.</li>
+  <li>Os três erros reais desta aula, com a mensagem que o MongoDB devolve.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>). As coleções <code>usuarios_com_pedidos</code>, <code>pedidos_ref</code> e <code>pedidos_dois</code> foram criadas para esta aula. As caixas "Experimente" rodam no simulador do <code>mongosh</code>, com o banco padrão do guia.</p>
+
+<hr>
+
+<h2>1. A ideia: a lista no verso da ficha</h2>
+
+<p>Pense no caderno de pedidos da Ana. Ela tem uma página por cliente, e nessa página anota os números dos pedidos: "Ana — pedidos 1, 7, 12". Ao lado, tem uma ficha por pedido, com os itens vendidos. Quando quer saber o que a Ana comprou, ela vai à página da Ana, lê os números e busca cada ficha. Quando quer saber quem comprou a camiseta azul, vai direto às fichas de pedido.</p>
+
+<p>As duas buscas usam caminhos diferentes, e é isso que muda o desenho. Se a pergunta mais comum é "quais os pedidos do cliente X", vale a pena ter a lista de pedidos na página do cliente. Se a pergunta é "quais pedidos têm o produto Y", a lista no cliente não ajuda: você precisa varrer os pedidos. Uma relação um para muitos é sempre a mesma ligação, mas o <strong>lado em que a informação fica</strong> decide qual pergunta fica rápida.</p>
+
+<p>No MongoDB, o lado "um" é o cliente; o lado "muitos" são os pedidos. Existem três formas de ligá-los, e as três aparecem em código de verdade. Você não precisa escolher a "melhor": precisa escolher a que combina com a pergunta que você faz mais.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No caderno da Ana</th><th>No MongoDB</th><th>Nome do desenho</th></tr>
+<tr><td>Os itens escritos dentro da ficha do pedido</td><td><code>pedido.itens: [ { … } ]</code></td><td>Embutido no lado "muitos"</td></tr>
+<tr><td>A lista de números na página do cliente</td><td><code>usuario.pedidos: [ 1, 7 ]</code></td><td>Lista de ids no lado "um"</td></tr>
+<tr><td>O número do cliente escrito em cada ficha de pedido</td><td><code>pedido.cliente_id: 1</code></td><td>Id do pai em cada filho</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O caso mais comum: o pedido e seus itens</h2>
+
+<p>Comece pelo exemplo que você já conhece. O pedido tem uma lista de itens, e cada item é um documento com produto, quantidade e preço. O lado "um" é o pedido; o lado "muitos" são os itens. Aqui não há dúvida: os itens não existem fora do pedido, ninguém consulta "todos os itens do banco" sem passar por um pedido, e a lista é curta.</p>
+
+<pre class="file" data-file="itens.js">db.pedidos.findOne({ _id: 1 })</pre>
+
+<dl class="anatomy">
+  <dt>db.pedidos</dt><dd>a coleção do lado "um" — cada documento é um pedido.</dd>
+  <dt>.findOne()</dt><dd>traz um documento só. Como o pedido é a unidade, faz sentido buscá-lo pelo identificador.</dd>
+  <dt>{ _id: 1 }</dt><dd>o filtro pelo número da ficha. Sem filtro, viria o primeiro pedido da coleção.</dd>
+  <dt>itens: [ … ]</dt><dd>o lado "muitos", embutido. Cada elemento é um documento inteiro, com seus próprios campos.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.findOne({ _id: 1 })
+{
+  _id: 1,
+  cliente: 'Ana',
+  status: 'entregue',
+  itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+}</pre>
+
+<p>Esse desenho tem uma consequência que muita gente não percebe: <strong>o item não tem <code>_id</code></strong>. Ele é identificado pela posição dentro do array. Se você precisar alterar a quantidade de um item específico, vai usar a posição — e posição muda quando alguém adiciona ou remove um item. Para listas curtas e reescritas em bloco (o caso do pedido), isso é aceitável. Para listas em que você edita um elemento por vez, é frágil.</p>
+
+<div class="tip">
+<strong>Lista curta e fechada</strong>
+<p>A pergunta decisiva é: "essa lista tem tamanho natural pequeno?". Itens de um pedido: sim, dez ou vinte no máximo. Histórico de compras de um cliente: não, cresce para sempre. A primeira cabe embutida; a segunda precisa de coleção própria.</p>
+</div>
+
+<hr>
+
+<h2>3. Buscar dentro da lista: a notação de ponto</h2>
+
+<p>Para consultar um campo que está dentro de um array de documentos, você escreve o caminho com ponto, entre aspas: <code>"itens.produto"</code>. O MongoDB entra em cada elemento do array, olha o campo <code>produto</code> e compara com o valor. Se <strong>qualquer</strong> elemento casar, o documento inteiro é devolvido.</p>
+
+<pre class="file" data-file="ponto.js">db.pedidos.find({ "itens.produto": "Camiseta" })</pre>
+
+<dl class="anatomy">
+  <dt>{ }</dt><dd>o filtro, um objeto com pares campo-valor.</dd>
+  <dt>"itens.produto"</dt><dd>o caminho: entre no array <code>itens</code> e olhe o campo <code>produto</code> de cada elemento. As aspas são obrigatórias porque o ponto tem outro significado fora de aspas.</dd>
+  <dt>:</dt><dd>a comparação de igualdade. Continua sendo dois-pontos, nunca sinal de igual.</dd>
+  <dt>"Camiseta"</dt><dd>o valor procurado, texto, com maiúscula igual à que foi gravada.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.find({ "itens.produto": "Camiseta" })
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+  }
+]</pre>
+
+<p>Funciona, mas devolve o <strong>documento inteiro</strong>, não o item que casou. Se a tela precisa mostrar só a linha da camiseta, você projeta ou usa agregação com <code>$unwind</code> (seção 8). Esse detalhe importa quando o array tem 50 elementos e só um interessa.</p>
+
+<div class="trymongosh" data-goal="out:produto: 'Camiseta' semerro">
+<p class="try-task"><strong>Missão:</strong> a busca abaixo traz o pedido pendente (o da caneca). Use a <strong>notação de ponto</strong> para trazer o pedido que tem <code>Camiseta</code> nos itens.</p>
+<pre class="script" data-file="mongosh">db.pedidos.find({ status: "pendente" })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.find({ "itens.produto": "Camiseta" })</pre>
+</div>
+
+<hr>
+
+<h2>4. Duas condições no mesmo item: <code>$elemMatch</code></h2>
+
+<p>Aqui está o erro silencioso mais famoso de quem começa. Suponha um pedido com dois itens: camiseta (quantidade 1) e caneca (quantidade 2). Você quer "o pedido que tem uma camiseta com quantidade 2". Escreve o filtro com dois campos e… recebe o pedido, mesmo sem nenhuma camiseta de quantidade 2.</p>
+
+<pre class="file" data-file="dois-campos.js">db.pedidos_dois.find({ "itens.produto": "Camiseta", "itens.qtd": 2 })</pre>
+
+<pre class="term">loja> db.pedidos_dois.find({ "itens.produto": "Camiseta", "itens.qtd": 2 })
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    itens: [ { produto: 'Camiseta', qtd: 1 }, { produto: 'Caneca', qtd: 2 } ]
+  }
+]</pre>
+
+<p>O pedido voltou porque o MongoDB avaliou as duas condições <strong>separadamente</strong>: existe um elemento com produto Camiseta (a camiseta) e existe um elemento com qtd 2 (a caneca). Ele não exige que as duas coisas estejam no <em>mesmo</em> elemento. Para exigir isso, use <code>$elemMatch</code> ("casamento de elemento"): um único elemento do array precisa satisfazer todas as condições.</p>
+
+<pre class="file" data-file="elem.js">db.pedidos_dois.find({ itens: { $elemMatch: { produto: "Camiseta", qtd: 2 } } })</pre>
+
+<dl class="anatomy">
+  <dt>itens</dt><dd>o campo do array, sem ponto: você está dizendo "o array como um todo".</dd>
+  <dt>$elemMatch</dt><dd>o operador que agrupa as condições e exige que <strong>um mesmo elemento</strong> as cumpra.</dd>
+  <dt>{ produto: "Camiseta", qtd: 2 }</dt><dd>as condições internas, no mesmo formato de sempre, mas agora avaliadas dentro de um elemento por vez.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos_dois.find({ itens: { $elemMatch: { produto: "Camiseta", qtd: 2 } } })
+
+loja></pre>
+
+<p>A linha em branco é o resultado vazio: nenhum item é camiseta com quantidade 2. O filtro anterior estava "certo" na sintaxe e errado na pergunta. Sempre que você precisar de duas ou mais condições sobre o <strong>mesmo elemento</strong> de um array, o <code>$elemMatch</code> é obrigatório — e quando há operadores de comparação como <code>$gte</code>, ele também evita o mesmo problema.</p>
+
+<div class="trymongosh" data-goal="out:produto: 'Caneca' semerro">
+<p class="try-task"><strong>Missão:</strong> traga o pedido que tem <strong>Caneca com quantidade 2 ou mais</strong>, usando <code>$elemMatch</code> e o operador <code>$gte</code>. O filtro inicial procura quantidade exatamente 3 e não acha nada.</p>
+<pre class="script" data-file="mongosh">db.pedidos.find({ "itens.produto": "Caneca", "itens.qtd": 3 })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.find({ itens: { $elemMatch: { produto: "Caneca", qtd: { $gte: 2 } } } })</pre>
+</div>
+
+<hr>
+
+<h2>5. O segundo desenho: a lista de identificadores</h2>
+
+<p>No caderno da Ana, a página do cliente guarda os números dos pedidos. No MongoDB, o mesmo: o documento do usuário tem um array de <code>_id</code>s de pedidos. É o desenho "lista de ids no lado um".</p>
+
+<pre class="file" data-file="lista-ids.js">db.usuarios_com_pedidos.insertMany([
+  { _id: 1, nome: "Ana", pedidos: [1] },
+  { _id: 2, nome: "Bruno", pedidos: [2] }
+])</pre>
+
+<pre class="term">loja> db.usuarios_com_pedidos.find()
+[
+  { _id: 1, nome: 'Ana', pedidos: [ 1 ] },
+  { _id: 2, nome: 'Bruno', pedidos: [ 2 ] }
+]</pre>
+
+<p>Para buscar os pedidos da Ana, são <strong>duas</strong> consultas: uma para ler a lista, outra para buscar os pedidos cujos <code>_id</code>s estão nela. O operador <code>$in</code> faz a segunda parte: recebe um array de valores e casa com qualquer um deles.</p>
+
+<pre class="file" data-file="duas-consultas.js">const ana = db.usuarios_com_pedidos.findOne({ nome: "Ana" });
+db.pedidos.find({ _id: { $in: ana.pedidos } })</pre>
+
+<dl class="anatomy">
+  <dt>const ana</dt><dd>uma variável do shell que guarda o documento lido. Não fica gravada no banco: existe só naquela sessão do <code>mongosh</code>.</dd>
+  <dt>.findOne({ nome: "Ana" })</dt><dd>a primeira consulta: pega o documento da Ana, com a lista <code>ana.pedidos</code>.</dd>
+  <dt>$in</dt><dd>o operador "está na lista": casa se o campo for igual a qualquer valor do array.</dd>
+  <dt>ana.pedidos</dt><dd>o array lido na primeira consulta, usado como argumento da segunda.</dd>
+</dl>
+
+<pre class="term">loja> const ana = db.usuarios_com_pedidos.findOne({ nome: "Ana" });
+loja> db.pedidos.find({ _id: { $in: ana.pedidos } })
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+  }
+]</pre>
+
+<p>Vantagem: a lista fica no lado "um" e o pedido continua independente. Desvantagem: são duas idas ao banco, e a lista pode crescer até o teto de 16 MB. Se o cliente tem 40 mil pedidos, esse array é um problema — e você não pode indexá-lo de forma útil para buscar "todos os clientes com pedido acima de 100 reais".</p>
+
+<div class="trymongosh" data-goal="outre:pedidos: \[ 1, 9 \] semerro">
+<p class="try-task"><strong>Missão:</strong> adicione o pedido <code>9</code> à lista da Ana. O comando inicial procura uma usuária chamada <code>"ana"</code>, em minúsculas, e não encontra ninguém — repare no <code>matchedCount: 0</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios_com_pedidos.insertMany([ { _id: 1, nome: "Ana", pedidos: [1] } ]);
+db.usuarios_com_pedidos.updateOne({ nome: "ana" }, { $push: { pedidos: 9 } });
+db.usuarios_com_pedidos.findOne({ _id: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios_com_pedidos.insertMany([ { _id: 1, nome: "Ana", pedidos: [1] } ]);
+db.usuarios_com_pedidos.updateOne({ _id: 1 }, { $push: { pedidos: 9 } });
+db.usuarios_com_pedidos.findOne({ _id: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>6. O terceiro desenho: o identificador do pai em cada filho</h2>
+
+<p>O desenho mais usado em bases grandes é o inverso: cada pedido guarda o <code>cliente_id</code>. O lado "muitos" carrega a ligação, e o lado "um" não guarda lista nenhuma. Para saber quantos pedidos a Ana tem, o banco agrupa os pedidos por <code>cliente_id</code>.</p>
+
+<pre class="file" data-file="pai-no-filho.js">db.pedidos_ref.insertMany([
+  { _id: 1, cliente_id: 1, total: 49.9 },
+  { _id: 2, cliente_id: 2, total: 59.8 },
+  { _id: 3, cliente_id: 1, total: 10 }
+])</pre>
+
+<pre class="term">loja> db.pedidos_ref.find({ cliente_id: 1 })
+[
+  { _id: 1, cliente_id: 1, total: 49.9 },
+  { _id: 3, cliente_id: 1, total: 10 }
+]
+
+loja> db.pedidos_ref.aggregate([{ $group: { _id: "$cliente_id", quantos: { $sum: 1 } } }])
+[ { _id: 1, quantos: 2 }, { _id: 2, quantos: 1 } ]</pre>
+
+<dl class="anatomy">
+  <dt>cliente_id</dt><dd>o campo do filho que aponta para o pai. O valor é o <code>_id</code> do cliente, não o nome.</dd>
+  <dt>find({ cliente_id: 1 })</dt><dd>a busca direta: todos os pedidos de um cliente, numa consulta só.</dd>
+  <dt>$group</dt><dd>o estágio que junta documentos com a mesma chave. Aqui, agrupa por <code>cliente_id</code>.</dd>
+  <dt>_id: "$cliente_id"</dt><dd>o campo de agrupamento. O cifrão significa "o valor deste campo", não o texto "cliente_id".</dd>
+  <dt>$sum: 1</dt><dd>o acumulador: soma 1 por documento, resultando na contagem.</dd>
+</dl>
+
+<p>Repare que a lista de pedidos da Ana <strong>não existe</strong> em lugar nenhum. Ela é calculada na hora. Isso troca espaço por processamento: você não gasta bytes repetindo ids no cliente, mas cada pergunta "quais os pedidos da Ana?" precisa consultar a coleção de pedidos — e, sem índice, essa consulta varre tudo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Desenho</th><th>Consulta "pedidos do cliente"</th><th>Pergunta que fica cara</th><th>Limite</th></tr>
+<tr><td>Itens embutidos no pedido</td><td>não responde</td><td>"quais pedidos têm o produto Y"</td><td>16 MB por pedido</td></tr>
+<tr><td>Lista de ids no cliente</td><td>2 consultas (<code>$in</code>)</td><td>"clientes com pedidos acima de X"</td><td>16 MB por cliente</td></tr>
+<tr><td>Id do pai em cada filho</td><td>1 consulta + índice</td><td>nada, com o índice certo</td><td>nenhum</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. O índice no lado do filho: <code>COLLSCAN</code> × <code>IXSCAN</code></h2>
+
+<p>O terceiro desenho só é rápido se o campo <code>cliente_id</code> tiver índice. Sem índice, o MongoDB lê todos os documentos da coleção para achar os que casam — <code>COLLSCAN</code>, a "varredura da coleção". Com índice, ele vai direto às posições certas: <code>IXSCAN</code>. O comando <code>explain()</code> mostra qual dos dois aconteceu.</p>
+
+<pre class="file" data-file="plano.js">db.pedidos_ref.find({ cliente_id: 1 }).explain("queryPlanner").queryPlanner.winningPlan</pre>
+
+<pre class="term">loja> db.pedidos_ref.find({ cliente_id: 1 }).explain("queryPlanner").queryPlanner.winningPlan
+{
+  isCached: false,
+  stage: 'COLLSCAN',
+  filter: { cliente_id: { '$eq': 1 } },
+  direction: 'forward'
+}</pre>
+
+<p><code>stage: 'COLLSCAN'</code> é o aviso: para responder, o banco percorreu a coleção inteira. Agora crie o índice e repita a pergunta.</p>
+
+<pre class="file" data-file="indice.js">db.pedidos_ref.createIndex({ cliente_id: 1 })</pre>
+
+<pre class="term">loja> db.pedidos_ref.createIndex({ cliente_id: 1 })
+cliente_id_1
+
+loja> db.pedidos_ref.find({ cliente_id: 1 }).explain("queryPlanner").queryPlanner.winningPlan
+{
+  isCached: false,
+  stage: 'FETCH',
+  inputStage: {
+    stage: 'IXSCAN',
+    keyPattern: { cliente_id: 1 },
+    indexName: 'cliente_id_1',
+    isMultiKey: false,
+    multiKeyPaths: { cliente_id: [] },
+    isUnique: false,
+    isSparse: false,
+    isPartial: false,
+    indexVersion: 2,
+    direction: 'forward',
+    indexBounds: { cliente_id: [ '[1, 1]' ] }
+  }
+}</pre>
+
+<dl class="anatomy">
+  <dt>createIndex</dt><dd>cria uma estrutura ordenada à parte, que aponta para os documentos.</dd>
+  <dt>{ cliente_id: 1 }</dt><dd>o campo indexado e a direção (1 = crescente). O nome gerado é <code>cliente_id_1</code>.</dd>
+  <dt>stage: 'FETCH'</dt><dd>o estágio que vai buscar o documento completo depois de achar a chave no índice.</dd>
+  <dt>inputStage.stage: 'IXSCAN'</dt><dd>a leitura do índice: em vez de varrer tudo, o banco saltou direto para a faixa <code>[1, 1]</code>.</dd>
+  <dt>indexBounds</dt><dd>a faixa de valores procurada. Aqui, exatamente o valor 1.</dd>
+</dl>
+
+<div class="warning">
+<strong>Índice não é de graça</strong>
+<p>O índice ocupa disco e memória e precisa ser atualizado em <strong>toda escrita</strong> que mexa no campo indexado. Numa coleção que só cresce (pedidos), o custo de escrita é pequeno e a leitura fica muito mais rápida. Numa coleção que recebe muitas atualizações, cada índice extra pesa. Crie o índice que as suas consultas usam — não um para cada campo "por garantia".</p>
+</div>
+
+<hr>
+
+<h2>8. Listar os pedidos de cada usuário: <code>$unwind</code> e <code>$lookup</code></h2>
+
+<p>Quando o desenho é "id do pai no filho" e a tela quer a lista de pedidos por usuário, o caminho é <code>$lookup</code>: para cada usuário, buscar os pedidos cujo <code>cliente_id</code> é o <code>_id</code> dele. O parâmetro <code>foreignField</code> é o campo do outro lado — aqui, o filho.</p>
+
+<pre class="file" data-file="lookup-usuarios.js">db.usuarios.aggregate([
+  { $lookup: { from: "pedidos", localField: "nome", foreignField: "cliente", as: "pedidos" } },
+  { $project: { nome: 1, quantos: { $size: "$pedidos" } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([{ $lookup: { from: "pedidos", localField: "nome", foreignField: "cliente", as: "pedidos" } }, { $project: { nome: 1, quantos: { $size: "$pedidos" } } }])
+[
+  { _id: 1, nome: 'Ana', quantos: 1 },
+  { _id: 2, nome: 'Bruno', quantos: 1 },
+  { _id: 3, nome: 'Carla', quantos: 0 }
+]</pre>
+
+<p>Aqui a ligação foi feita pelo <strong>nome</strong> porque o banco padrão do guia guarda o nome no pedido (é o desenho embutido). Em produção, você ligaria por <code>_id</code>: <code>localField: "_id"</code> e <code>foreignField: "cliente_id"</code>. O resultado é o mesmo formato: um array por usuário, vazio quando não há pedido. E lembre do custo: o <code>$lookup</code> consulta a coleção de pedidos uma vez por usuário, então o índice em <code>cliente_id</code> deixa de ser luxo e passa a ser requisito.</p>
+
+<p>Já o <code>$unwind</code> serve para o caminho inverso: transformar um array em vários documentos, um por elemento. É o que permite somar quantidades por produto.</p>
+
+<pre class="file" data-file="unwind.js">db.pedidos.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$itens.produto", total: { $sum: "$itens.qtd" } } }
+])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([{ $unwind: "$itens" }, { $group: { _id: "$itens.produto", total: { $sum: "$itens.qtd" } } }])
+[ { _id: 'Caneca', total: 2 }, { _id: 'Camiseta', total: 1 } ]</pre>
+
+<p>Sem o <code>$unwind</code>, o <code>$group</code> veria o array inteiro como um valor só e não conseguiria somar por produto. Com ele, cada item vira um documento temporário com o pedido repetido — e aí o agrupamento funciona. O custo é memória: o pipeline cria uma cópia por item. Em coleções grandes, isso pode estourar o limite de 100 MB por estágio (aula <a href="agg-unwind.html">$unwind</a>).</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os três casos abaixo foram reproduzidos no laboratório. Dois deles não dão erro nenhum — e é justamente por isso que eles machucam.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$push</code> num campo que não é array</strong>
+<p>O documento foi gravado com <code>itens</code> como texto (o erro de modelagem da aula <a href="modelagem.html">Modelando os Dados</a>) e depois alguém tentou acrescentar um item:</p>
+<pre class="file" data-file="push.js">db.estranho.updateOne({ _id: 1 }, { $push: { itens: { produto: "Adesivo", qtd: 1 } } })</pre>
+<pre class="out">MongoServerError: The field 'itens' must be an array but is of type string in document {_id: 1}</pre>
+<p>Traduzindo: o campo <code>itens</code> tinha de ser um array, mas é do tipo <em>string</em> no documento <code>{_id: 1}</code>. O <code>$push</code> só funciona em array. A correção é regravar o documento no formato certo (com <code>$set</code>) e, para não repetir o problema, criar uma validação com <a href="json-schema.html">JSON Schema</a>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — duas condições que casam em elementos diferentes</strong>
+<p>O filtro parece pedir "camiseta com quantidade 2", mas o MongoDB devolve o pedido que tem camiseta <em>e</em> caneca:</p>
+<pre class="file" data-file="errado1.js">db.pedidos_dois.find({ "itens.produto": "Camiseta", "itens.qtd": 2 })</pre>
+<pre class="out">[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    itens: [ { produto: 'Camiseta', qtd: 1 }, { produto: 'Caneca', qtd: 2 } ]
+  }
+]</pre>
+<p>Não há mensagem de erro porque o comando está sintaticamente correto. A correção é <code>{ itens: { $elemMatch: { produto: "Camiseta", qtd: 2 } } }</code>, que devolve lista vazia neste caso — a resposta honesta. Regra prática: <strong>duas condições no mesmo array = <code>$elemMatch</code></strong>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a lista de ids que cresce sem limite</strong>
+<p>Aqui não há erro no comando; há um desenho que vai falhar um dia. A lista de pedidos no documento do cliente cresce a cada compra:</p>
+<pre class="file" data-file="cresce.js">db.usuarios_com_pedidos.updateOne({ _id: 1 }, { $push: { pedidos: 10 } })</pre>
+<pre class="out">{ acknowledged: true, insertedId: null, matchedCount: 1, modifiedCount: 1, upsertedCount: 0 }</pre>
+<p>O comando funciona mil vezes. Na vez 200 mil, o documento passa de 16 MB e a gravação falha com <code>BSONObj size … is invalid</code>. Pior: antes disso, o documento já está grande e cada <code>$push</code> reescreve o array inteiro. Se a lista não tem limite natural, o desenho correto é o terceiro: <code>cliente_id</code> em cada pedido, mais índice.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida: qual desenho usar</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta que você faz</th><th>Desenho</th><th>Comando típico</th></tr>
+<tr><td>"Quais os itens deste pedido?"</td><td>Array de documentos embutido</td><td><code>db.pedidos.findOne({ _id: 1 })</code></td></tr>
+<tr><td>"Quais pedidos têm este produto?"</td><td>Array embutido + notação de ponto</td><td><code>find({ "itens.produto": "Camiseta" })</code></td></tr>
+<tr><td>"Quais pedidos têm este produto com esta quantidade?"</td><td>Array embutido + <code>$elemMatch</code></td><td><code>find({ itens: { $elemMatch: { … } } })</code></td></tr>
+<tr><td>"Quais os pedidos deste cliente?" (poucos)</td><td>Lista de ids no cliente</td><td><code>find({ _id: { $in: ids } })</code></td></tr>
+<tr><td>"Quais os pedidos deste cliente?" (muitos)</td><td><code>cliente_id</code> em cada pedido</td><td><code>find({ cliente_id: 1 })</code> + índice</td></tr>
+<tr><td>"Quantos pedidos cada cliente tem?"</td><td><code>cliente_id</code> + <code>$group</code></td><td><code>aggregate([{ $group: { … } }])</code></td></tr>
+<tr><td>"Quero a lista pronta por cliente"</td><td><code>cliente_id</code> + <code>$lookup</code></td><td><code>aggregate([{ $lookup: { … } }])</code></td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sinal</th><th>O que ele quer dizer</th><th>O que fazer</th></tr>
+<tr><td><code>stage: 'COLLSCAN'</code></td><td>o banco varreu a coleção inteira</td><td>criar índice no campo do filtro</td></tr>
+<tr><td><code>stage: 'IXSCAN'</code></td><td>o banco usou o índice</td><td>nada — é o que você quer</td></tr>
+<tr><td>Array com milhares de elementos</td><td>o documento está crescendo demais</td><td>virar coleção com <code>id</code> do pai</td></tr>
+<tr><td>Duas condições sobre o mesmo array</td><td>risco de casar em elementos diferentes</td><td><code>$elemMatch</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Como buscar os pedidos que têm um item com produto <code>"Camiseta"</code>?</p><label><input type="radio" name="q1"> <code>find({ itens: "Camiseta" })</code></label><label><input type="radio" name="q1"> <code>find({ produto: "Camiseta" })</code></label><label><input type="radio" name="q1"> <code>find({ "itens.produto": "Camiseta" })</code></label><label><input type="radio" name="q1"> <code>find({ itens.$produto: "Camiseta" })</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Para exigir que produto e quantidade estejam no <strong>mesmo</strong> item, o que usar?</p><label><input type="radio" name="q2"> dois campos no mesmo filtro, com ponto</label><label><input type="radio" name="q2"> <code>$elemMatch</code></label><label><input type="radio" name="q2"> <code>$in</code></label><label><input type="radio" name="q2"> <code>$group</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual desenho não tem limite de crescimento?</p><label><input type="radio" name="q3"> <code>cliente_id</code> em cada pedido</label><label><input type="radio" name="q3"> lista de ids no documento do cliente</label><label><input type="radio" name="q3"> array de pedidos embutido no cliente</label><label><input type="radio" name="q3"> todos os desenhos têm o mesmo limite</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos.find({ itens: { <input data-answer="$elemMatch">: { produto: "Caneca", qtd: { $gte: 2 } } } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Uma relação <strong>um para muitos</strong> liga um documento do lado "um" a vários do lado "muitos".</li>
+  <li>Há três desenhos: array embutido, lista de ids no lado "um" e <code>id</code> do pai em cada filho.</li>
+  <li>Array embutido serve para listas curtas e fechadas, lidas junto com o pai.</li>
+  <li>A notação de ponto (<code>"itens.produto"</code>) busca dentro de arrays de documentos e devolve o documento inteiro.</li>
+  <li>Duas condições sobre o mesmo elemento exigem <code>$elemMatch</code>; sem ele, o filtro pode casar em elementos diferentes.</li>
+  <li>A lista de ids no lado "um" custa duas consultas: ler a lista e usar <code>$in</code>.</li>
+  <li><code>cliente_id</code> em cada filho não tem limite de crescimento, mas só é rápido com <strong>índice</strong> no campo.</li>
+  <li><code>explain()</code> mostra <code>COLLSCAN</code> (varredura) ou <code>IXSCAN</code> (índice); índice ocupa espaço e pesa na escrita.</li>
+  <li><code>$lookup</code> monta a lista por cliente e <code>$unwind</code> abre o array para somar por item.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

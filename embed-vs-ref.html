@@ -141,6 +141,16 @@ loja> db.clientes.findOne({ _id: 1 })
 
 <p>Agora a tela do pedido precisa de duas leituras: uma no pedido, outra no cliente. Se a tela mostra uma lista de pedidos, é pior: uma leitura para os pedidos e mais uma para cada cliente diferente, ou uma agregação que junta tudo. Esse é o preço que você paga em consultas para não pagar em atualização.</p>
 
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo</th><th>Onde mora</th><th>O que guarda</th></tr>
+<tr><td><code>_id</code></td><td>no cliente</td><td>o identificador único do cadastro</td></tr>
+<tr><td><code>cliente_id</code></td><td>no pedido</td><td>o <code>_id</code> do cliente — a ligação</td></tr>
+<tr><td><code>nome</code>, <code>email</code>, <code>endereco</code></td><td>no cliente</td><td>os dados que mudam e são reutilizados</td></tr>
+<tr><td><code>status</code>, <code>total</code></td><td>no pedido</td><td>os dados que só existem naquele pedido</td></tr>
+</table>
+</div>
+
 <div class="trymongosh" data-goal="outre:cliente_id: 1[,\s}] semerro">
 <p class="try-task"><strong>Missão:</strong> a coleção <code>pedidos_ref</code> não existe no banco padrão do simulador, então o script a cria. A busca abaixo traz o pedido do cliente <code>2</code>: traga só o <strong>pedido do cliente 1</strong> e clique em Rodar.</p>
 <pre class="script" data-file="mongosh">db.pedidos_ref.drop();
