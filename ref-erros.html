@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Erros comuns do MongoDB — mensagem, causa e conserto | Guia MongoDB</title>
+<meta name="description" content="As mensagens de erro reais do MongoDB e do mongosh traduzidas: o que cada uma significa, por que aconteceu e como consertar. Com os erros silenciosos que não avisam.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Erros <span class="hl">comuns</span></h1>
+
+<p class="intro">A <strong>Ana</strong> digitou <code>$ggt</code> em vez de <code>$gt</code> e levou um <code>unknown operator</code> na cara. O susto é normal, mas a mensagem estava certa: o MongoDB recusou exatamente o que ela escreveu, e disse o nome. Aprendendo a ler essas mensagens, você resolve a maioria dos erros em segundos — e reconhece os poucos que <strong>não</strong> avisam nada, que são os perigosos. Esta página é a lista dos erros reais que aparecem em quem está começando, com a mensagem em inglês, a tradução, a causa e o conserto. Tudo copiado do MongoDB 8.0.4 e do <code>mongosh</code> 2.5.6 da Ana.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>As três partes de uma mensagem de erro e como ler cada uma.</li>
+  <li>Quem falou: o shell, o driver ou o servidor — a diferença entre <code>TypeError</code>, <code>BSONError</code> e <code>MongoServerError</code>.</li>
+  <li>Os erros de conexão e o que <code>ECONNREFUSED</code> quer dizer.</li>
+  <li>Os erros de operador (<code>unknown operator</code>, <code>must be an array</code>).</li>
+  <li>Os erros de escrita: <code>E11000</code>, <code>atomic operators</code>, documento grande demais.</li>
+  <li>Os erros de índice: <code>text index required</code> e <code>unable to find index</code>.</li>
+  <li>Os erros de agregação, incluindo o <code>_id</code> que o <code>$group</code> exige.</li>
+  <li>Os cinco erros <strong>silenciosos</strong>, que devolvem lista vazia em vez de mensagem.</li>
+  <li>Um roteiro de cinco passos para investigar um erro que você nunca viu.</li>
+</ul>
+</div>
+
+<hr>
+
+<h2>1. Toda mensagem de erro tem três partes</h2>
+
+<p>Antes das listas, o método. Uma mensagem de erro do MongoDB quase sempre segue o mesmo desenho: <strong>quem falou</strong>, <strong>o que esperava</strong> e <strong>o que recebeu</strong>. Se você ler nessa ordem, a solução aparece.</p>
+
+<pre class="file" data-file="errado.js">db.usuarios.insertOne({ _id: 4, nome: "Ana" })</pre>
+
+<pre class="term">loja> db.usuarios.insertOne({ _id: 4, nome: "Ana" })
+MongoServerError: E11000 duplicate key error collection: loja.usuarios index: nome_1 dup key: { nome: "Ana" }</pre>
+
+<dl class="anatomy">
+  <dt>MongoServerError:</dt><dd>o <strong>prefixo do erro</strong>, que diz quem falou. Aqui foi o servidor: o comando chegou, foi entendido e foi recusado por uma regra do banco. Se o prefixo fosse <code>TypeError</code>, teria sido o JavaScript do shell.</dd>
+  <dt>E11000</dt><dd>o <strong>código</strong> do erro, no formato de cinco dígitos. É o que você pesquisa na internet — muito mais útil do que a frase inteira.</dd>
+  <dt>duplicate key error</dt><dd>a <strong>frase-chave</strong>: "erro de chave duplicada". É a descrição curta do problema.</dd>
+  <dt>collection: loja.usuarios</dt><dd><strong>onde</strong> aconteceu, com banco e coleção. Sempre confira: erro em <code>lojaa.usuarios</code> significa que você está no banco errado.</dd>
+  <dt>index: nome_1</dt><dd><strong>qual índice</strong> foi violado. <code>_id_</code> é o identificador; qualquer outro nome é um índice que você ou alguém criou com <code>unique: true</code>.</dd>
+  <dt>dup key: { nome: "Ana" }</dt><dd>o <strong>valor culpado</strong>. Aqui: já existe um documento com <code>nome: "Ana"</code>, e o índice é único nesse campo.</dd>
+</dl>
+
+<p>Com essas seis informações, o conserto é óbvio: escolher outro nome, remover o índice único ou remover o documento antigo. Você não precisou de ajuda externa. Esse é o objetivo desta página: dar a você o hábito de <strong>ler</strong> antes de pesquisar.</p>
+
+<div class="tip">
+<strong>Erro em inglês não é obstáculo</strong>
+<p>As mensagens do MongoDB são curtas e usam vocabulário repetido: <em>must be</em> (tem de ser), <em>unknown</em> (desconhecido), <em>required</em> (obrigatório), <em>invalid</em> (inválido), <em>not found</em> (não encontrado), <em>too large</em> (grande demais), <em>non-numeric</em> (não numérico). Com essas oito expressões você entende quase tudo.</p>
+</div>
+
+<hr>
+
+<h2>2. A tabela mestra: as mensagens que você vai ver</h2>
+
+<p>Esta é a tabela de consulta. A coluna "quem falou" economiza tempo: erro do shell não se resolve mexendo no banco, e erro do servidor não se resolve com JavaScript. As mensagens estão no formato exato em que saíram.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem (início)</th><th>Quem falou</th><th>Causa</th><th>Conserto</th></tr>
+<tr><td><code>MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27999</code></td><td>shell</td><td>não há servidor naquela porta</td><td>subir o <code>mongod</code> ou corrigir a porta</td></tr>
+<tr><td><code>TypeError: db.usuarios.finde is not a function</code></td><td>shell (JavaScript)</td><td>nome de método errado</td><td>corrigir o nome; nada foi enviado</td></tr>
+<tr><td><code>MongoshInvalidInputError: [COMMON-10001] Missing required argument</code></td><td>shell</td><td>faltou argumento obrigatório</td><td>passar o documento ou o filtro</td></tr>
+<tr><td><code>MongoshInvalidInputError: [COMMON-10001] 'collection' is not a valid argument for "show".</code></td><td>shell</td><td><code>show</code> com argumento no singular</td><td>usar <code>show collections</code></td></tr>
+<tr><td><code>MongoshInvalidInputError: [COMMON-10001] "2024-13-01" is not a valid ISODate</code></td><td>shell</td><td>data impossível (mês 13)</td><td>usar data ISO válida</td></tr>
+<tr><td><code>BSONError: input must be a 24 character hex string</code></td><td>shell (BSON)</td><td><code>ObjectId</code> com texto inválido</td><td>usar 24 caracteres hexadecimais</td></tr>
+<tr><td><code>BSONError: 49,90 not a valid Decimal128 string</code></td><td>shell (BSON)</td><td>vírgula decimal</td><td>usar ponto: <code>"49.90"</code></td></tr>
+<tr><td><code>MongoServerError: unknown operator: $ggt</code></td><td>servidor</td><td>nome de operador errado</td><td>corrigir para <code>$gt</code></td></tr>
+<tr><td><code>MongoServerError: unknown top level operator: $set</code></td><td>servidor</td><td>operador de atualização dentro do <code>find</code></td><td>usar <code>updateOne</code></td></tr>
+<tr><td><code>MongoServerError: $and argument must be an array</code></td><td>servidor</td><td><code>$and</code> com objeto em vez de lista</td><td>colchetes: <code>$and: [ … ]</code></td></tr>
+<tr><td><code>MongoServerError: $or argument must be an array</code></td><td>servidor</td><td>idem para <code>$or</code></td><td>colchetes</td></tr>
+<tr><td><code>MongoServerError: $nor argument must be an array</code></td><td>servidor</td><td>idem para <code>$nor</code></td><td>colchetes</td></tr>
+<tr><td><code>MongoServerError: $not argument must be a regex or an object</code></td><td>servidor</td><td><code>$not</code> recebeu valor solto</td><td><code>$not: { $gt: 5 }</code></td></tr>
+<tr><td><code>MongoServerError: $in needs an array</code></td><td>servidor</td><td><code>$in</code> com valor solto</td><td><code>$in: [ "Ana" ]</code></td></tr>
+<tr><td><code>MongoServerError: E11000 duplicate key error</code></td><td>servidor</td><td>valor repetido em campo único</td><td>outro valor, ou <code>_id</code> novo</td></tr>
+<tr><td><code>MongoInvalidArgumentError: Update document requires atomic operators</code></td><td>driver</td><td>update sem <code>$set</code> e amigos</td><td>usar <code>{ $set: { … } }</code></td></tr>
+<tr><td><code>MongoServerError: Cannot apply $inc to a value of non-numeric type</code></td><td>servidor</td><td><code>$inc</code> em campo de texto</td><td><code>$set</code>, ou corrigir o dado</td></tr>
+<tr><td><code>MongoServerError: object to insert too large. size in bytes: 16777242</code></td><td>servidor</td><td>documento passou de 16 MB</td><td>dividir; usar GridFS para arquivo</td></tr>
+<tr><td><code>MongoServerError: index not found with name [nao_existe]</code></td><td>servidor</td><td>índice não existe</td><td>conferir com <code>getIndexes()</code></td></tr>
+<tr><td><code>MongoServerError: text index required for $text query</code></td><td>servidor</td><td><code>$text</code> sem índice de texto</td><td><code>createIndex({ campo: "text" })</code></td></tr>
+<tr><td><code>MongoServerError: unable to find index for $geoNear query</code></td><td>servidor</td><td>busca por distância sem <code>2dsphere</code></td><td><code>createIndex({ local: "2dsphere" })</code></td></tr>
+<tr><td><code>MongoServerError: positional operator '.$' couldn't find a matching element</code></td><td>servidor</td><td>projeção com <code>$</code> e filtro sem array</td><td>filtrar por dentro do array</td></tr>
+<tr><td><code>MongoServerError: a group specification must include an _id</code></td><td>servidor</td><td><code>$group</code> sem <code>_id</code></td><td><code>{ _id: null, … }</code></td></tr>
+<tr><td><code>MongoServerError: Enumeration value 'bad' for field 'explain.verbosity'</code></td><td>servidor</td><td>verbosidade inválida no <code>explain</code></td><td><code>"queryPlanner"</code>, <code>"executionStats"</code> ou <code>"allPlansExecution"</code></td></tr>
+<tr><td><code>MongoServerError: no such command: 'lsid'</code></td><td>servidor</td><td>comando vazio (<code>db.runCommand({})</code>)</td><td>passar um comando de verdade</td></tr>
+<tr><td><code>MongoServerError: not running with --replSet</code></td><td>servidor</td><td>comando de cluster em servidor sozinho</td><td>configurar replica set (servidor real)</td></tr>
+<tr><td><code>MongoServerError: Regular expression is invalid: missing closing parenthesis</code></td><td>servidor</td><td>regex mal fechada</td><td>fechar o parêntese</td></tr>
+</table>
+</div>
+
+<p>Guarde a tabela para consulta e leia as seções seguintes para entender as famílias. A ordem vai da camada mais externa (conexão) para a mais interna (dados), que é a ordem em que vale investigar um problema: primeiro "estou conectado?", depois "meu comando é válido?", depois "meu filtro faz sentido?".</p>
+
+<hr>
+
+<h2>3. Erros de conexão: o servidor não está lá</h2>
+
+<p>O erro mais comum de todos não é do MongoDB: é do computador, dizendo que ninguém está atendendo na porta. Quem abre o <code>mongosh</code> contra uma porta em que o servidor não está rodando vê:</p>
+
+<div class="cenario">
+<strong>MongoNetworkError: connect ECONNREFUSED</strong>
+<pre class="file" data-file="errado.js">mongosh --port 27999</pre>
+<pre class="out">MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27999</pre>
+<p><em>ECONNREFUSED</em> é "conexão recusada". Não é senha errada, não é banco corrompido: é a máquina respondendo "não tem nada escutando nesta porta". As causas, em ordem de frequência: o <code>mongod</code> não foi iniciado; foi iniciado em <strong>outra</strong> porta; ou escuta em outro endereço (por exemplo, só em uma interface de rede). O conserto é do lado do servidor — nenhum comando do <code>mongosh</code> resolve. Confira com <code>ps</code> se o processo está rodando e em que porta; a aula <a href="mongod.html">O mongod</a> mostra como subir.</p>
+</div>
+
+<p>Uma variação do mesmo problema aparece quando o servidor <strong>cai no meio da sessão</strong>: o shell responde <code>MongoNetworkError: connection 5 to 127.0.0.1:27034 closed</code>. Aí o problema não é a porta: é o processo que morreu. Vale olhar o log do <code>mongod</code> — ele registra o motivo (falta de disco, memória, desligamento).</p>
+
+<div class="note">
+<strong>Nunca cole a string de conexão de produção num exemplo</strong>
+<p>Erros de conexão costumam vir com a URL completa do servidor, incluindo usuário e senha. Ao pedir ajuda em fórum, apague a parte da senha: <code>mongodb://usuario:****@host:27017</code>. É o tipo de dado que vaza sem ninguém perceber.</p>
+</div>
+
+<hr>
+
+<h2>4. Erros do shell: o comando nem saiu do seu computador</h2>
+
+<p>Três prefixos aparecem antes de qualquer coisa chegar ao servidor. Reconhecê-los economiza tempo, porque o problema está no texto que você digitou, não no banco.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Prefixo</th><th>Quem falou</th><th>Significa</th><th>Onde procurar</th></tr>
+<tr><td><code>TypeError</code></td><td>JavaScript do shell</td><td>você chamou algo que não existe ou usou valor de tipo errado</td><td>nome do método, parênteses, variável</td></tr>
+<tr><td><code>MongoshInvalidInputError</code></td><td>o próprio <code>mongosh</code></td><td>o shell reconheceu o comando, mas os argumentos não servem</td><td>a lista de argumentos aceitos</td></tr>
+<tr><td><code>BSONError</code></td><td>a biblioteca BSON</td><td>o valor não pôde virar um tipo BSON</td><td>formato do <code>ObjectId</code>, da data, do decimal</td></tr>
+</table>
+</div>
+
+<div class="cenario">
+<strong>TypeError: … is not a function</strong>
+<p>O caso clássico de nome errado, já visto na página de comandos, mas com um detalhe novo: o erro é imediato porque nada foi enviado.</p>
+<pre class="file" data-file="errado.js">db.usuarios.finde()</pre>
+<pre class="out">TypeError: db.usuarios.finde is not a function</pre>
+<p><em>is not a function</em> é "não é uma função". O conserto é o nome certo. O que importa saber: se a mensagem é <code>TypeError</code>, o servidor <strong>não</strong> viu o comando. Portanto não há nada quebrado no banco, e reiniciar o serviço não vai ajudar.</p>
+</div>
+
+<div class="cenario">
+<strong>MongoshInvalidInputError: faltou argumento</strong>
+<p>Chamar um método que exige documento sem passar nada:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.insertOne()</pre>
+<pre class="out">MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Collection.insertOne)</pre>
+<p><em>Missing required argument at position 0</em> é "falta o argumento obrigatório na posição 0" — ou seja, o primeiro. O parêntese no fim diz onde: <code>Collection.insertOne</code>. O conserto é passar o documento: <code>db.usuarios.insertOne({ nome: "Zeca" })</code>. Esse formato de mensagem vale para quase todos os métodos do shell: ele diz a posição e o método.</p>
+</div>
+
+<div class="cenario">
+<strong>BSONError: o valor não vira tipo</strong>
+<p>Dois exemplos de formatos que o BSON não aceita:</p>
+<pre class="file" data-file="errado3.js">ObjectId("abc")
+NumberDecimal("49,90")</pre>
+<pre class="out">BSONError: input must be a 24 character hex string, 12 byte Uint8Array, or an integer
+BSONError: 49,90 not a valid Decimal128 string</pre>
+<p>A primeira exige 24 caracteres hexadecimais; a segunda aponta a vírgula. Nenhuma das duas chegou ao servidor. São erros de <strong>conversão</strong>, e a mensagem sempre mostra o formato aceito — vale ler até o fim, porque a lista de alternativas costuma ter a resposta. Os detalhes de cada tipo estão em <a href="ref-tipos.html">Tipos BSON</a>.</p>
+</div>
+
+<hr>
+
+<h2>5. Operador desconhecido e lista que não é lista</h2>
+
+<p>Esta é a família mais numerosa. Todas as mensagens dizem o nome do operador culpado, o que torna o conserto quase mecânico — desde que você saiba onde procurar o nome certo: <a href="ref-operadores.html">Todos os Operadores</a>.</p>
+
+<div class="cenario">
+<strong>unknown operator: $ggt</strong>
+<p>Uma letra a mais. O servidor recebe, não reconhece e recusa:</p>
+<pre class="file" data-file="errado4.js">db.usuarios.find({ idade: { $ggt: 28 } })</pre>
+<pre class="out">MongoServerError: unknown operator: $ggt</pre>
+<p><em>unknown operator</em> é "operador desconhecido". A mensagem traz o nome <strong>exato</strong> que você escreveu, com cifrão — então dá para comparar letra por letra com a tabela. Cuidado: o MongoDB não sugere o operador parecido. Um <code>g</code> a mais e ele simplesmente não sabe o que fazer.</p>
+</div>
+
+<div class="cenario">
+<strong>unknown top level operator: $set</strong>
+<p>Operador certo, lugar errado. Aqui a mensagem é longa e assusta, mas a primeira frase resolve:</p>
+<pre class="file" data-file="errado5.js">db.usuarios.find({ $set: { nome: "X" } })</pre>
+<pre class="out">MongoServerError: unknown top level operator: $set. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.</pre>
+<p><em>unknown top level operator</em> é "operador desconhecido no nível de cima" — no nível do filtro, não dentro de um campo. O <code>$set</code> é de <strong>atualização</strong>, não de busca. A dica final (<code>$getField</code>) vale para o caso raro de um campo cujo nome começa com cifrão; ignore-a se o seu caso é só "quero atualizar". O conserto é trocar de método: <code>db.usuarios.updateOne({ _id: 1 }, { $set: { nome: "X" } })</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>… argument must be an array</strong>
+<p>Quatro operadores diferentes, a mesma causa: falta colchete. As mensagens mudam só no nome:</p>
+<pre class="file" data-file="errado6.js">db.usuarios.find({ $and: { idade: 28 } })
+db.usuarios.find({ $or: { idade: 28 } })
+db.usuarios.find({ $nor: "x" })
+db.usuarios.find({ nome: { $in: "Ana" } })</pre>
+<pre class="out">MongoServerError: $and argument must be an array
+MongoServerError: $or argument must be an array
+MongoServerError: $nor argument must be an array
+MongoServerError: $in needs an array</pre>
+<p><em>must be an array</em> / <em>needs an array</em> = "tem de ser uma lista". Conserto em todos: <code>$and: [ { idade: 28 } ]</code>, <code>$or: [ { idade: 28 } ]</code>, <code>$nor: [ { idade: 28 } ]</code>, <code>$in: [ "Ana" ]</code>. Repare que <code>$nor</code> recusou até uma string: o que ele quer é uma lista de <strong>filtros</strong>, cada um um objeto.</p>
+</div>
+
+<div class="cenario">
+<strong>$not argument must be a regex or an object</strong>
+<p><code>$not</code> é o único que não quer lista: quer um operador ou uma regex, dentro do campo.</p>
+<pre class="file" data-file="errado7.js">db.usuarios.find({ idade: { $not: 28 } })</pre>
+<pre class="out">MongoServerError: $not argument must be a regex or an object</pre>
+<p><em>must be a regex or an object</em> é "tem de ser uma expressão regular ou um objeto". O conserto é embrulhar o valor num operador: <code>{ idade: { $not: { $eq: 28 } } }</code> — ou usar a forma mais simples e legível, <code>{ idade: { $ne: 28 } }</code>.</p>
+</div>
+
+<hr>
+
+<h2>6. Erros de escrita: quando a gravação é recusada</h2>
+
+<p>Escrever é onde o banco mais protege os dados, e por isso onde há mais regras. Três mensagens cobrem quase todo o território.</p>
+
+<div class="cenario">
+<strong>E11000 duplicate key error</strong>
+<p>O erro mais famoso do MongoDB. Duas versões reais, uma no <code>_id</code> e outra num índice único de campo:</p>
+<pre class="file" data-file="errado8.js">db.usuarios.insertOne({ _id: 1, nome: "Zeca" })</pre>
+<pre class="out">MongoServerError: E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }</pre>
+<pre class="file" data-file="certo8.js">db.usuarios.createIndex({ nome: 1 }, { unique: true })
+db.usuarios.insertOne({ _id: 4, nome: "Ana" })</pre>
+<pre class="out">nome_1
+MongoServerError: E11000 duplicate key error collection: loja.usuarios index: nome_1 dup key: { nome: "Ana" }</pre>
+<p><em>duplicate key</em> é "chave duplicada". O <code>index: _id_</code> é o identificador que você mesmo escolheu; o <code>index: nome_1</code> é o índice único criado na linha de cima. O conserto depende da intenção: se o campo <strong>deve</strong> ser único, o erro é o comportamento correto e você precisa de outro valor; se não deve, o índice está errado e deve ser removido com <code>dropIndex</code>. Detalhe importante: <code>updateOne</code> também pode dar E11000, quando o novo valor colide com outro documento.</p>
+</div>
+
+<div class="cenario">
+<strong>Update document requires atomic operators</strong>
+<p>Tentar "sobrescrever" com um documento simples, sem operador. A mensagem vem do driver, com prefixo <code>MongoInvalidArgumentError</code>:</p>
+<pre class="file" data-file="errado9.js">db.usuarios.updateOne({ nome: "Ana" }, { nome: "X" })</pre>
+<pre class="out">MongoInvalidArgumentError: Update document requires atomic operators</pre>
+<p><em>requires atomic operators</em> é "exige operadores atômicos" — as palavras <code>$set</code>, <code>$inc</code>, <code>$unset</code> e companhia. O MongoDB não aceita "troque o documento por este" no <code>updateOne</code>, porque isso apagaria silenciosamente todos os campos não listados. Para substituir o documento inteiro existe método próprio: <code>replaceOne</code>. O conserto, na dúvida, é <code>{ $set: { nome: "X" } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>object to insert too large</strong>
+<p>Tentando gravar um texto de 16 MB (o resultado é medido em bytes, com o resto do documento):</p>
+<pre class="file" data-file="errado10.js">db.usuarios.insertOne({ _id: 99, texto: "x".repeat(16 * 1024 * 1024) })</pre>
+<pre class="out">MongoServerError: object to insert too large. size in bytes: 16777242, max size: 16777216</pre>
+<p><em>too large</em> é "grande demais". O limite de 16 MB (16.777.216 bytes) é do <strong>documento</strong>, não do banco: você pode ter milhões de documentos de 15 MB. O conserto depende do caso: dividir em documentos menores, guardar só o endereço do arquivo, ou usar <strong>GridFS</strong>, que fatia o arquivo em pedaços de 255 KB automaticamente. A aula <a href="gridfs.html">GridFS</a> mostra o caminho.</p>
+</div>
+
+<hr>
+
+<h2>7. Erros de índice: buscas que exigem preparo</h2>
+
+<p>Diferente de uma busca comum, que fica lenta mas funciona, três tipos de busca <strong>não rodam</strong> sem o índice certo. A mensagem de cada uma diz exatamente o que falta.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Busca</th><th>Mensagem</th><th>Índice que falta</th></tr>
+<tr><td><code>$text</code></td><td><code>text index required for $text query</code></td><td><code>createIndex({ campo: "text" })</code></td></tr>
+<tr><td><code>$near</code> / <code>$geoWithin</code></td><td><code>unable to find index for $geoNear query</code></td><td><code>createIndex({ campo: "2dsphere" })</code></td></tr>
+<tr><td>remover índice</td><td><code>index not found with name [nao_existe]</code></td><td>nome certo, visto em <code>getIndexes()</code></td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.usuarios.find({ $text: { $search: "Ana" } })
+MongoServerError: text index required for $text query
+loja> db.usuarios.createIndex({ nome: "text" })
+nome_text
+loja> db.usuarios.find({ $text: { $search: "bruno" } }, { nome: 1, _id: 0 })
+[ { nome: 'Bruno' } ]</pre>
+
+<p>A primeira linha é o erro; as duas seguintes mostram o conserto aplicado. Note que o nome do índice criado é gerado pelo MongoDB: <code>nome_text</code>, no padrão <code>campo_tipo</code>. É esse nome que você usa no <code>dropIndex</code>. A mensagem <code>index not found with name [nao_existe]</code> aparece justamente quando o nome está errado — a lista entre colchetes é o que você digitou, não o que existe.</p>
+
+<div class="cenario">
+<strong>unable to find index for $geoNear query</strong>
+<p>A versão geoespacial do problema, com uma mensagem de várias linhas:</p>
+<pre class="file" data-file="errado11.js">db.pontos.find({ local: { $near: { $geometry: { type: "Point", coordinates: [ -46.64, -23.55 ] }, $maxDistance: 5000 } } })</pre>
+<pre class="out">MongoServerError: error processing query: ns=loja.pontosTree: GEONEAR  field=local maxdist=5000 isNearSphere=0
+Sort: {}
+Proj: {}
+ planner returned error :: caused by :: unable to find index for $geoNear query</pre>
+<p>Só a <strong>última</strong> linha importa: <em>unable to find index</em> é "não consegui achar índice". As linhas do meio são o plano que o servidor tentou montar — úteis para quem depura o MongoDB, ruído para quem está começando. Conserto: <code>db.pontos.createIndex({ local: "2dsphere" })</code>.</p>
+</div>
+
+<hr>
+
+<h2>8. Erros de agregação</h2>
+
+<p>O <code>aggregate()</code> tem regras próprias, e as mensagens são curtas. Duas delas aparecem já no primeiro dia de uso.</p>
+
+<div class="cenario">
+<strong>a group specification must include an _id</strong>
+<p>O estágio <code>$group</code> é obrigado a ter <code>_id</code> — é ele que define "agrupar por quê":</p>
+<pre class="file" data-file="errado12.js">db.usuarios.aggregate([ { $group: { total: { $sum: 1 } } } ])</pre>
+<pre class="out">MongoServerError: a group specification must include an _id</pre>
+<p><em>must include an _id</em> é "tem de incluir um <code>_id</code>". O conserto, para contar o total geral, é usar <code>_id: null</code> — que significa "todos no mesmo grupo": <code>{ $group: { _id: null, total: { $sum: 1 } } }</code>. Esse é um dos poucos lugares em que <code>null</code> é intencional e correto.</p>
+</div>
+
+<div class="cenario">
+<strong>Enumeration value 'bad' for field 'explain.verbosity'</strong>
+<p>O <code>explain()</code> aceita três valores de detalhe, e o servidor recusa qualquer outro:</p>
+<pre class="file" data-file="errado13.js">db.usuarios.find().explain("bad")</pre>
+<pre class="out">MongoServerError: Enumeration value 'bad' for field 'explain.verbosity' is not a valid value.</pre>
+<p><em>Enumeration value</em> é "valor de enumeração" — um campo que só aceita opções fixas. Os válidos: <code>"queryPlanner"</code> (o padrão), <code>"executionStats"</code> (com tempos e contagens) e <code>"allPlansExecution"</code> (todos os planos). O conserto é escolher um destes; a mensagem não lista as opções, então esta é uma que vale decorar.</p>
+</div>
+
+<div class="cenario">
+<strong>no such command: 'lsid'</strong>
+<p>Curiosa e fácil de provocar: <code>db.runCommand({})</code> com objeto vazio.</p>
+<pre class="file" data-file="errado14.js">db.runCommand({})</pre>
+<pre class="out">MongoServerError: no such command: 'lsid'</pre>
+<p><em>no such command</em> é "não existe esse comando". O <code>'lsid'</code> aparece porque o driver acrescenta um campo de sessão ao comando, e sem o campo principal o servidor leu o primeiro que encontrou. O conserto é mandar um comando de verdade: <code>db.runCommand({ ping: 1 })</code>. Mensagem estranha não quer dizer problema grave.</p>
+</div>
+
+<hr>
+
+<h2>9. Os erros silenciosos: quando não há mensagem</h2>
+
+<p>Esta é a seção mais importante da página. O MongoDB <strong>não</strong> reclama de várias coisas que, na cabeça de quem está começando, deveriam ser erro. O resultado é uma lista vazia, e lista vazia parece "não tem dado".</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O que você fez</th><th>O que esperava</th><th>O que acontece</th><th>Como descobrir</th></tr>
+<tr><td>nome de coleção errado (<code>db.usuario</code>)</td><td>erro "coleção não existe"</td><td>lista vazia</td><td><code>show collections</code></td></tr>
+<tr><td><code>{ idade: "28" }</code> com campo numérico</td><td>converter e achar</td><td>lista vazia</td><td><code>$type</code></td></tr>
+<tr><td><code>$set: {}</code> vazio</td><td>erro</td><td>relatório com <code>modifiedCount: 0</code></td><td>contar campos do objeto</td></tr>
+<tr><td><code>$elemMatch</code> em campo que não é array</td><td>erro</td><td>lista vazia</td><td><code>$type: "array"</code></td></tr>
+<tr><td><code>$type: "array"</code> esperando "só listas"</td><td>só listas</td><td>também casa lista de strings com <code>$type: "string"</code></td><td>ler a saída com atenção</td></tr>
+<tr><td>campo ausente comparado com <code>null</code></td><td>só nulos</td><td>traz nulos <strong>e</strong> ausentes</td><td><code>$exists: false</code></td></tr>
+<tr><td><code>sort().limit()</code> na ordem trocada</td><td>os 2 maiores</td><td>2 quaisquer, depois ordenados</td><td><code>explain()</code></td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $set: {} })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 0,
+  upsertedCount: 0
+}
+loja> db.usuarios.find({ idade: { $elemMatch: { $gt: 5 } } })
+« nenhuma linha: $elemMatch em campo que não é array não dá erro, só não casa</pre>
+
+<p>O primeiro caso é o mais enganoso: <code>$set</code> com objeto vazio <strong>não</strong> é recusado. O comando "funciona", casa um documento e não muda nada, com <code>modifiedCount: 0</code>. Se você monta o objeto de atualização dinamicamente (num programa), esse cenário acontece quando todos os campos ficam vazios — e o relatório parece sucesso. Vale checar o objeto antes de enviar.</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Ana'">
+<p class="try-task"><strong>Missão:</strong> este é o erro silencioso da primeira linha da tabela: o comando abaixo procura <code>idade</code> como <em>texto</em> e devolve vazio, sem mensagem. Corrija o tipo e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ idade: "28" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ idade: 28 })</pre>
+</div>
+
+<div class="tip">
+<strong>O teste de três perguntas</strong>
+<p>Antes de procurar erro no código, responda: (1) estou no banco certo? (2) a coleção tem esse nome? (3) algum documento tem esse campo com esse tipo? Três <code>find()</code> respondem: <code>db.getName()</code>, <code>db.getCollectionNames()</code> e <code>db.colecao.findOne()</code>. Na maioria esmagadora das vezes, o "erro" morre em uma dessas três.</p>
+</div>
+
+<hr>
+
+<h2>10. Um erro que você nunca viu: roteiro de cinco passos</h2>
+
+<p>Nenhuma tabela cobre tudo. Quando aparecer algo novo, siga esta ordem — ela vai da causa mais provável para a menos provável, e evita o desperdício de reiniciar serviço antes de ler a mensagem.</p>
+
+<ol>
+  <li><strong>Leia a mensagem inteira.</strong> Copie e separe as partes: prefixo, código, frase-chave, lugar, valor. É comum a resposta estar na última linha (como no <code>$geoNear</code>).</li>
+  <li><strong>Identifique quem falou.</strong> <code>TypeError</code> e <code>BSONError</code> são do seu lado; <code>MongoServerError</code> é do servidor. Isso decide onde procurar.</li>
+  <li><strong>Reduza ao mínimo.</strong> Tire projeção, <code>sort</code>, <code>limit</code> e deixe só o filtro. Se funcionar, o problema está no que você tirou. Se não, está no filtro.</li>
+  <li><strong>Troque o dado por um que você sabe que existe.</strong> <code>find({ _id: 1 })</code> funciona? Então a coleção e a conexão estão boas, e o problema é o critério.</li>
+  <li><strong>Pesquise pelo código, não pela frase.</strong> "E11000" acha resposta em segundos; a frase inteira em inglês, quase nunca. Para erros sem código, pesquise pelo nome do operador.</li>
+</ol>
+
+<p>Um exemplo de como isso funciona na prática. Suponha que a Ana receba <code>MongoServerError: unknown operator: $elematch</code>. Passo 1: o operador é <code>$elematch</code> — com "a" minúsculo. Passo 2: é do servidor, então o comando chegou. Passo 3 e 4 não são necessários: a causa está no nome. Passo 5: na tabela de operadores, o nome certo é <code>$elemMatch</code>, com M maiúsculo. O MongoDB diferencia maiúsculas de minúsculas <strong>em tudo</strong> — nome de operador, nome de campo, nome de coleção.</p>
+
+<hr>
+
+<h2>11. Erros por API e por linguagem</h2>
+
+<p>Quem sai do <code>mongosh</code> e vai programar em Node, Python ou Java encontra os mesmos erros do servidor, mas com nomes diferentes na camada do driver. Vale reconhecer a tradução, porque a mensagem do servidor continua lá dentro.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No <code>mongosh</code></th><th>No driver Node (MongoDB 6)</th><th>Observação</th></tr>
+<tr><td><code>MongoServerError</code></td><td><code>MongoServerError</code></td><td>mesmo nome; traga <code>err.code</code> para o log</td></tr>
+<tr><td><code>MongoInvalidArgumentError</code></td><td><code>MongoInvalidArgumentError</code></td><td>erro de argumento, antes de enviar</td></tr>
+<tr><td><code>MongoNetworkError</code></td><td><code>MongoNetworkError</code></td><td>quase sempre configuração de URL ou servidor parado</td></tr>
+<tr><td><code>TypeError</code> do shell</td><td><code>TypeError</code> do Node</td><td>erro de JavaScript puro, igual em qualquer programa</td></tr>
+<tr><td><code>BSONError</code></td><td><code>BSONError</code></td><td>vem da biblioteca <code>bson</code>, usada pelos dois</td></tr>
+</table>
+</div>
+
+<p>O que muda de verdade é a <strong>pilha de erro</strong>. No programa, você recebe um objeto com <code>name</code>, <code>message</code>, <code>code</code> e <code>stack</code>; o <code>mongosh</code> mostra só as duas primeiras. Em produção, registre <code>err.code</code> e <code>err.message</code> no log — sem isso, o E11000 vira "erro inesperado" e ninguém sabe o que aconteceu. Programas que usam Mongoose acrescentam ainda a camada de validação do schema, que veremos em <a href="ref-mongoose.html">Mongoose</a>.</p>
+
+<hr>
+
+<h2>12. Os cinco erros que não são erros</h2>
+
+<p>Fechando, cinco mensagens que assustam e não são problema. Reconhecê-las evita uma hora de investigação inútil.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você vê</th><th>Não é erro porque</th><th>O que fazer</th></tr>
+<tr><td><code>{ acknowledged: true, modifiedCount: 0 }</code></td><td>o comando funcionou, mas nada mudou (valor já era aquele)</td><td>nada; é informação</td></tr>
+<tr><td><code>Warning: NumberLong: specifying a number as argument is deprecated</code></td><td>aviso de precisão, não falha</td><td>passar string: <code>NumberLong("10")</code></td></tr>
+<tr><td><code>Warning: NumberDecimal: specifying a number as argument is deprecated</code></td><td>idem</td><td>passar string: <code>NumberDecimal("49.90")</code></td></tr>
+<tr><td><code>not running with --replSet</code></td><td>o servidor é único, e o comando é de cluster</td><td>usar em replica set, não aqui</td></tr>
+<tr><td><code>Type "it" for more</code></td><td>o cursor tem mais resultados</td><td>digitar <code>it</code> ou usar <code>limit()</code></td></tr>
+</table>
+</div>
+
+<p>Os dois avisos de <code>NumberLong</code> e <code>NumberDecimal</code> merecem atenção especial porque <strong>aparecem e o programa segue</strong>. Eles são o driver dizendo "você passou um número onde eu esperava texto, e eu posso ter perdido precisão no caminho". Você viu na página de tipos que <code>NumberLong("12,5")</code> devolve <code>Long('12')</code> — o aviso é a única pista de que algo se perdeu. Em código de produção, trate aviso como erro: corrija a chamada.</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Bruno'">
+<p class="try-task"><strong>Missão:</strong> o comando abaixo tem um operador que não existe (<code>$ggt</code>) e por isso não devolve nada. Corrija o nome para trazer quem tem idade <strong>maior ou igual a 28</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ idade: { $ggt: 28 } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ idade: { $gte: 28 } })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que significa <code>MongoNetworkError: connect ECONNREFUSED</code>?</p><label><input type="radio" name="q1"> a senha está errada</label><label><input type="radio" name="q1"> o documento é grande demais</label><label><input type="radio" name="q1"> não há servidor escutando naquela porta</label><label><input type="radio" name="q1"> o índice não existe</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. <code>db.usuarios.find({ $or: { idade: 28 } })</code> devolveu <code>$or argument must be an array</code>. Qual é o conserto?</p><label><input type="radio" name="q2"> trocar <code>$or</code> por <code>$and</code></label><label><input type="radio" name="q2"> pôr a condição entre colchetes: <code>$or: [ { idade: 28 } ]</code></label><label><input type="radio" name="q2"> usar <code>findOne()</code></label><label><input type="radio" name="q2"> reiniciar o <code>mongod</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual destes erros <strong>não</strong> gera mensagem nenhuma?</p><label><input type="radio" name="q3"> procurar <code>{ idade: "28" }</code> num campo numérico</label><label><input type="radio" name="q3"> <code>$and</code> sem colchetes</label><label><input type="radio" name="q3"> <code>$inc</code> em campo de texto</label><label><input type="radio" name="q3"> documento maior que 16 MB</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.find({ <input data-answer="$and">: [ { cidade: "São Paulo" }, { idade: 28 } ] })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Toda mensagem tem três partes: <strong>quem falou</strong> (o prefixo), <strong>o que esperava</strong> e <strong>o que recebeu</strong>.</li>
+  <li><code>TypeError</code>, <code>MongoshInvalidInputError</code> e <code>BSONError</code> acontecem no seu computador: nada chegou ao banco.</li>
+  <li><code>MongoServerError</code> é do servidor: o comando chegou e foi recusado por uma regra.</li>
+  <li><code>ECONNREFUSED</code> é porta sem servidor; não se resolve no <code>mongosh</code>.</li>
+  <li><code>unknown operator</code> traz o nome errado; <code>must be an array</code> pede colchetes; <code>unknown top level operator</code> é operador no método errado.</li>
+  <li><code>E11000</code> é chave duplicada: diz a coleção, o índice e o valor culpado.</li>
+  <li>Documento tem limite de 16 MB (<code>object to insert too large</code>); arquivo grande vai em GridFS.</li>
+  <li><code>$text</code> exige índice de texto, busca por distância exige <code>2dsphere</code>.</li>
+  <li>Os piores erros não têm mensagem: coleção com nome errado, tipo errado, <code>$set</code> vazio. Investigue com <code>db.getName()</code>, <code>getCollectionNames()</code> e <code>$type</code>.</li>
+  <li>Pesquise pelo <strong>código</strong> do erro (E11000), não pela frase inteira.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
