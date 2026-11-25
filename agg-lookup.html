@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $lookup — juntando duas coleções | Guia MongoDB</title>
+<meta name="description" content="O estágio $lookup do MongoDB para quem nunca fez junção: from, localField, foreignField, as, o resultado em array, $unwind para achatar, a forma com pipeline e o custo real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$lookup</span></h1>
+
+<p class="intro">O caderno de pedidos da <strong>Ana</strong> tem o nome do produto e o preço do dia da venda. O catálogo de produtos tem o preço de hoje, o estoque e a categoria. As duas informações moram em coleções diferentes — e a pergunta que ela precisa responder, <em>"o produto deste pedido ainda tem em estoque?"</em>, só se responde olhando as duas. No mundo dos bancos de dados, juntar informação de duas coleções se chama <strong>junção</strong>; no MongoDB, quem faz isso dentro do pipeline é o <code>$lookup</code> ("look up" = procurar, consultar). Ele é o estágio mais poderoso da agregação e também o mais mal compreendido: não é um <em>JOIN</em> de banco relacional, é uma <strong>segunda consulta</strong> que acontece para cada documento.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que os dados ficam separados em coleções e o que é uma junção.</li>
+  <li>A anatomia do <code>$lookup</code>: <code>from</code>, <code>localField</code>, <code>foreignField</code> e <code>as</code>.</li>
+  <li>Por que o resultado sempre vem dentro de um <strong>array</strong> — mesmo quando achou um só documento.</li>
+  <li>O que significa o <code>[]</code> vazio e as quatro causas de não achar nada.</li>
+  <li>Como achatar o resultado com <code>$unwind</code> e com <code>$arrayElemAt</code>.</li>
+  <li>A forma avançada, com <code>let</code>, <code>$$</code> e um pipeline dentro do <code>$lookup</code>.</li>
+  <li>Como usar os campos trazidos na conta: total recalculado com o preço do catálogo.</li>
+  <li>Os erros reais: <code>'as'</code> faltando, <code>from</code> faltando e a mistura silenciosa de <code>localField</code> com <code>pipeline</code>.</li>
+  <li>O custo: é uma consulta por documento, precisa de índice e não substitui um JOIN de verdade.</li>
+  <li>As três formas de juntar: <code>$lookup</code>, <code>populate()</code> do Mongoose e duas consultas na mão.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, com o banco <code>loja</code> e o <code>mongosh</code> na máquina fictícia da Ana (<code>ana@notebook</code>). As caixas "Experimente" usam o simulador do guia, que ainda <strong>não executa o <code>$lookup</code></strong>: nelas você treina os estágios que andam junto dele (agrupar, montar array, desenrolar) e vê o formato do resultado que o <code>$lookup</code> produz. Os exemplos com <code>$lookup</code> são todos do servidor real.</p>
+
+<hr>
+
+<h2>1. A ideia: o caderno de pedidos e o catálogo</h2>
+
+<p>A Ana tem dois cadernos. No <strong>caderno de pedidos</strong>, ela anota o que cada cliente levou: "Bruno, 2 canecas, R$ 29,90 cada". No <strong>catálogo</strong>, ela mantém a ficha de cada produto: nome, preço atual, quanto tem no estoque, categoria. Quando o cliente pergunta "a caneca ainda tem?", ela não responde olhando o pedido — ela vai ao catálogo, procura a linha "Caneca" e volta ao pedido com a resposta.
+
+<p>Repare no que ela <em>não</em> faz: não copia o catálogo inteiro para dentro do caderno de pedidos. Se copiasse, teria dois problemas imediatos. Primeiro, o preço ficaria congelado no dia da venda — e é bom que fique, para o histórico — mas o estoque também ficaria, e o estoque muda toda hora. Segundo, cada cópia extra é uma chance de os dois cadernos discordarem. Manter o dado num lugar só e <strong>procurar na hora</strong> é o que evita essa bagunça.</p>
+
+<p>Essa procura tem nome: <strong>junção</strong>. No MongoDB ela é feita pelo <code>$lookup</code>, dentro do pipeline, e o resultado vem no formato da casa: cada documento original ganha um <strong>campo novo</strong> com os documentos que casaram, guardados num array. Entender por que é um array — e não um objeto — é metade do caminho para usar esse estágio sem susto.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na papelaria da Ana</th><th>No MongoDB</th></tr>
+<tr><td>O caderno de pedidos</td><td>A coleção <code>pedidos</code></td></tr>
+<tr><td>O catálogo de produtos</td><td>A coleção <code>produtos</code></td></tr>
+<tr><td>"Procure a caneca no catálogo"</td><td><code>from: "produtos"</code></td></tr>
+<tr><td>O nome anotado no pedido</td><td><code>localField: "itens.produto"</code></td></tr>
+<tr><td>O nome escrito na ficha do catálogo</td><td><code>foreignField: "nome"</code></td></tr>
+<tr><td>A ficha do catálogo grampeada atrás do pedido</td><td><code>as: "produtos"</code> — o campo novo, com um array</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O problema: só o nome do produto, sem o resto</h2>
+
+<p>Veja como o pedido está guardado hoje. Ele traz o necessário para a venda: qual produto, quantas unidades e por quanto saiu.</p>
+
+<pre class="file" data-file="pedidos.js">db.pedidos.find()</pre>
+
+<pre class="term">loja> db.pedidos.find()
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+  }
+]</pre>
+
+<p>O que <strong>não</strong> está no pedido: o estoque atual, a categoria, o preço de hoje. Esses dados vivem em <code>produtos</code>:</p>
+
+<pre class="term">loja> db.produtos.find()
+[
+  { _id: 1, nome: 'Camiseta', preco: 49.9, estoque: 10, categoria: 'roupa' },
+  { _id: 2, nome: 'Caneca', preco: 29.9, estoque: 0, categoria: 'casa' },
+  { _id: 3, nome: 'Adesivo', preco: 5, estoque: 100, categoria: 'casa' }
+]</pre>
+
+<p>Guardar o nome em vez do <code>_id</code> do produto é uma escolha de modelagem. Ela tem um custo: se a Ana renomear "Caneca" para "Caneca branca", o pedido antigo continua dizendo "Caneca" e a junção por nome <strong>deixa de casar</strong>. A alternativa é guardar o <code>_id</code> do produto e juntar por <code>_id</code>, que nunca muda. Nesta aula juntamos por <code>nome</code> porque é assim que o banco da lojinha está montado — e porque o erro de juntar por texto é uma lição que vale ouro. A discussão completa está na aula <a href="campos-aninhados.html">Documentos Aninhados</a>.</p>
+
+<hr>
+
+<h2>3. O <code>$lookup</code> mais simples</h2>
+
+<p>A forma básica recebe quatro campos: de onde buscar (<code>from</code>), qual valor do documento atual usar (<code>localField</code>), com qual campo da outra coleção comparar (<code>foreignField</code>) e onde guardar o resultado (<code>as</code>). É como dizer: "pegue o nome do produto deste pedido, procure em <code>produtos</code> um documento cujo <code>nome</code> seja igual, e guarde o que achar no campo <code>produtos</code>".</p>
+
+<pre class="file" data-file="juntar.js">db.pedidos.aggregate([
+  { $lookup: {
+      from: "produtos",
+      localField: "itens.produto",
+      foreignField: "nome",
+      as: "produtos"
+  } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$lookup</dt><dd>o estágio da junção. Só existe dentro do <code>aggregate()</code>: não há <code>$lookup</code> no <code>find()</code>.</dd>
+  <dt>from</dt><dd>o nome da <strong>outra coleção</strong>, sempre no mesmo banco de dados. É texto puro, sem <code>db.</code> na frente e sem cifrão.</dd>
+  <dt>localField</dt><dd>o campo do documento que está passando no pipeline. Aqui, o caminho até o nome dentro do array de itens: <code>"itens.produto"</code>. Quando o campo é um array, o MongoDB compara <strong>cada</strong> elemento dele.</dd>
+  <dt>foreignField</dt><dd>o campo do outro lado da comparação, em <code>produtos</code>: <code>"nome"</code>. É a coluna "nome" da ficha do catálogo.</dd>
+  <dt>as</dt><dd>o nome do <strong>campo novo</strong> que receberá os documentos encontrados. Escolha um nome que não exista no documento, senão você sobrescreve o original.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $lookup: { from: "produtos", localField: "itens.produto", foreignField: "nome", as: "produtos" } }
+... ])
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ],
+    produtos: [
+      {
+        _id: 1,
+        nome: 'Camiseta',
+        preco: 49.9,
+        estoque: 10,
+        categoria: 'roupa'
+      }
+    ]
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ],
+    produtos: [
+      {
+        _id: 2,
+        nome: 'Caneca',
+        preco: 29.9,
+        estoque: 0,
+        categoria: 'casa'
+      }
+    ]
+  }
+]</pre>
+
+<p>Funcionou: cada pedido ganhou um campo <code>produtos</code> com a ficha completa do item comprado — preco, estoque, categoria e tudo. Repare em dois detalhes que valem mais do que parecem. Primeiro: o campo se chama <code>produtos</code>, mas está no <strong>singular</strong> em conteúdo (uma ficha só); o nome é seu e poderia ser <code>detalhe</code>, <code>ficha</code> ou <code>p</code>. Segundo: mesmo com uma ficha só, o valor é um <strong>array</strong>, com colchetes. Esse é o assunto da próxima seção.</p>
+
+<hr>
+
+<h2>4. Por que o resultado vem sempre num array</h2>
+
+<p>O <code>$lookup</code> não promete "um documento": ele promete "todos os documentos que casarem". Pode ser nenhum (array vazio), pode ser um, podem ser dez. Como o MongoDB não sabe quantos são antes de procurar, o campo é sempre uma lista — do mesmo jeito que o <code>find()</code> devolve lista mesmo quando só um documento casa.</p>
+
+<p>E há um segundo motivo, específico do seu caso: o <code>localField</code> aponta para <code>"itens.produto"</code>, que é um <strong>array</strong> (o pedido guarda a lista de itens). Quando o lado local é um array, o <code>$lookup</code> compara cada elemento e junta todos os documentos que casarem com <em>qualquer</em> um deles, tudo numa lista só. Um pedido com três itens pode receber três fichas em <code>produtos</code>, na ordem em que o MongoDB as encontrou — ordem que você não controla.</p>
+
+<p>É esse formato de lista que explica por que quase todo <code>$lookup</code> de verdade vem seguido de um <code>$unwind</code>: para transformar a lista de fichas em um documento por ficha, ou usar <code>$arrayElemAt</code> quando você só quer a primeira. Sem isso, o campo <code>produtos</code> é uma lista dentro do documento, e comparar <code>produtos.estoque</code> com zero não faz o que você espera.</p>
+
+<div class="trymongosh" data-goal="outre:nomes: \[ 'Caneca', 'Adesivo' \] semerro">
+<p class="try-task"><strong>Missão:</strong> para ver o <strong>formato</strong> que o <code>$lookup</code> devolve (uma lista de fichas por documento), agrupe os produtos por categoria e junte os nomes num array. O código abaixo usa <code>$first</code> e guarda só um nome; troque para guardar <strong>todos</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([{ $group: { _id: "$categoria", nomes: { $first: "$nome" } } }, { $sort: { _id: 1 } }])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([{ $group: { _id: "$categoria", nomes: { $push: "$nome" } } }, { $sort: { _id: 1 } }])</pre>
+</div>
+
+<hr>
+
+<h2>5. Quando o <code>$lookup</code> não encontra nada</h2>
+
+<p>Não achar <strong>não é erro</strong>. O MongoDB simplesmente devolve uma lista vazia no campo indicado e segue a vida. Isso é confortável e perigoso: um relatório pode sair com metade das linhas sem informação e nenhuma mensagem vermelha na tela.</p>
+
+<pre class="file" data-file="sem-casar.js">db.pedidos.aggregate([
+  { $lookup: {
+      from: "produtos",
+      localField: "cliente",
+      foreignField: "nome",
+      as: "x"
+  } }
+])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([{ $lookup: { from: "produtos", localField: "cliente", foreignField: "nome", as: "x" } }])
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ],
+    x: []
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ],
+    x: []
+  }
+]</pre>
+
+<p>"Ana" e "Bruno" são nomes de <strong>cliente</strong>, não de produto. Nenhum documento de <code>produtos</code> tem <code>nome: "Ana"</code>, então a lista veio vazia nos dois pedidos. Nada foi avisado. As quatro causas comuns de lista vazia:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Causa</th><th>Como perceber</th></tr>
+<tr><td>Campo local errado (comparando cliente com nome de produto)</td><td>confira o caminho: <code>itens.produto</code> e não <code>cliente</code></td></tr>
+<tr><td>Coleção errada em <code>from</code> (nome no singular, coleção que não existe)</td><td><code>show collections</code>; coleção inexistente devolve vazio, sem erro</td></tr>
+<tr><td>Valor não casa: acento, maiúscula, espaço sobrando</td><td><code>"Caneca"</code> não casa com <code>"caneca"</code> nem com <code>"Caneca "</code></td></tr>
+<tr><td>O campo local não existe no documento</td><td>campo ausente compara com nada: resultado vazio</td></tr>
+</table>
+</div>
+
+<p>Para diagnosticar, tire o <code>$lookup</code> e olhe os dois lados crus: um <code>db.pedidos.findOne()</code> e um <code>db.produtos.findOne()</code>. Quase sempre o problema aparece na hora — um acento a mais, um nome no singular, um caminho com ponto faltando.</p>
+
+<hr>
+
+<h2>6. Achatando o resultado: <code>$unwind</code> e <code>$arrayElemAt</code></h2>
+
+<p>Com a ficha dentro de um array, você tem dois caminhos. Se quiser <strong>um documento por ficha</strong> (útil quando o pedido tem vários itens), use <code>$unwind</code>. Se quiser manter o pedido como está e só <strong>pegar a primeira</strong> ficha, use <code>$arrayElemAt</code> com índice 0.</p>
+
+<pre class="file" data-file="achatar.js">db.pedidos.aggregate([
+  { $unwind: "$itens" },
+  { $lookup: {
+      from: "produtos",
+      localField: "itens.produto",
+      foreignField: "nome",
+      as: "detalhe"
+  } },
+  { $project: {
+      _id: 0,
+      cliente: 1,
+      nome: "$itens.produto",
+      preco: { $arrayElemAt: [ "$detalhe.preco", 0 ] },
+      estoque: { $arrayElemAt: [ "$detalhe.estoque", 0 ] }
+  } }
+])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $unwind: "$itens" },
+...   { $lookup: { from: "produtos", localField: "itens.produto", foreignField: "nome", as: "detalhe" } },
+...   { $project: { _id: 0, cliente: 1, nome: "$itens.produto", preco: { $arrayElemAt: [ "$detalhe.preco", 0 ] }, estoque: { $arrayElemAt: [ "$detalhe.estoque", 0 ] } } }
+... ])
+[
+  { cliente: 'Ana', nome: 'Camiseta', preco: 49.9, estoque: 10 },
+  { cliente: 'Bruno', nome: 'Caneca', preco: 29.9, estoque: 0 }
+]</pre>
+
+<p>Este é o formato que você quer no relatório: uma linha por item, com o nome do cliente, o nome do produto e o estoque atual. Note a ordem: <code>$unwind</code> <strong>antes</strong> do <code>$lookup</code>. Se você desenrolasse depois, o <code>$lookup</code> já teria rodado com o array inteiro de nomes e você teria fichas a mais para descartar. Desenrole primeiro, junte depois — o trabalho é menor e o resultado é o mesmo.</p>
+
+<pre class="term">loja> db.pedidos.aggregate([{ $lookup: { from: "produtos", localField: "itens.produto", foreignField: "nome", as: "produtos" } }, { $unwind: "$produtos" }])
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ],
+    produtos: {
+      _id: 1,
+      nome: 'Camiseta',
+      preco: 49.9,
+      estoque: 10,
+      categoria: 'roupa'
+    }
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ],
+    produtos: {
+      _id: 2,
+      nome: 'Caneca',
+      preco: 29.9,
+      estoque: 0,
+      categoria: 'casa'
+    }
+  }
+]</pre>
+
+<p>Aqui o <code>$unwind: "$produtos"</code> desfez o array e a ficha virou um objeto comum, mantendo o pedido inteiro (com o array <code>itens</code> intacto). A diferença em relação ao exemplo anterior é só <strong>o que você quer na saída</strong>: pedido + ficha, ou uma linha enxuta por item. Uma advertência de custo: <code>$unwind</code> depois do <code>$lookup</code> multiplica documentos, e documento multiplicado depois de junção é memória e tempo. Se o pedido tem 20 itens e cada um casa com 1 ficha, você passa de 1 para 20 documentos.</p>
+
+<div class="trymongosh" data-goal="outre:\{\s*_id: 'casa',\s*nomes: 'Caneca'\s*\} semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo produz uma lista de nomes por categoria — a mesma forma de array que o <code>$lookup</code> devolve. Desenrole o array com <code>$unwind</code> e ordene por <code>nomes</code>, de modo que cada documento tenha <strong>um</strong> nome só, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([{ $group: { _id: "$categoria", nomes: { $push: "$nome" } } }, { $sort: { _id: 1 } }])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([{ $group: { _id: "$categoria", nomes: { $push: "$nome" } } }, { $unwind: "$nomes" }, { $sort: { nomes: 1 } }])</pre>
+</div>
+
+<hr>
+<h2>7. A forma avançada: <code>let</code>, <code>$$</code> e um pipeline dentro do <code>$lookup</code></h2>
+
+<p>As quatro opções da seção 3 resolvem igualdade simples. Quando a condição é mais complicada — "traga os produtos cujo nome esteja na minha lista de itens", "traga o produto mais caro", "traga só os campos que eu vou usar" — você troca <code>localField</code> e <code>foreignField</code> por dois campos novos: <code>let</code> e <code>pipeline</code>.</p>
+
+<pre class="file" data-file="com-pipeline.js">db.pedidos.aggregate([
+  { $lookup: {
+      from: "produtos",
+      let: { nomes: "$itens.produto" },
+      pipeline: [
+        { $match: { $expr: { $in: [ "$nome", "$$nomes" ] } } },
+        { $project: { _id: 0, nome: 1, preco: 1 } }
+      ],
+      as: "detalhes"
+  } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>let</dt><dd>um objeto de <strong>variáveis</strong> que você cria a partir de campos do documento atual. Aqui, <code>nomes</code> recebe o array de nomes de produto do pedido.</dd>
+  <dt>"$itens.produto"</dt><dd>o valor que a variável recebe, com cifrão simples: "o campo do documento que está passando". É lido <strong>uma vez</strong>, no documento local.</dd>
+  <dt>pipeline</dt><dd>a <strong>sequência de estágios</strong> que roda na outra coleção. É um pipeline inteiro, minúsculo, com os mesmos estágios de sempre.</dd>
+  <dt>$$nomes</dt><dd>o acesso à variável criada no <code>let</code>. Dois cifrões: um cifrão é campo do documento, dois cifrões é variável. Trocar um pelo outro é o erro mais comum aqui.</dd>
+  <dt>$expr</dt><dd>o jeito de usar uma <em>expressão</em> dentro do <code>$match</code>. Sem ele, o <code>$match</code> compararia o texto <code>"$$nomes"</code> com o campo, e não o valor da variável.</dd>
+  <dt>as</dt><dd>onde guardar o resultado, como antes. Só que agora o conteúdo é o que <strong>o seu pipeline</strong> devolveu — no caso, um documento por produto encontrado.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $lookup: { from: "produtos", let: { nomes: "$itens.produto" }, pipeline: [ { $match: { $expr: { $in: [ "$nome", "$$nomes" ] } } }, { $project: { _id: 0, nome: 1, preco: 1 } } ], as: "detalhes" } }
+... ])
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ],
+    detalhes: [ { nome: 'Camiseta', preco: 49.9 } ]
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ],
+    detalhes: [ { nome: 'Caneca', preco: 29.9 } ]
+  }
+]</pre>
+
+<p>O resultado é parecido com o da seção 3, mas mais enxuto: só <code>nome</code> e <code>preco</code>, graças ao <code>$project</code>. Esse é o motivo prático de usar a forma com pipeline: <strong>você traz menos dado</strong>. Numa junção em que a ficha do outro lado tem 40 campos e você usa 3, trazer 40 é desperdício de rede e de memória.</p>
+
+<p>Existe ainda uma terceira forma, em que o <code>$lookup</code> roda um pipeline <strong>sem variável nenhuma</strong>, apenas filtrando a outra coleção. Nesse caso o resultado é o mesmo para todos os documentos, como uma lista fixa anexada a cada um:</p>
+
+<pre class="term">loja> db.pedidos.aggregate([{ $lookup: { from: "produtos", pipeline: [ { $match: { estoque: 0 } } ], as: "esgotados" } }])
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ],
+    esgotados: [
+      {
+        _id: 2,
+        nome: 'Caneca',
+        preco: 29.9,
+        estoque: 0,
+        categoria: 'casa'
+      }
+    ]
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ],
+    esgotados: [
+      {
+        _id: 2,
+        nome: 'Caneca',
+        preco: 29.9,
+        estoque: 0,
+        categoria: 'casa'
+      }
+    ]
+  }
+]</pre>
+
+<p>Útil de vez em quando (anexar um resumo a cada linha), mas cuidado: o mesmo array é repetido em todos os documentos, e isso infla o resultado. Se o que você quer é um relatório de esgotados, faça uma consulta simples em <code>produtos</code> e não um <code>$lookup</code> em <code>pedidos</code>.</p>
+
+<hr>
+
+<h2>8. Usando os valores trazidos na conta</h2>
+
+<p>Junção só vale a pena se você usar o que juntou. O caso clássico da Ana: recalcular o total do pedido com o <strong>preço do catálogo</strong> (e não o preço congelado no item), para conferir se houve mudança. O pipeline desenrola os itens, junta a ficha do produto, desenrola a ficha, multiplica e agrupa:</p>
+
+<pre class="file" data-file="total-com-catalogo.js">db.pedidos.aggregate([
+  { $unwind: "$itens" },
+  { $lookup: {
+      from: "produtos",
+      localField: "itens.produto",
+      foreignField: "nome",
+      as: "p"
+  } },
+  { $unwind: "$p" },
+  { $group: {
+      _id: "$cliente",
+      total: { $sum: { $multiply: [ "$itens.qtd", "$p.preco" ] } }
+  } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $unwind: "$itens" },
+...   { $lookup: { from: "produtos", localField: "itens.produto", foreignField: "nome", as: "p" } },
+...   { $unwind: "$p" },
+...   { $group: { _id: "$cliente", total: { $sum: { $multiply: [ "$itens.qtd", "$p.preco" ] } } } },
+...   { $sort: { _id: 1 } }
+... ])
+[ { _id: 'Ana', total: 49.9 }, { _id: 'Bruno', total: 59.8 } ]</pre>
+
+<p>O segundo <code>$unwind</code> é obrigatório aqui: depois do <code>$lookup</code>, o preço está dentro do array <code>p</code>, e <code>"$p.preco"</code> não é um número — é a promessa de um número por documento. O <code>$unwind: "$p"</code> transforma essa lista de um elemento em um objeto comum, e aí a multiplicação funciona. Se você esquecer, o <code>$multiply</code> recebe um array e o total sai <code>0</code> — sem erro, o que é pior.</p>
+
+<div class="warning">
+<strong>Junção que perde linha</strong>
+<p>Se um item do pedido não casar com nada no catálogo, o <code>$lookup</code> devolve <code>[]</code> e o <code>$unwind: "$p"</code> <strong>descarta o documento</strong>. O total daquele cliente fica menor, e ninguém avisa. Quando a junção é obrigatória mas os dados podem estar incompletos, use <code>{ $unwind: { path: "$p", preserveNullAndEmptyArrays: true } }</code> ou trate o caso com <code>$ifNull</code>.</p>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três tropeços reais, copiados do <code>mongosh</code> contra o MongoDB 8.0.4. O terceiro é o pior dos três porque <strong>não mostra erro nenhum</strong>.</p>
+
+<div class="cenario">
+<strong>Erro 1 — esquecer o <code>as</code> (ou pôr cifrão nele)</strong>
+<p>O <code>$lookup</code> precisa saber onde guardar o resultado. Sem <code>as</code>, o servidor recusa o comando:</p>
+<pre class="file" data-file="errado1.js">db.pedidos.aggregate([{ $lookup: { from: "produtos", localField: "itens.produto", foreignField: "nome" } }])</pre>
+<pre class="out">MongoServerError: must specify 'as' field for a $lookup</pre>
+<p>"Must specify 'as' field" = é obrigatório especificar o campo <code>as</code>. E <code>as</code> é um <strong>nome de campo</strong>, não uma variável: se você puser cifrão, a mensagem muda e fica mais assustadora:</p>
+<pre class="file" data-file="errado1b.js">db.pedidos.aggregate([{ $lookup: { from: "produtos", localField: "itens.produto", foreignField: "nome", as: "$x" } }])</pre>
+<pre class="out">MongoServerError: FieldPath field names may not start with '$'. Consider using $getField or $setField.</pre>
+<p>"FieldPath field names may not start with '$'" = nome de campo não pode começar com cifrão. Escreva <code>as: "x"</code>, sem cifrão.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — usar <code>pipeline</code> sem dizer de onde</strong>
+<p>Quem aprende a forma avançada primeiro tenta rodar um <code>pipeline</code> e esquece o <code>from</code>. O MongoDB aceita <code>from</code> vazio apenas em um caso especial (quando o pipeline junta a <em>mesma</em> coleção, com <code>$documents</code>), e cobra o <code>pipeline</code> nesse caso:</p>
+<pre class="file" data-file="errado2.js">db.pedidos.aggregate([{ $lookup: { localField: "cliente", foreignField: "nome", as: "x" } }])</pre>
+<pre class="out">MongoServerError: must specify 'pipeline' when 'from' is empty</pre>
+<p>"Must specify 'pipeline' when 'from' is empty" = se <code>from</code> está vazio, você é obrigado a mandar um <code>pipeline</code>. Na prática, a correção é simplesmente escrever o <code>from</code>: <code>from: "produtos"</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — misturar <code>localField</code> com <code>pipeline</code> (o silêncio)</strong>
+<p>Aqui o comando <strong>roda</strong> e devolve lista vazia em todos os documentos. Você misturou as duas formas: o <code>localField</code>/<code>foreignField</code> foi ignorado porque havia um <code>pipeline</code>, e o pipeline, sem <code>$$</code> nenhum, não sabia com o que comparar.</p>
+<pre class="file" data-file="errado3.js">db.pedidos.aggregate([{ $lookup: { from: "produtos", localField: "cliente", foreignField: "nome", pipeline: [ { $limit: 1 } ], as: "x" } }])</pre>
+<pre class="out">[
+  { _id: 1, cliente: 'Ana', status: 'entregue', itens: [ … ], x: [] },
+  { _id: 2, cliente: 'Bruno', status: 'pendente', itens: [ … ], x: [] }
+]</pre>
+<p>(as duas linhas acima estão resumidas com <code>[ … ]</code> no lugar do array <code>itens</code> completo; o que importa é o <code>x: []</code> no fim das duas)</p>
+<p>Repare: <code>x: []</code> nos dois. Nenhuma mensagem, nenhum aviso — só um relatório vazio. A regra é <strong>ou um, ou outro</strong>: use <code>localField</code> + <code>foreignField</code> para igualdade simples, ou <code>let</code> + <code>pipeline</code> para o resto. Nunca os dois no mesmo <code>$lookup</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. O custo: é uma segunda consulta, não um JOIN</h2>
+
+<p>Esta seção é a que separa quem usa <code>$lookup</code> de quem usa <code>$lookup</code> bem. Em um banco relacional, um <code>JOIN</code> é resolvido pelo planejador com índice, hash ou merge, e o custo é otimizado de fora. No MongoDB, o <code>$lookup</code> executa uma <strong>consulta na outra coleção para cada documento</strong> que chega nele. Cem mil pedidos podem virar cem mil consultas — a não ser que exista índice.</p>
+
+<p>O índice no campo de fora (<code>foreignField</code>) é o que transforma essa consulta de varredura em busca direta. É a diferença entre ler a coleção inteira por documento e ir direto à ficha certa:</p>
+
+<pre class="term">loja> db.produtos.createIndex({ nome: 1 })
+nome_1
+loja> db.produtos.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { nome: 1 }, name: 'nome_1' }
+]</pre>
+
+<p>Sem esse índice, cada <code>$lookup</code> faz uma varredura completa em <code>produtos</code>. Com três produtos ninguém nota; com trinta mil, a consulta que levava 5 ms passa a levar segundos. E lembre do preço do índice: ele ocupa espaço em disco e deixa cada inserção e atualização de <code>produtos</code> um pouco mais lenta, porque o índice também precisa ser atualizado.</p>
+
+<p>Três consequências práticas:</p>
+
+<ul>
+  <li><strong>Reduza antes de juntar.</strong> Um <code>$match</code> antes do <code>$lookup</code> faz a junção rodar em menos documentos. Filtrar 10 pedidos e juntar 10 é dez vezes menos trabalho do que juntar mil e filtrar depois.</li>
+  <li><strong>Traga menos campos.</strong> Na forma com pipeline, um <code>$project</code> dentro do <code>$lookup</code> evita carregar quarenta campos para usar três.</li>
+  <li><strong>Não use <code>$lookup</code> em coleções enormes dos dois lados.</strong> Junção de milhões com milhões é o ponto em que se repensa a modelagem — embutir o dado que se repete (aula <a href="campos-aninhados.html">Documentos Aninhados</a>) costuma ser melhor do que juntar a cada consulta.</li>
+</ul>
+
+<p>Vale também saber <strong>limite</strong>: o documento final de um <code>$lookup</code> precisa caber em 16 MB, como qualquer documento do MongoDB. Se cada pedido casar com centenas de fichas grandes, o resultado estoura — e o erro fala de tamanho, não de junção.</p>
+
+<hr>
+
+<h2>11. Três formas de juntar</h2>
+
+<p>Nem toda junção precisa de <code>$lookup</code>. As três formas abaixo resolvem o mesmo problema em momentos diferentes:</p>
+
+<pre class="file" data-file="tres-formas.js">// 1) dentro do banco, com pipeline
+db.pedidos.aggregate([{ $lookup: { from: "produtos", localField: "itens.produto", foreignField: "nome", as: "p" } }])
+
+// 2) no programa, com duas consultas (o que o $lookup faz por dentro)
+var pedido = db.pedidos.findOne({ cliente: "Bruno" })
+db.produtos.find({ nome: pedido.itens[0].produto })
+
+// 3) no Node, com o Mongoose: populate() faz a segunda consulta para você</pre>
+
+<pre class="term">loja> var pedido = db.pedidos.findOne({ cliente: "Bruno" })
+loja> db.produtos.find({ nome: pedido.itens[0].produto })
+[ { _id: 2, nome: 'Caneca', preco: 29.9, estoque: 0, categoria: 'casa' } ]</pre>
+
+<p>A segunda forma é a mais didática: ela mostra que "juntar" é <strong>consultar duas vezes</strong> e costurar o resultado no programa. É exatamente o que o <code>$lookup</code> faz do lado do servidor e o que o <code>populate()</code> do Mongoose faz do lado do Node — com a diferença de que o <code>populate()</code> dispara <strong>uma consulta extra</strong> para cada coleção relacionada, e é isso que você vê na lista de consultas de um sistema.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Onde roda</th><th>Quando usar</th></tr>
+<tr><td><code>$lookup</code></td><td>no servidor, dentro do pipeline</td><td>relatórios e consultas que precisam do dado das duas coleções no mesmo resultado</td></tr>
+<tr><td><code>populate()</code> (Mongoose)</td><td>no programa Node</td><td>telas de aplicação, com <code>_id</code> guardado como referência</td></tr>
+<tr><td>duas consultas na mão</td><td>no programa</td><td>quando você já tem um documento e precisa de poucos campos do outro</td></tr>
+<tr><td>dado embutido</td><td>na própria coleção</td><td>quando a informação não muda ou muda junto com o dono</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:estoque: 0 semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo busca o pedido do Bruno, mas não traz nada do catálogo. Faça a <strong>segunda consulta</strong> — a que o <code>$lookup</code> faria por dentro — e descubra o estoque do produto que ele comprou. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.findOne({ cliente: "Bruno" })</pre>
+<pre class="solucao" data-file="mongosh">var pedido = db.pedidos.findOne({ cliente: "Bruno" })
+db.produtos.find({ nome: pedido.itens[0].produto })</pre>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção</th><th>O que é</th><th>Exemplo</th></tr>
+<tr><td><code>from</code></td><td>a outra coleção, no mesmo banco</td><td><code>"produtos"</code></td></tr>
+<tr><td><code>localField</code></td><td>campo do documento atual; pode ser array</td><td><code>"itens.produto"</code></td></tr>
+<tr><td><code>foreignField</code></td><td>campo da outra coleção, comparado por igualdade</td><td><code>"nome"</code></td></tr>
+<tr><td><code>as</code></td><td>nome do campo novo; sem cifrão; sobrescreve se já existir</td><td><code>"produtos"</code></td></tr>
+<tr><td><code>let</code></td><td>variáveis lidas do documento atual</td><td><code>{ nomes: "$itens.produto" }</code></td></tr>
+<tr><td><code>pipeline</code></td><td>estágios que rodam na outra coleção</td><td><code>[ { $match: { $expr: … } } ]</code></td></tr>
+<tr><td><code>$$variavel</code></td><td>acesso à variável criada no <code>let</code></td><td><code>"$$nomes"</code></td></tr>
+<tr><td><code>$unwind</code> depois</td><td>achata o array de fichas em um documento por ficha</td><td><code>{ $unwind: "$p" }</code></td></tr>
+<tr><td><code>$arrayElemAt</code></td><td>pega a primeira ficha sem desenrolar</td><td><code>{ $arrayElemAt: [ "$p", 0 ] }</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o <code>$lookup</code> devolve no campo indicado em <code>as</code>?</p><label><input type="radio" name="q1"> sempre um documento só</label><label><input type="radio" name="q1"> um array com os documentos que casaram (pode ser vazio)</label><label><input type="radio" name="q1"> um texto com o nome do produto</label><label><input type="radio" name="q1"> o número de documentos encontrados</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual é o par que corresponde à igualdade simples entre duas coleções?</p><label><input type="radio" name="q2"> <code>let</code> e <code>$$</code></label><label><input type="radio" name="q2"> <code>pipeline</code> e <code>$expr</code></label><label><input type="radio" name="q2"> <code>localField</code> e <code>foreignField</code></label><label><input type="radio" name="q2"> <code>as</code> e <code>from</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que acontece se um item do pedido não casar com nada no catálogo?</p><label><input type="radio" name="q3"> o campo de <code>as</code> fica com <code>[]</code>, sem erro</label><label><input type="radio" name="q3"> o comando falha com erro de junção</label><label><input type="radio" name="q3"> o pedido é apagado</label><label><input type="radio" name="q3"> o campo de <code>as</code> fica <code>null</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos.aggregate([{ $lookup: { from: "produtos", localField: "itens.produto", <input data-answer="foreignField">: "nome", as: "p" } }])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$lookup</code> é a junção do pipeline: ele busca documentos em <strong>outra coleção</strong> e guarda o resultado num campo novo.</li>
+  <li>A forma simples usa <code>from</code>, <code>localField</code>, <code>foreignField</code> e <code>as</code>; a avançada usa <code>let</code>, <code>pipeline</code> e <code>$$</code>.</li>
+  <li>O resultado é <strong>sempre um array</strong>, mesmo com um documento só; lista vazia quando nada casa.</li>
+  <li>Quando o <code>localField</code> é um array, o MongoDB compara cada elemento e junta os casados numa lista.</li>
+  <li><code>$unwind</code> achata a lista em documentos separados; <code>$arrayElemAt</code> pega um item sem desenrolar.</li>
+  <li><code>$unwind</code> depois do <code>$lookup</code> descarta quem não casou — use <code>preserveNullAndEmptyArrays</code> quando isso importa.</li>
+  <li>É uma <strong>consulta por documento</strong>: precisa de índice no <code>foreignField</code>, e é mais barato filtrar e projetar antes.</li>
+  <li><code>localField</code> com <code>pipeline</code> no mesmo <code>$lookup</code> não dá erro: devolve <code>[]</code> silenciosamente.</li>
+  <li><code>populate()</code> e as duas consultas na mão fazem a mesma costura fora do banco.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
