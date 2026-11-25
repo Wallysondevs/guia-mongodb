@@ -251,10 +251,12 @@ admin> db.auth("ana_admin", "SenhaForte123")
 </dl>
 
 <pre class="term">$ mongosh "mongodb://ana_admin:SenhaForte123@127.0.0.1:27017/loja?authSource=admin"
-Current Mongosh Log ID: 661c193d88fa40a1
-Connecting to: mongodb://<credentials>@127.0.0.1:27017/loja?authSource=admin
-Using MongoDB: 8.0.4
-Using Mongosh: 2.5.6
+Current Mongosh Log ID:	6b0770bc124e6cbefd89b03c
+Connecting to:		mongodb://&lt;credentials&gt;@127.0.0.1:27017/loja?authSource=admin&amp;directConnection=true&amp;serverSelectionTimeoutMS=2000&amp;appName=mongosh+2.5.6
+Using MongoDB:		8.0.4
+Using Mongosh:		2.5.6
+
+For mongosh info see: https://www.mongodb.com/docs/mongodb-shell/
 
 loja> db.usuarios.find({ cidade: "São Paulo" })
 Uncaught:

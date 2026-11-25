@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Atlas avançado — SRV, usuários, rede, backup e escala | Guia MongoDB</title>
+<meta name="description" content="Atlas além do básico: organização e projeto, string mongodb+srv, usuários de banco e da conta, lista de acesso, backup contínuo, alertas, escala e os erros reais de conexão.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Atlas avançado</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já criou um cluster gratuito no Atlas e conectou o site da loja. Passou um mês, o movimento cresceu e começaram as perguntas de adulto: quem da equipe pode entrar no painel? como limitar de onde o banco aceita conexão? o que acontece se alguém apagar a coleção de pedidos às 15h? quanto custa subir de plano? Nesta aula você entra nos assuntos que separam “usei o Atlas uma vez” de “opero o Atlas”: <strong>organização</strong>, <strong>string de conexão</strong>, <strong>usuários</strong>, <strong>rede</strong>, <strong>backup</strong>, <strong>alertas</strong> e <strong>escala</strong> — com honestidade sobre o que dá e o que não dá para testar aqui.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o Atlas administra e o que continua sendo responsabilidade sua.</li>
+  <li>A hierarquia organização → projeto → cluster → banco.</li>
+  <li>Como funciona a string <code>mongodb+srv://</code> e por que ela não tem porta.</li>
+  <li>A diferença entre usuário do banco e usuário da conta Atlas.</li>
+  <li>Lista de acesso por IP e a opção de endpoint privado.</li>
+  <li>Backup contínuo e restauração para um instante no passado.</li>
+  <li>Quais métricas e alertas valem configurar no primeiro dia.</li>
+  <li>Escala vertical (tier) e horizontal (sharding), com o custo de cada uma.</li>
+  <li>Os três erros reais de conexão com um cluster na nuvem.</li>
+  <li>Como usar a CLI e a API para não clicar em 40 telas.</li>
+</ul>
+</div>
+
+<div class="warning">
+<strong>Combinado de honestidade</strong>
+<p>Este laboratório <strong>não tem conta no Atlas</strong>, e este guia não inventa saída de painel nem de nuvem. Tudo o que envolve clicar no painel está descrito em texto e marcado como <strong>ilustrativo</strong>. O que dá para provar de verdade aqui são os erros de conexão — e eles são reais, colhidos nesta máquina: DNS que não resolve, tempo de seleção esgotado e autenticação recusada. São exatamente os três que você vai encontrar ao configurar o Atlas pela primeira vez.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: alugar a loja pronta em vez de construir</h2>
+
+<p>Na aula <a href="atlas.html">MongoDB Atlas</a> você viu o básico: criar conta, cluster grátis, conectar. A analogia era alugar uma loja pronta em vez de construir o prédio. Agora que a loja está aberta, aparecem as decisões de quem administra: quantas chaves, quem tem cópia, o que fazer se a vitrine quebrar, quanto espaço livre existe antes de precisar de outro andar.</p>
+
+<p>No Atlas, essas decisões moram em quatro lugares: a <strong>organização</strong> (a imobiliária), o <strong>projeto</strong> (o contrato), o <strong>cluster</strong> (a loja) e o <strong>banco de dados</strong> (as prateleiras). Quem confunde os quatro acaba dando permissão de imobiliária para quem só precisa repor estoque.</p>
+
+<p>E há uma diferença cultural importante em relação ao servidor próprio: no Atlas, você não tem shell no sistema operacional. Não há <code>ss -lntp</code>, não há <code>mongod.conf</code>, não há <code>systemctl</code>. O que existe é painel, CLI e API. Isso muda o jeito de investigar problema — e é o motivo de as aulas de rede, TLS e logs continuarem valendo como <em>conceito</em>, mesmo quando a execução é da nuvem.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No servidor próprio</th><th>No Atlas</th></tr>
+<tr><td><code>mongod.conf</code> e flags</td><td>Opções do cluster no painel</td></tr>
+<tr><td><code>bindIp</code> e firewall</td><td>Lista de acesso por IP e endpoint privado</td></tr>
+<tr><td>TLS com certificado próprio</td><td>TLS obrigatório, certificado gerenciado</td></tr>
+<tr><td><code>mongodump</code> agendado por você</td><td>Backup contínuo do provedor</td></tr>
+<tr><td><code>mongostat</code>, log em arquivo</td><td>Métricas e alertas do painel</td></tr>
+<tr><td>Atualização de versão manual</td><td>Atualização pelo painel, com janela</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que o Atlas faz e o que continua sendo seu</h2>
+
+<p>“Gerenciado” não significa “não é meu problema”. A divisão de responsabilidade é o primeiro conceito a fixar, porque ela decide o que você precisa aprender e o que pode delegar.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Camada</th><th>Atlas</th><th>Você</th></tr>
+<tr><td>Máquina, disco, rede física</td><td>cuida</td><td>—</td></tr>
+<tr><td>Instalação e patch do <code>mongod</code></td><td>cuida</td><td>escolhe a versão e a janela</td></tr>
+<tr><td>Réplicas e eleição</td><td>cuida</td><td>entende o efeito na aplicação</td></tr>
+<tr><td>Backup</td><td>executa</td><td>decide retenção e testa o restore</td></tr>
+<tr><td>Usuários e papéis do banco</td><td>oferece a ferramenta</td><td><strong>cria e revisa</strong></td></tr>
+<tr><td>Quem acessa de onde</td><td>oferece a lista</td><td><strong>configura</strong></td></tr>
+<tr><td>Modelagem, índices, consultas</td><td>—</td><td><strong>tudo</strong></td></tr>
+<tr><td>Segredos da aplicação</td><td>—</td><td><strong>tudo</strong></td></tr>
+</table>
+</div>
+
+<p>As três últimas linhas são onde os incidentes acontecem. Cluster gerenciado não impede consulta sem índice, não impede senha no Git e não impede que alguém apague a coleção com a conta de administrador que ganhou “só para testar”.</p>
+
+<hr>
+
+<h2>3. Organização, projeto, cluster, banco</h2>
+
+<p>A hierarquia do Atlas é simples, mas cada nível tem seu próprio conjunto de permissões — e é aí que a confusão começa.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Nível</th><th>É</th><th>Quem administra</th><th>Exemplo da Ana</th></tr>
+<tr><td>Organização</td><td>O guarda-chuva da conta</td><td>Owner ou Organization Member</td><td>“Loja da Ana Ltda”</td></tr>
+<tr><td>Projeto</td><td>Agrupamento de clusters e acessos</td><td>Project Owner / Data Access</td><td>“loja-producao”</td></tr>
+<tr><td>Cluster</td><td>O servidor gerenciado</td><td>Quem tem acesso ao projeto</td><td><code>Cluster0</code> (M0 grátis)</td></tr>
+<tr><td>Banco</td><td>Onde ficam as coleções</td><td>Usuário do banco com papel</td><td><code>loja</code></td></tr>
+</table>
+</div>
+
+<p>A recomendação prática: <strong>um projeto para produção, outro para teste</strong>. Assim, dar acesso de teste ao sobrinho não dá acesso ao banco que atende cliente. E <strong>nunca</strong> use a mesma conta de banco nos dois: senha de teste vazada não deve abrir produção.</p>
+
+<dl class="anatomy">
+  <dt>Organização</dt><dd>o nível mais alto: cobrança, membros e política. Uma empresa pode ter uma só, mesmo com vários produtos.</dd>
+  <dt>Projeto</dt><dd>o agrupamento que faz sentido para o time. É aqui que ficam a lista de acesso e os usuários de banco do cluster.</dd>
+  <dt>Cluster</dt><dd>o servidor. No plano gratuito (M0) é um cluster pequeno, com limite de conexões e sem backup contínuo.</dd>
+  <dt>Banco</dt><dd>criado pelo <code>use</code> ou por um comando de escrita — como em qualquer MongoDB. O Atlas não muda isso.</dd>
+  <dt>Usuário do banco</dt><dd>uma conta com senha, criada no nível do projeto, com papéis como <code>readWrite</code> em um banco.</dd>
+</dl>
+
+<hr>
+
+<h2>4. A string <code>mongodb+srv://</code></h2>
+
+<p>O Atlas entrega uma string de conexão com <code>+srv</code> no lugar do endereço e da porta. A diferença não é cosmética: o <code>+srv</code> manda o driver consultar registros DNS especiais que listam os servidores do cluster.</p>
+
+<pre class="file" data-file="terminal">mongosh "mongodb+srv://ana_app:SenhaForte123@cluster0.abcde.mongodb.net/loja?retryWrites=true&amp;w=majority"</pre>
+
+<dl class="anatomy">
+  <dt>mongodb+srv://</dt><dd>o esquema que pede descoberta por DNS. O driver procura o registro <code>_mongodb._tcp.cluster0…</code> e recebe a lista de hosts e portas.</dd>
+  <dt>ana_app</dt><dd>o <strong>usuário do banco</strong>, criado no Atlas em “Database Access”. Não é o e-mail da conta Atlas.</dd>
+  <dt>:SenhaForte123</dt><dd>a senha desse usuário. Caracteres especiais precisam de codificação: <code>@</code> vira <code>%40</code>, <code>:</code> vira <code>%3A</code>.</dd>
+  <dt>@cluster0.abcde.mongodb.net</dt><dd>o nome do cluster, sem porta. Com <code>+srv</code>, a porta vem do DNS; escrever <code>:27017</code> ali é erro.</dd>
+  <dt>/loja</dt><dd>o banco em que a sessão entra. Se o banco ainda não existe, ele nasce no primeiro <code>insert</code>.</dd>
+  <dt>?retryWrites=true</dt><dd>o driver repete escritas que falharam por eleição de primário. Padrão no Atlas, e quase sempre o que você quer.</dd>
+  <dt>&amp;w=majority</dt><dd><em>write concern</em>: a escrita só é confirmada quando a maioria das réplicas grava. Mais seguro e um pouco mais lento.</dd>
+  <dt>TLS</dt><dd>no Atlas é obrigatório e implícito: não é preciso <code>tls=true</code>, embora colocar não atrapalhe.</dd>
+</dl>
+
+<p>Quando o DNS não resolve — domínio digitado errado, cluster pausado, rede sem saída DNS —, o erro aparece antes de qualquer tentativa de senha:</p>
+
+<pre class="term">$ mongosh "mongodb+srv://ana:senha@cluster0.abcde.mongodb.net/loja" --eval 'db.version()'
+Error: querySrv ENOTFOUND _mongodb._tcp.cluster0.abcde.mongodb.net</pre>
+
+<p><em>“ENOTFOUND”</em> é “não encontrado”: a consulta ao registro <code>_mongodb._tcp</code> não devolveu nada. Confirma que o problema é de nome, não de credencial. O mesmo teste, feito direto no sistema:</p>
+
+<pre class="term">$ python3 -c "import socket; print(socket.getaddrinfo('cluster0.abcde.mongodb.net', 27017))"
+gaierror: [Errno -2] Name or service not known</pre>
+
+<p>Duas mensagens diferentes para o mesmo problema: o driver fala em <code>querySrv</code>, o sistema fala em <code>gaierror</code>. Saber que são a mesma coisa economiza meia hora de investigação.</p>
+
+<div class="tip">
+<strong>Teste sem senha</strong>
+<p>Para separar “DNS” de “autenticação”, rode a string com senha errada de propósito. Se a mensagem for <code>ENOTFOUND</code>, é nome. Se for <code>Authentication failed.</code>, o nome está certo e o problema é credencial. Dois segundos, diagnóstico definitivo.</p>
+</div>
+
+<hr>
+
+<h2>5. Usuários do banco × usuários da conta</h2>
+
+<p>Este é o erro conceitual mais comum no Atlas. Existem duas famílias de conta, em lugares diferentes do painel:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Usuário do banco</th><th>Usuário da conta Atlas</th></tr>
+<tr><td>Onde se cria</td><td>“Database Access”, no projeto</td><td>“Organization Access”, na organização</td></tr>
+<tr><td>Serve para</td><td>Conectar na string <code>mongodb+srv://</code></td><td>Entrar no painel, CLI e API</td></tr>
+<tr><td>Tem senha do banco</td><td>Sim</td><td>Não (login por e-mail/SSO)</td></tr>
+<tr><td>Papéis</td><td><code>read</code>, <code>readWrite</code>, <code>dbAdmin</code>…</td><td>Owner, Project Owner, Data Access…</td></tr>
+<tr><td>Quem usa</td><td>Aplicação, scripts</td><td>Pessoas da equipe</td></tr>
+<tr><td>Se vazar</td><td>Dá acesso aos dados</td><td>Dá acesso ao painel e à fatura</td></tr>
+</table>
+</div>
+
+<p>Consequência prática: criar um “usuário do banco” não dá acesso ao painel, e dar acesso ao painel não dá acesso ao banco. Se alguém diz “criei o usuário e não consigo conectar”, a primeira pergunta é <em>em qual tela você criou?</em>.</p>
+
+<p>A mensagem de credencial errada é a mesma de sempre — e, por segurança, não diz se o usuário existe:</p>
+
+<pre class="term">$ mongosh "mongodb+srv://ana_app:senhaErrada@cluster0.abcde.mongodb.net/loja" --eval 'db.version()'
+MongoServerError: Authentication failed.</pre>
+
+<p>Três causas prováveis, em ordem: senha errada; usuário criado no projeto errado; usuário criado em “Database Access” mas com papel apenas em outro banco. Confira o papel antes de trocar a senha.</p>
+
+<hr>
+
+<h2>6. Lista de acesso: quem pode chegar</h2>
+
+<div class="note">
+<strong>Ilustrativo</strong>
+<p>Os passos abaixo descrevem o painel do Atlas e não têm saída reproduzida aqui. A configuração exata muda com o tempo; o conceito, não.</p>
+</div>
+
+<p>No servidor próprio, isso era <code>bindIp</code> mais firewall. No Atlas, é a <strong>lista de acesso</strong> (IP Access List), no nível do projeto:</p>
+
+<ul>
+  <li>adicionar o IP da máquina da aplicação (ou a faixa da rede interna) libera conexão dali;</li>
+  <li>“allow access from anywhere” (<code>0.0.0.0/0</code>) é o equivalente a abrir a porta para o mundo — funciona e é a pior escolha para produção;</li>
+  <li>IPs dinâmicos (internet residencial, PaaS que troca de saída) obrigam a manter a lista atualizada, o que vira manutenção;</li>
+  <li>para produção séria, existe <strong>Private Endpoint</strong> (AWS PrivateLink, Azure Private Link, Google Cloud Private Service Connect): a conexão não passa pela internet, e a lista de IP deixa de ser o controle principal.</li>
+</ul>
+
+<p>O sintoma de lista de acesso errada não é <code>ECONNREFUSED</code>: é tempo esgotado, porque o pacote é descartado no caminho. É o assunto do próximo cenário.</p>
+
+<hr>
+
+<h2>7. Backup contínuo e restauração para um instante</h2>
+
+<div class="note">
+<strong>Ilustrativo</strong>
+<p>O backup contínuo (continuous cloud backup) é recurso de planos pagos e não existe no M0. A descrição abaixo é conceitual, para você saber o que pedir e o que testar quando contratar.</p>
+</div>
+
+<p>A pergunta que importa não é “tem backup?”, é “consigo voltar para as 14h58 de ontem?”. Backup contínuo guarda o histórico de mudanças e permite restaurar para um <strong>ponto no tempo</strong> (point-in-time). Para a loja da Ana, isso resolve o caso clássico: alguém rodou um script errado às 15h e apagou 300 pedidos.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Tipo de backup</th><th>Granularidade</th><th>Uso típico</th><th>Custo</th></tr>
+<tr><td>Snapshot agendado</td><td>Uma vez por dia</td><td>Perda aceitável de até 24 h</td><td>Menor</td></tr>
+<tr><td>Backup contínuo</td><td>Minutos (point-in-time)</td><td>Erro humano recente, corrupção</td><td>Maior</td></tr>
+<tr><td><code>mongodump</code> próprio</td><td>Quando você agenda</td><td>Portabilidade, cópia fora da nuvem</td><td>Tempo e espaço</td></tr>
+</table>
+</div>
+
+<p>Três regras que valem em qualquer provedor: <strong>teste o restore</strong> num cluster separado; <strong>documente o tempo</strong> que a restauração leva; e <strong>nomeie quem decide</strong> restaurar — porque restaurar sobrescreve dado recente e essa decisão não se toma no meio do incidente.</p>
+
+<hr>
+
+<h2>8. Alertas: o que vale configurar no primeiro dia</h2>
+
+<p>O Atlas já coleta métricas. O trabalho é escolher quais geram aviso e para quem. Estes são os que pagam o esforço, na ordem:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Alerta</th><th>Limite inicial</th><th>Por quê</th></tr>
+<tr><td>Conexões acima do normal</td><td>80% do limite do tier</td><td>Esgotar conexão derruba a aplicação</td></tr>
+<tr><td>CPU alta</td><td>75% por 10 min</td><td>Consulta cara ou tráfego acima do plano</td></tr>
+<tr><td>Disco acima de 80%</td><td>80%</td><td>Escrita para de funcionar quando enche</td></tr>
+<tr><td>Latência de leitura/escrita</td><td>acima da linha de base</td><td>Primeiro sinal de gargalo</td></tr>
+<tr><td>Restore ou backup falhou</td><td>qualquer</td><td>Backup quebrado é backup inexistente</td></tr>
+<tr><td>Mudança de usuário no projeto</td><td>qualquer</td><td>Detecta acesso indevido cedo</td></tr>
+</table>
+</div>
+
+<p>Alertas precisam de destinatário e de regra de escalada: quem recebe às 3h? Se a resposta é “ninguém”, o alerta é decoração. Uma prática comum é mandar para um canal da equipe e ter um segundo contato para incidente crítico.</p>
+
+<hr>
+
+<h2>9. Escala: subir de plano ou repartir os dados</h2>
+
+<p>Quando o cluster não dá conta, há dois caminhos — e eles têm custos diferentes de dinheiro e de complexidade.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Escala vertical (tier)</th><th>Escala horizontal (sharding)</th></tr>
+<tr><td>Como funciona</td><td>Cluster com mais CPU, RAM e IOPS</td><td>Dados repartidos entre shards</td></tr>
+<tr><td>Mudança na aplicação</td><td>Nenhuma</td><td>Escolher chave de shard; alguns comandos mudam</td></tr>
+<tr><td>Reinício</td><td>Sim, curto</td><td>Não, mas exige configuração</td></tr>
+<tr><td>Custo</td><td>Cresce em degraus</td><td>Cresce por shard, com overhead de roteamento</td></tr>
+<tr><td>Bom para</td><td>Quase todo caso até dezenas de GB</td><td>Centenas de GB, escrita muito alta, dados por região</td></tr>
+</table>
+</div>
+
+<p>Para a loja da Ana, com pedidos em dezenas de milhares por mês, escala vertical resolve por anos. Sharding é decisão de arquitetura: a chave escolhida errado é caríssima de mudar depois, e a aula de Sharding (nível 3, grupo Escala) existe justamente para você não descobrir isso na prática. E o custo não é só do servidor: sharding exige <em>mongos</em>, nós de configuração e mais superfície de operação.</p>
+
+<div class="warning">
+<strong>Antes de escalar, olhe o índice</strong>
+<p>Boa parte dos “preciso de máquina maior” é consulta sem índice. <code>explain()</code> mostrando <code>COLLSCAN</code> em coleção grande custa mais que qualquer tier. A aula <a href="explain.html">explain()</a> e a <a href="indice-certo.html">Escolhendo o Índice Certo</a> vêm antes da fatura.</p>
+</div>
+
+<hr>
+
+<h2>10. CLI e API: parar de clicar em 40 telas</h2>
+
+<div class="note">
+<strong>Ilustrativo</strong>
+<p>Os comandos abaixo não foram executados aqui (sem conta no Atlas). A forma é a da CLI oficial <code>atlas</code>; versões novas podem mudar nomes de subcomando.</p>
+</div>
+
+<pre class="file" data-file="terminal">atlas auth login
+atlas projects list
+atlas clusters list --projectId loja-producao
+atlas dbusers create readWriteAnyDatabase --username ana_app --projectId loja-producao
+atlas accessLists create 203.0.113.10 --projectId loja-producao</pre>
+
+<dl class="anatomy">
+  <dt>atlas</dt><dd>a CLI oficial. Instala-se por pacote ou binário; autentica com a conta ou com chave de API.</dd>
+  <dt>auth login</dt><dd>abre o navegador para autorizar a máquina. Em servidor sem navegador, use chave de API (public + private) por variável de ambiente.</dd>
+  <dt>projects list</dt><dd>mostra os projetos a que sua conta tem acesso — útil para descobrir o <code>projectId</code> que os outros comandos exigem.</dd>
+  <dt>clusters list</dt><dd>estado dos clusters: nome, tier, versão, região.</dd>
+  <dt>dbusers create</dt><dd>cria usuário <strong>do banco</strong>, com papel. É o equivalente ao <code>createUser</code> da aula <a href="usuarios-roles.html">Usuários e Roles</a>, mas pela API.</dd>
+  <dt>accessLists create</dt><dd>acrescenta um IP à lista de acesso. Note o IP de documentação <code>203.0.113.10</code>: use faixas reservadas em exemplo.</dd>
+</dl>
+
+<p>Com a API REST, o mesmo vira requisição autenticada — e é o caminho para colocar criação de usuário e liberação de IP num script revisado, em vez de num clique esquecido. Ganho concreto: <strong>histórico no Git</strong>. Custo: quem tem a chave de API tem poder sobre a conta, então ela merece o mesmo cuidado de uma senha de root.</p>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — o cluster que não existe no DNS</strong>
+<p>Você digitou o nome do cluster errado, ou ele está pausado, ou sua rede não resolve DNS externo:</p>
+<pre class="out">Error: querySrv ENOTFOUND _mongodb._tcp.cluster0.abcde.mongodb.net</pre>
+<p>O cliente nem chegou a tentar autenticar. Confira o nome no painel, tente resolver o domínio com <code>getaddrinfo</code> (seção 4) e verifique se o cluster está ativo. Em rede corporativa com DNS restrito, esse erro aparece mesmo com o cluster perfeito.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o tempo de seleção esgotado</strong>
+<p>Tudo certo no nome, e a conexão fica pendurada até desistir. É o sintoma clássico de lista de acesso (ou firewall) bloqueando:</p>
+<pre class="out">MongoServerSelectionError: Server selection timed out after 3000 ms</pre>
+<p>“Server selection” é a fase em que o driver escolhe um servidor disponível. Tempo esgotado significa “nenhum servidor respondeu” — não “senha errada”. Libere o IP na lista de acesso do projeto, ou use o endpoint privado. O tempo de 3 s veio do parâmetro <code>serverSelectionTimeoutMS=3000</code> na string; o padrão é 30 s, e esperar 30 s por um erro de firewall é tempo perdido.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>Authentication failed.</code> com usuário criado</strong>
+<p>Você criou o usuário, copiou a senha do painel e a conexão recusa:</p>
+<pre class="out">MongoServerError: Authentication failed.</pre>
+<p>Quatro suspeitos: (1) senha com caractere especial não codificada na string; (2) usuário criado no projeto errado; (3) usuário do <strong>painel</strong> em vez de usuário do <strong>banco</strong> (seção 5); (4) papel concedido só em outro banco, então a autenticação passa e a leitura falha com <code>not authorized</code> — que é uma mensagem diferente, e é justamente o que ajuda a separar causa. Autenticação falhou = identidade; not authorized = permissão.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Parâmetro da string</th><th>Para que serve</th><th>Padrão no Atlas</th></tr>
+<tr><td><code>retryWrites=true</code></td><td>Repete escrita após falha de eleição</td><td>Recomendado</td></tr>
+<tr><td><code>w=majority</code></td><td>Confirma escrita na maioria das réplicas</td><td>Recomendado</td></tr>
+<tr><td><code>appName=loja-api</code></td><td>Identifica a aplicação nas métricas</td><td>Opcional, muito útil</td></tr>
+<tr><td><code>serverSelectionTimeoutMS=3000</code></td><td>Quanto esperar por servidor</td><td>30000 por padrão</td></tr>
+<tr><td><code>connectTimeoutMS</code></td><td>Tempo para abrir conexão TCP</td><td>10000 por padrão</td></tr>
+<tr><td><code>maxPoolSize=20</code></td><td>Máximo de conexões do pool</td><td>100 por padrão</td></tr>
+<tr><td><code>authSource=admin</code></td><td>Banco onde o usuário foi criado</td><td><code>admin</code> no Atlas</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Erro</th><th>Camada</th><th>Onde resolver</th></tr>
+<tr><td><code>querySrv ENOTFOUND</code></td><td>DNS / nome do cluster</td><td>Nome no painel, DNS da rede</td></tr>
+<tr><td><code>Server selection timed out</code></td><td>Rede / lista de acesso</td><td>IP Access List, Private Endpoint</td></tr>
+<tr><td><code>Authentication failed.</code></td><td>Usuário e senha do banco</td><td>Database Access, codificação na string</td></tr>
+<tr><td><code>not authorized on …</code></td><td>Papel do usuário</td><td>Papel no banco correto</td></tr>
+<tr><td><code>connection … closed</code></td><td>TLS / negociação</td><td><code>tls=true</code>, driver atualizado</td></tr>
+<tr><td>Cluster pausado (M0)</td><td>Plano gratuito</td><td>Retomar no painel</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\{\s*status;;semerro">
+<p class="try-task"><strong>Missão:</strong> depois de conectar no cluster (o simulador faz o papel dele), o teste de fumaça é contar pedidos pendentes. Conte com filtro em <code>status</code>.</p>
+<pre class="script" data-file="mongosh">db.pedidos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.countDocuments({ status: "pendente" })</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:getCollectionNames|show\s+collections;;outre:pedidos">
+<p class="try-task"><strong>Missão final:</strong> a primeira conferência em qualquer cluster novo é “o banco certo tem as coleções certas?”. Liste os nomes das coleções de <code>loja</code>.</p>
+<pre class="script" data-file="mongosh">db.version()</pre>
+<pre class="solucao" data-file="mongosh">db.getCollectionNames()</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que significa <code>mongodb+srv://</code> em vez de <code>mongodb://</code>?</p><label><input type="radio" name="q1"> conexão sem senha</label><label><input type="radio" name="q1"> descoberta dos servidores por registros DNS</label><label><input type="radio" name="q1"> conexão apenas local</label><label><input type="radio" name="q1"> uso obrigatório de sharding</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. A conexão fica pendurada e termina com <code>Server selection timed out</code>. Qual é a causa mais provável no Atlas?</p><label><input type="radio" name="q2"> senha errada</label><label><input type="radio" name="q2"> falta de índice</label><label><input type="radio" name="q2"> IP não liberado na lista de acesso</label><label><input type="radio" name="q2"> coleção inexistente</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual é a diferença entre usuário do banco e usuário da conta Atlas?</p><label><input type="radio" name="q1"> o do banco conecta na string; o da conta entra no painel</label><label><input type="radio" name="q1"> são a mesma coisa com nomes diferentes</label><label><input type="radio" name="q1"> o da conta tem acesso aos documentos</label><label><input type="radio" name="q1"> o do banco serve só para a fatura</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">mongosh "mongodb+<input data-answer="srv">://ana_app:SenhaForte123@cluster0.abcde.mongodb.net/loja"</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Atlas é gerenciado, não mágico: máquina, patch e réplica são do provedor; usuários, rede, modelagem, índices e segredos são seus.</li>
+  <li>A hierarquia é organização → projeto → cluster → banco, e cada nível tem permissões próprias. Separe projeto de produção do de teste.</li>
+  <li><code>mongodb+srv://</code> descobre os servidores por DNS; não se escreve porta. <code>ENOTFOUND</code> é problema de nome, não de senha.</li>
+  <li>Usuário do banco conecta na string; usuário da conta entra no painel. São telas e poderes diferentes.</li>
+  <li>Lista de acesso errada produz tempo esgotado, não “conexão recusada”. Use <code>serverSelectionTimeoutMS</code> curto para diagnosticar rápido.</li>
+  <li>Backup contínuo permite voltar a um instante; o que importa é o restore testado e quem decide usá-lo.</li>
+  <li>Alertas úteis: conexões, CPU, disco, latência, falha de backup e mudança de usuário. Sem destinatário, alerta não existe.</li>
+  <li>Escala vertical resolve quase tudo até dezenas de GB; sharding é decisão de arquitetura, com custo de operação.</li>
+  <li>Antes de subir de tier, verifique índice e <code>explain()</code>: consulta sem índice custa mais que máquina.</li>
+  <li>CLI e API trazem o histórico para o Git — e exigem cuidado de segredo equivalente a uma senha de root.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

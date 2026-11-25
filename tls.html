@@ -146,7 +146,8 @@ issuer=C = BR, O = Loja da Ana, CN = CA da Ana</pre>
 </dl>
 
 <pre class="term">$ mongod --dbpath /home/ana/mongo-data --port 27017 --tlsMode requireTLS \
-...   --tlsCertificateKeyFile /home/ana/mongo-tls/server.pem --tlsCAFile /home/ana/mongo-tls/ca.pem
+...   --tlsCertificateKeyFile /home/ana/mongo-tls/server.pem --tlsCAFile /home/ana/mongo-tls/ca.pem \
+...   --tlsAllowConnectionsWithoutCertificates
 about to fork child process, waiting until server is ready for connections.
 forked process: 151222
 child process started successfully, parent exiting</pre>
@@ -174,7 +175,7 @@ test> db.adminCommand({ getCmdLineOpts: 1 }).parsed.net
 <tr><td><code>--tlsCertificateKeyFilePassword</code></td><td><code>net.tls.certificateKeyFilePassword</code></td><td>Senha da chave, se ela tiver uma</td></tr>
 <tr><td><code>--tlsCAFile</code></td><td><code>net.tls.CAFile</code></td><td>CA que assinou os clientes; exige certificado de cliente</td></tr>
 <tr><td><code>--tlsAllowConnectionsWithoutCertificates</code></td><td><code>net.tls.allowConnectionsWithoutCertificates</code></td><td>Dispensa certificado de cliente</td></tr>
-<tr><td><code>--tlsAllowInvalidCertificates</code></td><td><code>net.tls.allowInvalidCertificates</code></td><td ignora validação — <strong>nunca</strong> em produção</td></tr>
+<tr><td><code>--tlsAllowInvalidCertificates</code></td><td><code>net.tls.allowInvalidCertificates</code></td><td>ignora validação — <strong>nunca</strong> em produção</td></tr>
 </table>
 </div>
 
@@ -187,10 +188,12 @@ test> db.adminCommand({ getCmdLineOpts: 1 }).parsed.net
 <pre class="file" data-file="terminal">mongosh --tls --tlsCAFile /home/ana/mongo-tls/ca.pem "mongodb://127.0.0.1:27017/"</pre>
 
 <pre class="term">$ mongosh --tls --tlsCAFile /home/ana/mongo-tls/ca.pem "mongodb://127.0.0.1:27017/"
-Current Mongosh Log ID: 661c193d88fa40a1
-Connecting to: mongodb://127.0.0.1:27017/?directConnection=true
-Using MongoDB: 8.0.4
-Using Mongosh: 2.5.6
+Current Mongosh Log ID:	6b0770bc124e6cbefd89b03c
+Connecting to:		mongodb://127.0.0.1:27017/?directConnection=true&amp;serverSelectionTimeoutMS=2000&amp;appName=mongosh+2.5.6
+Using MongoDB:		8.0.4
+Using Mongosh:		2.5.6
+
+For mongosh info see: https://www.mongodb.com/docs/mongodb-shell/
 
 test> db.version()
 8.0.4</pre>
@@ -262,8 +265,9 @@ Verify return code: 62 (hostname mismatch)</pre>
 <div class="cenario">
 <strong>Erro 3 — o nome não bate</strong>
 <p>O certificado é de <code>ana-notebook</code>, e a aplicação conecta por <code>banco.lojadaana.com.br</code>. A assinatura confere, a data confere, e ainda assim falha:</p>
-<pre class="out">MongoServerSelectionError: Hostname/IP does not match certificate's altnames: Host: banco.lojadaana.com.br. is not in the cert's altnames: DNS:ana-notebook, IP Address:127.0.0.1</pre>
-<p>A mensagem lista os nomes que o certificado cobre. A correção é emitir um certificado novo com o nome certo no SAN — não desligar a verificação. Nomes errados em certificado são o motivo número um de “funciona na minha máquina e não no servidor”.</p>
+<pre class="out">verify error:num=62:hostname mismatch
+Verify return code: 62 (hostname mismatch)</pre>
+<p>A mensagem lista o motivo: “hostname mismatch”, o nome pedido não está na lista do certificado. A correção é emitir um certificado novo com o nome certo no SAN — não desligar a verificação. Nomes errados em certificado são o motivo número um de “funciona na minha máquina e não no servidor”. Os drivers costumam traduzir o mesmo problema como <code>Hostname/IP does not match certificate's altnames</code>, listando os nomes que o certificado cobre.</p>
 </div>
 
 <div class="note">

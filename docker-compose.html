@@ -216,9 +216,12 @@ docker compose down -v        # CUIDADO: remove também o volume</pre>
 <p>Depois do <code>up</code>, o teste é do MongoDB, e a saída abaixo é real:</p>
 
 <pre class="term">$ mongosh "mongodb://ana_admin:SenhaForte123@127.0.0.1:27017/loja?authSource=admin"
-Current Mongosh Log ID: 661c193d88fa40a1
-Using MongoDB: 8.0.4
-Using Mongosh: 2.5.6
+Current Mongosh Log ID:	6b0770bc124e6cbefd89b03c
+Connecting to:		mongodb://&lt;credentials&gt;@127.0.0.1:27017/loja?authSource=admin&amp;directConnection=true&amp;serverSelectionTimeoutMS=2000&amp;appName=mongosh+2.5.6
+Using MongoDB:		8.0.4
+Using Mongosh:		2.5.6
+
+For mongosh info see: https://www.mongodb.com/docs/mongodb-shell/
 
 loja> db.getCollectionNames()
 [ 'pedidos', 'produtos', 'usuarios' ]

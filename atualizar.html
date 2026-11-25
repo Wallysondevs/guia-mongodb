@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — atualizando a versão: binário, FCV e ordem segura | Guia MongoDB</title>
+<meta name="description" content="Atualizar a versão do MongoDB sem perder dado: a diferença entre binário e featureCompatibilityVersion, a ordem dos passos, o confirm obrigatório e os erros reais do servidor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">atualizando a versão</span></h1>
+
+<p class="intro">A <strong>Ana</strong> roda MongoDB 7.0 e leu que a 8.0 é mais rápida. Baixou o pacote novo e ficou com a mão no mouse sem clicar: e se o banco da loja não abrir depois? E se abrir e o site parar? Atualizar banco não é como atualizar aplicativo de celular — envolve <strong>dados em disco</strong>, <strong>compatibilidade de formato</strong> e um botão chamado <em>feature compatibility version</em> que decide se o servidor vai usar recursos novos. Nesta aula você vê as três versões que vivem juntas, a ordem segura dos passos e as mensagens reais que o servidor devolve quando você tenta pular etapa.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>As três versões que precisam combinar: binário, FCV e driver.</li>
+  <li>Como descobrir a versão do servidor e a compatibilidade de recursos.</li>
+  <li>Por que existe a <code>featureCompatibilityVersion</code> e o que ela muda.</li>
+  <li>A ordem recomendada dos passos, com o que fazer em cada um.</li>
+  <li>Como ensaiar descida e subida de FCV num servidor de teste.</li>
+  <li>O papel do <code>confirm: true</code> e por que ele existe.</li>
+  <li>Como parar o servidor sem corromper nada — e o erro que aparece no cliente.</li>
+  <li>O que muda em <em>replica set</em> (e por que essa parte é ilustrativa aqui).</li>
+  <li>Os erros reais: FCV inválida, confirmação faltando, versão sem volta.</li>
+  <li>O checklist que evita o incidente de domingo.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, com <code>mongosh</code> 2.5.6, num servidor de teste. O valor de FCV foi alterado e devolvido ao original durante a coleta — é o ensaio da seção 5. A parte de <em>replica set</em> está marcada como ilustrativa, porque este laboratório tem um servidor único. As caixas “Experimente” rodam no simulador do <code>mongosh</code>, que responde <code>db.version()</code> e as consultas comuns.</p>
+
+<hr>
+
+<h2>1. A ideia: trocar o motor sem parar a viagem</h2>
+
+<p>Imagine trocar o motor do carro. Você não faz isso com o carro andando na estrada: para, esfria, desconecta, troca, testa em marcha lenta, e só depois volta para a estrada. Um banco de dados é igual — com uma diferença: o “motor” tem duas partes que podem ser trocadas em momentos diferentes, o <strong>programa</strong> e o <strong>formato dos dados</strong>.</p>
+
+<p>O programa é o <code>mongod</code>. Trocar é parar o processo, instalar a versão nova e subir de novo. O formato dos dados é outra história: cada versão nova pode introduzir estruturas internas (índices, formato de metadados, comportamento de campo) que a versão anterior não sabe ler. Se o servidor passasse a usá-las automaticamente, não haveria volta — e é exatamente isso que a <strong>FCV</strong> controla.</p>
+
+<p>FCV é a sigla de <em>featureCompatibilityVersion</em>, algo como “versão de compatibilidade de recursos”. Ela diz ao servidor: “use o comportamento desta versão”. Você pode ter o binário 8.0 rodando com FCV 7.0 — é assim que se atualiza com rede de segurança: primeiro o programa, depois o formato, em dois passos separados.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No carro</th><th>No MongoDB</th></tr>
+<tr><td>O motor novo</td><td>O binário novo (<code>mongod</code> 8.0)</td></tr>
+<tr><td>O combustível e o óleo que o motor aceita</td><td>A FCV (7.0 ou 8.0)</td></tr>
+<tr><td>O painel e os controles</td><td>O driver e o <code>mongosh</code></td></tr>
+<tr><td>Testar em marcha lenta antes da estrada</td><td>Ensaio em servidor de teste, com cópia dos dados</td></tr>
+<tr><td>O reboque, se der errado</td><td>Backup + <code>mongorestore</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. As três versões que precisam combinar</h2>
+
+<p>Quando alguém diz “meu MongoDB é 8.0”, pode estar falando de três coisas diferentes. Confundir é a origem de metade dos problemas de atualização.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Versão</th><th>Como ver</th><th>Quem atualiza</th><th>Se ficar velha</th></tr>
+<tr><td>Binário do servidor</td><td><code>mongod --version</code></td><td>Você, instalando o pacote</td><td>Fica sem correção de segurança</td></tr>
+<tr><td>FCV</td><td><code>getParameter: featureCompatibilityVersion</code></td><td>Você, com <code>setFeatureCompatibilityVersion</code></td><td>Não usa recursos novos; nada quebra</td></tr>
+<tr><td>Driver / <code>mongosh</code></td><td><code>mongosh --version</code></td><td>Você, atualizando a biblioteca</td><td>Pode não falar com o servidor novo</td></tr>
+</table>
+</div>
+
+<p>O binário se apresenta assim:</p>
+
+<pre class="file" data-file="terminal">mongod --version</pre>
+
+<pre class="term">$ mongod --version
+db version v8.0.4
+Build Info: {
+    "version": "8.0.4",
+    "gitVersion": "bc35ab4305d9920d9d0491c1c9ef9b72383d31f9",
+    "openSSLVersion": "OpenSSL 3.0.13 30 Jan 2024",
+    "modules": [],
+    "allocator": "tcmalloc-google",
+    "environment": {
+        "distmod": "ubuntu2404",
+        "distarch": "x86_64",
+        "target_arch": "x86_64"
+    }
+}</pre>
+
+<dl class="anatomy">
+  <dt>db version</dt><dd>a versão do servidor, com os três números: maior, menor e correção. Mudança no primeiro (<code>7</code> → <code>8</code>) é grande; no último (<code>8.0.4</code> → <code>8.0.5</code>) é correção de erro.</dd>
+  <dt>gitVersion</dt><dd>o commit exato que gerou o binário. Útil para relatar problema e para conferir se dois servidores são realmente idênticos.</dd>
+  <dt>openSSLVersion</dt><dd>a biblioteca de criptografia usada. Importa para TLS: versão antiga de OpenSSL pode não suportar o que você precisa.</dd>
+  <dt>modules</dt><dd>módulos extras compilados. <code>[]</code> significa Community pura; uma build Enterprise lista o módulo <code>enterprise</code> aqui.</dd>
+  <dt>environment.distmod</dt><dd>a distribuição alvo (<code>ubuntu2404</code>). Instalar pacote de outra distribuição é fonte de erro bizarro de biblioteca.</dd>
+  <dt>distarch / target_arch</dt><dd>arquitetura (<code>x86_64</code>). Em ARM (servidor Ampere, Mac M1) o valor é <code>aarch64</code>.</dd>
+</dl>
+
+<p>O <code>mongosh</code> mostra a própria versão e, ao conectar, a do servidor:</p>
+
+<pre class="term">$ mongosh --version
+2.5.6
+
+$ mongosh --quiet --port 27017
+test> db.version()
+8.0.4</pre>
+
+<hr>
+
+<h2>3. A FCV: o botão que decide o formato</h2>
+
+<p>Ler a FCV é uma linha, e deve ser a primeira coisa que você faz antes de planejar atualização:</p>
+
+<pre class="file" data-file="mongosh">db.adminCommand({ getParameter: 1, featureCompatibilityVersion: 1 })</pre>
+
+<pre class="term">admin> db.adminCommand({ getParameter: 1, featureCompatibilityVersion: 1 })
+{ featureCompatibilityVersion: { version: '8.0' }, ok: 1 }</pre>
+
+<p>Três estados possíveis, e é importante conhecer os três:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Binário</th><th>FCV</th><th>Situação</th><th>O que significa</th></tr>
+<tr><td>8.0</td><td>8.0</td><td>Normal</td><td>Usa todos os recursos da 8.0</td></tr>
+<tr><td>8.0</td><td>7.0</td><td>Recém-atualizado</td><td>Roda o binário novo, mas com comportamento antigo — a rede de segurança</td></tr>
+<tr><td>7.0</td><td>8.0</td><td><strong>Inválido</strong></td><td>Servidor antigo com metadados novos: não sobe</td></tr>
+</table>
+</div>
+
+<p>O terceiro caso é o que você nunca quer. Se o binário 7.0 encontra dados marcados como 8.0, ele se recusa a iniciar — de propósito, para não corromper. É por isso que a subida de FCV é o <strong>último</strong> passo: enquanto ela estiver em 7.0, você ainda consegue voltar o binário.</p>
+
+<div class="warning">
+<strong>A volta tem prazo</strong>
+<p>Depois de subir a FCV para 8.0, o próprio servidor avisa que voltar exige assistência do suporte. Não é ameaça: recursos novos podem ter gravado dados em formato que a versão antiga não entende. Trate a subida de FCV como o ponto sem retorno e faça backup imediatamente antes.</p>
+</div>
+
+<hr>
+
+<h2>4. A ordem recomendada, passo por passo</h2>
+
+<p>Para um servidor único, a sequência que funciona é esta. Cada passo tem um teste antes do próximo:</p>
+
+<ol>
+  <li><strong>Backup completo</strong> com <code>mongodump</code> e um teste de restore em banco separado.</li>
+  <li><strong>Leia as notas de lançamento</strong> da versão alvo: mudanças que quebram comportamento, recursos removidos, índices obsoletos.</li>
+  <li><strong>Atualize o driver</strong> da aplicação para uma versão que suporte o servidor novo. Driver antigo com servidor novo é receita de erro estranho.</li>
+  <li><strong>Pare o <code>mongod</code></strong> com <code>db.shutdownServer()</code> ou pelo serviço do sistema.</li>
+  <li><strong>Instale o binário novo</strong> (ou troque o link simbólico) mantendo o mesmo <code>dbPath</code>.</li>
+  <li><strong>Suba com a FCV antiga</strong> — ela continua 7.0 e o servidor usa o comportamento antigo.</li>
+  <li><strong>Teste a aplicação</strong>: as consultas principais, os índices, as agregações.</li>
+  <li><strong>Suba a FCV</strong> com <code>setFeatureCompatibilityVersion</code> e <code>confirm: true</code>.</li>
+  <li><strong>Teste de novo</strong> e monitore por alguns dias.</li>
+  <li><strong>Guarde o backup</strong> até ter certeza de que não vai voltar.</li>
+</ol>
+
+<pre class="file" data-file="mongosh">db.adminCommand({ setFeatureCompatibilityVersion: "8.0", confirm: true })</pre>
+
+<dl class="anatomy">
+  <dt>db.adminCommand</dt><dd>comandos administrativos rodam por aqui. O <code>setFeatureCompatibilityVersion</code> só existe nesse caminho, não como método de coleção.</dd>
+  <dt>setFeatureCompatibilityVersion</dt><dd>o comando que muda o comportamento do servidor e marca os metadados. Ele grava uma entrada no banco <code>admin</code> e é replicado.</dd>
+  <dt>"8.0"</dt><dd>a versão alvo, como texto, com um decimal. Não escreva <code>8</code> nem <code>8.0.4</code>: o valor é a linha de versão.</dd>
+  <dt>confirm: true</dt><dd>a confirmação explícita. Sem ela, o servidor recusa e explica por quê (seção 6). Existe para evitar que um comando digitado por engano marque os dados sem volta.</dd>
+</dl>
+
+<hr>
+
+<h2>5. O ensaio: descer e subir a FCV num servidor de teste</h2>
+
+<p>Antes de fazer no banco da loja, faça no banco de teste. Este é o ensaio real, feito nesta máquina — reparando que aqui a FCV já era 8.0 e foi baixada de propósito:</p>
+
+<pre class="term">admin> db.adminCommand({ setFeatureCompatibilityVersion: "7.0", confirm: true })
+{ ok: 1 }
+admin> db.adminCommand({ getParameter: 1, featureCompatibilityVersion: 1 })
+{ featureCompatibilityVersion: { version: '7.0' }, ok: 1 }</pre>
+
+<p>Baixar FCV é o que você faria para “voltar ao comportamento antigo” depois de uma atualização. O servidor aceitou porque a confirmação foi dada e porque nenhum recurso exclusivo da 8.0 estava em uso. Agora a subida de volta:</p>
+
+<pre class="term">admin> db.adminCommand({ setFeatureCompatibilityVersion: "8.0" })
+Uncaught:
+MongoServerError: Once you have upgraded to 8.0, you will not be able to downgrade FCV and binary version without support assistance. Please re-run this command with 'confirm: true' to acknowledge this and continue with the FCV upgrade.</pre>
+
+<p>“Uma vez atualizado para 8.0, você não conseguirá voltar a FCV nem o binário sem assistência do suporte. Rode de novo com <code>confirm: true</code> para reconhecer e continuar.” O servidor está te obrigando a ler o aviso antes de apertar o botão. A resposta certa:</p>
+
+<pre class="term">admin> db.adminCommand({ setFeatureCompatibilityVersion: "8.0", confirm: true })
+{ ok: 1 }
+admin> db.adminCommand({ getParameter: 1, featureCompatibilityVersion: 1 })
+{ featureCompatibilityVersion: { version: '8.0' }, ok: 1 }</pre>
+
+<p>Três coisas para notar nesse ensaio. Primeiro, o comando é <strong>idempotente no estado</strong>: rodar quando já está em 8.0 também exige <code>confirm</code>, porque o servidor não sabe se você quer mesmo. Segundo, a mudança é <strong>imediata</strong> e não precisa de reinício. Terceiro, o <code>ok: 1</code> não significa “testei”: a aplicação precisa ser exercitada depois, porque o comportamento novo só aparece quando alguém usa.</p>
+
+<div class="note">
+<strong>Sobre o <code>upgradeCheckAllDBs</code></strong>
+<p>Versões antigas do <code>mongosh</code> ofereciam um comando de verificação prévia. No <code>mongosh</code> 2.5.6 desta máquina, ele não existe: filtrando os métodos do <code>db</code> por “upgrad”, a resposta é uma lista vazia:</p>
+<pre class="out">admin&gt; Object.keys(db).filter(k =&gt; /upgrad/i.test(k))
+[]</pre>
+<p>Não conte com ele. A verificação prática é restaurar o backup num servidor da versão nova e rodar as consultas da aplicação ali — o ensaio de verdade.</p>
+</div>
+
+<hr>
+
+<h2>6. Valores aceitos e o erro de FCV inválida</h2>
+
+<p>A FCV não aceita qualquer número: precisa ser uma versão que aquele binário conhece. Tentar o futuro é recusado com a lista do que é aceito:</p>
+
+<pre class="term">admin> db.adminCommand({ setFeatureCompatibilityVersion: "9.0" })
+Uncaught:
+MongoServerError: Invalid feature compatibility version value '9.0'; expected '7.0' or '7.3' or '8.0'. See https://docs.mongodb.com/master/release-notes/7.0-compatibility/#feature-compatibility.</pre>
+
+<dl class="anatomy">
+  <dt>Invalid feature compatibility version value</dt><dd>“valor inválido de FCV”. Não é erro de permissão nem de sintaxe: é o servidor dizendo que aquele número não existe para ele.</dd>
+  <dt>'9.0'</dt><dd>o que você pediu, entre aspas simples — o <code>mongosh</code> formata texto assim.</dd>
+  <dt>expected '7.0' or '7.3' or '8.0'</dt><dd>a lista de valores válidos <strong>neste</strong> binário. Repare que 7.3 aparece: é uma versão de desenvolvimento que aceita recursos intermediários.</dd>
+  <dt>o link</dt><dd>a página de compatibilidade da documentação. Vale abrir: lista o que muda entre as duas versões.</dd>
+</dl>
+
+<p>Do lado do servidor, o valor também não é aceito como número solto: <code>8</code> em vez de <code>"8.0"</code> costuma virar erro de tipo. Use sempre texto com um decimal.</p>
+
+<hr>
+
+<h2>7. Parar e subir do jeito certo</h2>
+
+<p>Trocar binário exige parar. Parar banco do jeito errado (matando o processo) deixa o WiredTiger recuperando journal na próxima subida — geralmente funciona, mas é risco desnecessário.</p>
+
+<pre class="term">admin> db.shutdownServer()
+Uncaught:
+MongoNetworkError: connection 1 to 127.0.0.1:27032 closed</pre>
+
+<p>Essa mensagem assusta e é normal: o servidor desligou <em>durante</em> a resposta, então a conexão caiu. O desligamento foi limpo — o log registra <code>"msg":"mongod shutdown complete"</code> e o processo termina com código 0. Se você estiver usando <code>systemd</code>, o equivalente é <code>systemctl stop mongod</code>, que faz o mesmo com um sinal tratado.</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T23:16:43.854+00:00"},"s":"I",  "c":"CONTROL",  "id":23138,   "ctx":"initandlisten","msg":"Shutting down","attr":{"exitCode":0}}</pre>
+
+<p>Repare em <code>exitCode: 0</code>: saída limpa. Se o log mostrar código diferente de zero, ou se a última linha for uma falha, investigue antes de subir a versão nova — atualizar em cima de um problema antigo só mistura as causas.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma de parar</th><th>Comando</th><th>Qualidade</th></tr>
+<tr><td>Comando do servidor</td><td><code>db.shutdownServer()</code></td><td>Boa: fecha arquivos com calma</td></tr>
+<tr><td>Serviço do sistema</td><td><code>systemctl stop mongod</code></td><td>Boa: sinal tratado e log registrado</td></tr>
+<tr><td>Sinal SIGTERM</td><td><code>kill &lt;pid&gt;</code></td><td>Aceitável: o <code>mongod</code> trata</td></tr>
+<tr><td>Sinal SIGKILL</td><td><code>kill -9 &lt;pid&gt;</code></td><td>Ruim: recuperação no próximo boot</td></tr>
+<tr><td>Desligar a máquina</td><td><code>poweroff</code> sem parar o serviço</td><td>Ruim: depende do init e do sistema de arquivos</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>8. Replica set e cluster: um nó por vez</h2>
+
+<div class="note">
+<strong>Ilustrativo</strong>
+<p>Este laboratório tem um servidor único, então esta seção <strong>não</strong> tem saída real para mostrar — e o guia não inventa. O que segue é o procedimento documentado, para você reconhecer o assunto quando encontrar. Teste em ambiente próprio antes de aplicar em produção.</p>
+</div>
+
+<p>Em <em>replica set</em> (conjunto de réplicas), a atualização é <strong>contínua e ordenada</strong>:</p>
+
+<ol>
+  <li>Atualize primeiro os nós <strong>secundários</strong>, um por vez, esperando cada um voltar a <code>SECONDARY</code> e alcançar o primário.</li>
+  <li>Faça o primário <strong>ceder</strong> a liderança (<code>rs.stepDown()</code>) para outro nó já atualizado.</li>
+  <li>Atualize o nó que era primário.</li>
+  <li>Só depois de todos os nós com o binário novo, suba a FCV.</li>
+</ol>
+
+<p>Em <em>sharded cluster</em>, a ordem clássica é: <em>mongos</em> primeiro, depois os nós de configuração, depois os <em>shards</em> — sempre com a FCV antiga até o fim. É trabalho de janela de manutenção, com plano escrito e alguém acompanhando.</p>
+
+<p>O ponto que vale para qualquer topologia: <strong>um nó por vez, testando entre nós</strong>. Atualizar dois ao mesmo tempo transforma um problema em queda. E o alerta da seção 3 continua valendo: depois de subir a FCV, a volta é caro.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — a FCV que não existe</strong>
+<p>Você leu que a versão nova é 9.0 e tentou pular direto:</p>
+<pre class="out">MongoServerError: Invalid feature compatibility version value '9.0'; expected '7.0' or '7.3' or '8.0'. See https://docs.mongodb.com/master/release-notes/7.0-compatibility/#feature-compatibility.</pre>
+<p>A lista <code>expected</code> é a bússola: mostra o que o binário atual aceita. Se você quer 9.0, primeiro instale o binário que aceita 9.0 — e a FCV só sobe <strong>depois</strong> do binário, nunca antes.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — falta o <code>confirm</code></strong>
+<p>Você rodou o comando “limpo”, sem confirmação, e achou que não funcionou:</p>
+<pre class="out">MongoServerError: Once you have upgraded to 8.0, you will not be able to downgrade FCV and binary version without support assistance. Please re-run this command with 'confirm: true' to acknowledge this and continue with the FCV upgrade.</pre>
+<p>É recusa proposital, não falha. O comando explica o risco e pede que você confirme. Se você não sabe o que significa “não poder voltar sem assistência”, não confirme: leia as notas de lançamento, faça backup e ensaie antes.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o servidor que não sobe depois da troca</strong>
+<p>Você trocou o binário, e o <code>mongod</code> não inicia. As duas causas mais comuns aparecem em mensagens diferentes:</p>
+<pre class="out">{"t":{"$date":"2026-11-25T23:32:34.176Z"},"s":"F","c":"CONTROL","id":20574,"ctx":"main","msg":"Error during global initialization","attr":{"error":{"code":38,"codeName":"FileNotOpen","errmsg":"Can't initialize rotatable log file :: caused by :: Failed to open /home/ana/nao-existe/mongod.log"}}}</pre>
+<p>Aqui o problema é caminho de configuração: o arquivo apontado não existe ou o usuário não tem permissão. A outra causa é versão: se o <code>dbPath</code> foi marcado por binário mais novo e você voltou o binário, o servidor recusa a subir — e a mensagem no log fala de incompatibilidade de versão de dados. Nesse caso, o caminho de volta é restaurar o backup no binário novo, não insistir no antigo.</p>
+</div>
+
+<hr>
+
+<h2>10. Checklist da atualização</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>#</th><th>Antes de começar</th><th>Como conferir</th></tr>
+<tr><td>1</td><td>Versão atual do binário</td><td><code>mongod --version</code></td></tr>
+<tr><td>2</td><td>FCV atual</td><td><code>getParameter: featureCompatibilityVersion</code></td></tr>
+<tr><td>3</td><td>Versão do driver da aplicação</td><td><code>npm ls mongodb</code> (ou equivalente)</td></tr>
+<tr><td>4</td><td>Backup recente e testado</td><td><code>mongodump</code> + <code>mongorestore</code> em banco separado</td></tr>
+<tr><td>5</td><td>Notas de lançamento lidas</td><td>Mudanças que quebram, recursos removidos</td></tr>
+<tr><td>6</td><td>Janela de manutenção combinada</td><td>Quem avisa o cliente, e como</td></tr>
+<tr><td>7</td><td>Plano de volta escrito</td><td>Backup, tempo de restore, quem decide</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>#</th><th>Durante</th><th>Como conferir</th></tr>
+<tr><td>8</td><td>Servidor parado limpo</td><td>Log com <code>"exitCode":0</code></td></tr>
+<tr><td>9</td><td>Binário novo no lugar</td><td><code>mongod --version</code> mostra a versão alvo</td></tr>
+<tr><td>10</td><td>Subiu com FCV antiga</td><td><code>db.version()</code> novo, FCV antiga</td></tr>
+<tr><td>11</td><td>Aplicação testada</td><td>Consultas principais, índices, agregações</td></tr>
+<tr><td>12</td><td>FCV subida com <code>confirm</code></td><td><code>{ ok: 1 }</code> e leitura confirmando</td></tr>
+<tr><td>13</td><td>Monitoramento alguns dias</td><td><code>mongostat</code>, log, latência (aula <a href="monitoramento.html">Monitoramento</a>)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th><th>Papel necessário</th></tr>
+<tr><td><code>mongod --version</code></td><td>Versão do binário e build</td><td>usuário local</td></tr>
+<tr><td><code>db.version()</code></td><td>Versão do servidor conectado</td><td>qualquer autenticado</td></tr>
+<tr><td><code>mongosh --version</code></td><td>Versão do shell</td><td>usuário local</td></tr>
+<tr><td><code>db.adminCommand({ getParameter: 1, featureCompatibilityVersion: 1 })</code></td><td>FCV atual</td><td><code>clusterMonitor</code></td></tr>
+<tr><td><code>db.adminCommand({ setFeatureCompatibilityVersion: "8.0", confirm: true })</code></td><td>Muda a FCV</td><td><code>root</code></td></tr>
+<tr><td><code>db.shutdownServer()</code></td><td>Desliga com calma</td><td><code>root</code> / <code>hostManager</code></td></tr>
+<tr><td><code>db.serverStatus().version</code></td><td>Versão, pelo diagnóstico</td><td><code>clusterMonitor</code></td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem</th><th>Significa</th><th>Ação</th></tr>
+<tr><td><code>Invalid feature compatibility version value '9.0'</code></td><td>Valor não aceito pelo binário</td><td>Usar um dos valores de <code>expected</code></td></tr>
+<tr><td><code>… re-run this command with 'confirm: true'</code></td><td>Falta confirmação</td><td>Ler o aviso e confirmar, se for o caso</td></tr>
+<tr><td><code>MongoNetworkError: connection 1 … closed</code> após <code>shutdownServer</code></td><td>Servidor desligou durante a resposta</td><td>Normal; conferir <code>exitCode: 0</code> no log</td></tr>
+<tr><td><code>Can't initialize rotatable log file</code></td><td>Caminho de log inválido</td><td>Criar pasta e corrigir permissão</td></tr>
+<tr><td>Servidor recusa subir após troca de binário</td><td>FCV/dados mais novos que o binário</td><td>Voltar ao binário novo; restaurar backup se preciso</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:version\(\);;semerro;;outre:^8\.0\.\d+">
+<p class="try-task"><strong>Missão:</strong> antes de planejar qualquer atualização, descubra a versão do servidor a que você está conectado. Peça a versão.</p>
+<pre class="script" data-file="mongosh">db.stats()</pre>
+<pre class="solucao" data-file="mongosh">db.version()</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:getCollectionNames|show\s+collections;;outre:usuarios">
+<p class="try-task"><strong>Missão final:</strong> depois de atualizar, o teste de fumaça é ver se as coleções continuam lá. Liste os nomes das coleções do banco <code>loja</code>.</p>
+<pre class="script" data-file="mongosh">db.version()</pre>
+<pre class="solucao" data-file="mongosh">db.getCollectionNames()</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que é a <code>featureCompatibilityVersion</code> (FCV)?</p><label><input type="radio" name="q1"> a versão do driver da aplicação</label><label><input type="radio" name="q1"> a versão de comportamento de recursos que o servidor usa</label><label><input type="radio" name="q1"> o número da porta</label><label><input type="radio" name="q1"> a versão do sistema operacional</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual é a ordem correta numa atualização de servidor único?</p><label><input type="radio" name="q2"> subir FCV e depois trocar o binário</label><label><input type="radio" name="q2"> trocar o binário e subir FCV no mesmo instante</label><label><input type="radio" name="q2"> trocar o binário, testar, e só então subir a FCV</label><label><input type="radio" name="q2"> apagar o banco e restaurar na versão nova</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Por que <code>setFeatureCompatibilityVersion</code> exige <code>confirm: true</code>?</p><label><input type="radio" name="q3"> porque a volta depois é difícil e o servidor quer confirmação explícita</label><label><input type="radio" name="q3"> porque o comando é lento</label><label><input type="radio" name="q3"> porque precisa de senha de root</label><label><input type="radio" name="q3"> porque só funciona em réplica</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.adminCommand({ <input data-answer="getParameter">: 1, featureCompatibilityVersion: 1 })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Três versões vivem juntas: binário (<code>mongod --version</code>), FCV (<code>getParameter</code>) e driver/<code>mongosh</code>.</li>
+  <li>A FCV decide se o servidor usa recursos novos. Binário 8.0 com FCV 7.0 é o estado seguro durante a atualização.</li>
+  <li>Binário antigo com FCV nova é inválido: o servidor não sobe. Por isso a FCV sobe por último.</li>
+  <li>A ordem é: backup testado, notas lidas, driver atualizado, servidor parado, binário trocado, subida com FCV antiga, teste, FCV nova, teste de novo.</li>
+  <li><code>setFeatureCompatibilityVersion</code> aceita só os valores que o binário conhece (<code>7.0</code>, <code>7.3</code>, <code>8.0</code> neste servidor) e exige <code>confirm: true</code>.</li>
+  <li>Depois de subir a FCV, voltar exige assistência do suporte — trate como ponto sem retorno e faça backup antes.</li>
+  <li><code>db.shutdownServer()</code> derruba a conexão e o cliente mostra <code>MongoNetworkError</code>; isso é normal se o log registra <code>"exitCode":0</code>.</li>
+  <li><code>mongod --version</code> mostra também <code>distmod</code> e <code>modules</code>: distribuição alvo e edição (Community × Enterprise).</li>
+  <li>Em replica set, atualiza-se um nó por vez, secundários antes do primário, FCV no fim — assunto para janela de manutenção.</li>
+  <li>Ensaie no servidor de teste antes: baixar e subir a FCV ali mostra o comportamento e o susto sem custo.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

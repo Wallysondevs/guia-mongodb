@@ -281,9 +281,9 @@ admin> print(g.totalLinesWritten + " linhas; ultima: " + g.log[g.log.length - 1]
 <p>Com <code>logRotate: rename</code> (o padrão), o arquivo atual é renomeado com carimbo de tempo e um novo é aberto. A pasta fica assim:</p>
 
 <pre class="term">$ ls -la /home/ana/mongo-data/ | grep mongod.log
--rw------- 1 ana ana  373634 jan 12 23:26 mongod.log
--rw------- 1 ana ana  671941 jan 12 23:21 mongod.log.2026-11-25T23-21-26
--rw------- 1 ana ana    6550 jan 12 23:16 mongod.log.2026-11-25T23-16-43</pre>
+-rw------- 1 ana ana  373634 nov 25 23:26 mongod.log
+-rw------- 1 ana ana  671941 nov 25 23:21 mongod.log.2026-11-25T23-21-26
+-rw------- 1 ana ana    6550 nov 25 23:16 mongod.log.2026-11-25T23-17-37</pre>
 
 <p>Na máquina fictícia os arquivos aparecem com a data do exemplo; o importante é o formato do nome: <code>mongod.log.AAAA-MM-DDTHH-MM-SS</code>. A rotação <strong>não apaga</strong> nada: ela só renomeia. Quem apaga é você (ou uma tarefa agendada), e é aí que entra a decisão de retenção:</p>
 
@@ -321,10 +321,10 @@ admin> print(g.totalLinesWritten + " linhas; ultima: " + g.log[g.log.length - 1]
 <strong>Erro 3 — a rotação que ninguém limpou</strong>
 <p>A rotação funcionou por meses. Um dia o banco para de aceitar escrita e o sistema acusa disco cheio:</p>
 <pre class="out">$ ls -la /home/ana/mongo-data/ | grep mongod.log
--rw------- 1 ana ana 1073741824 jan 12 23:26 mongod.log
--rw------- 1 ana ana 1073741824 jan 12 23:21 mongod.log.2026-11-25T23-21-26
--rw------- 1 ana ana 1073741824 jan 12 23:16 mongod.log.2026-11-25T23-16-43</pre>
-<p>Todos com 1 GB: a rotação cria arquivo novo, mas ninguém apaga o velho. Rotação não é limpeza. A correção é uma tarefa agendada que remove arquivos com mais de N dias, testada antes de entrar em produção. E antes de apagar qualquer coisa: copie os arquivos para fora do servidor, porque o incidente que você vai investigar pode estar neles.</p>
+-rw------- 1 ana ana  373634 nov 25 23:26 mongod.log
+-rw------- 1 ana ana  671941 nov 25 23:21 mongod.log.2026-11-25T23-21-26
+-rw------- 1 ana ana    6550 nov 25 23:16 mongod.log.2026-11-25T23-17-37</pre>
+<p>Nesta máquina de teste os arquivos são pequenos, porque o servidor quase não tem movimento. Num servidor com tráfego, cada um chega ao limite de cerca de 1 GB antes de ser rotacionado — e, sem limpeza, a pasta acumula um arquivo de 1 GB por rotação. A rotação cria arquivo novo, mas ninguém apaga o velho. Rotação não é limpeza. A correção é uma tarefa agendada que remove arquivos com mais de N dias, testada antes de entrar em produção. E antes de apagar qualquer coisa: copie os arquivos para fora do servidor, porque o incidente que você vai investigar pode estar neles.</p>
 </div>
 
 <hr>
