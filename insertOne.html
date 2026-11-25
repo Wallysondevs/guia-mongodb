@@ -170,7 +170,7 @@ loja>
 
 <pre class="file" data-file="com-id.js">db.usuarios.insertOne({ _id: 4, nome: "Elisa", cidade: "Recife" })</pre>
 
-<dl class="anatomy">
+<dl>
   <dt>_id</dt><dd>o <strong>campo identificador</strong>. O sublinhado na frente é convenção do MongoDB: ele marca os campos de controle. Escreva exatamente assim, em minúsculas.</dd>
   <dt>: 4</dt><dd>o valor escolhido, um <strong>número inteiro</strong>. Número sem aspas é número; com aspas, seria o texto <code>"4"</code> — e os dois não são a mesma coisa para o banco.</dd>
   <dt>,</dt><dd>a vírgula que separa este campo dos próximos. Sem ela, o comando não compila.</dd>
@@ -325,7 +325,10 @@ db.usuarios.countDocuments()</pre>
 <strong>Erro 3 — passar um texto no lugar do documento</strong>
 <p>Este é o mais traiçoeiro, porque <strong>não dá erro</strong>. Se você passar um texto, o MongoDB trata o texto como uma sequência de caracteres e grava um campo para cada letra.</p>
 <pre class="file" data-file="errado3.js">db.usuarios.insertOne("Ana")</pre>
-<pre class="out">{ acknowledged: true, insertedId: ObjectId('6b0768449472c49c8a89b03d') }</pre>
+<pre class="out">{
+  acknowledged: true,
+  insertedId: ObjectId('6b0768449472c49c8a89b03d')
+}</pre>
 <p>O recibo parece perfeito. Mas o documento gravado é outro:</p>
 <pre class="term">$ mongosh loja
 loja> db.usuarios.insertOne("Ana")

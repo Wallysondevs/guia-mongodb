@@ -73,13 +73,13 @@
 
 <pre class="file" data-file="mongosh">mongosh</pre>
 
-<dl class="anatomy">
-  <dt>Current Mongosh Log ID</dt><dd>um identificador da <strong>sessão</strong> que acabou de abrir. Serve para achar o registro dessa sessão no arquivo de log, se algo der errado. Muda a cada abertura; você nunca precisa digitá-lo.</dd>
-  <dt>Connecting to</dt><dd>o <strong>endereço</strong> do servidor: aqui, <code>mongodb://127.0.0.1:27017</code>, que é "esta mesma máquina, porta 27017". Se você quisesse conectar em outro computador, seria aqui que o endereço apareceria.</dd>
-  <dt>Using MongoDB</dt><dd>a versão do <strong>servidor</strong> (<code>mongod</code>): 8.0.4. É quem guarda os dados.</dd>
-  <dt>Using Mongosh</dt><dd>a versão do <strong>shell</strong>: 2.5.6. É o programa que você está digitando. São dois programas diferentes, e é normal as versões não serem iguais.</dd>
-  <dt>------</dt><dd>o começo dos <strong>avisos de inicialização</strong> do servidor (memória, sistema de arquivos, limites do sistema). São recados para quem administra a máquina, não para quem está aprendendo a inserir documento. Pode ignorar nesta aula.</dd>
-</dl>
+<ul>
+  <li><code>Current Mongosh Log ID</code> — um identificador da <strong>sessão</strong> que acabou de abrir. Serve para achar o registro dessa sessão no arquivo de log, se algo der errado. Muda a cada abertura; você nunca precisa digitá-lo.</li>
+  <li><code>Connecting to</code> — o <strong>endereço</strong> do servidor: aqui, <code>mongodb://127.0.0.1:27017</code>, que é "esta mesma máquina, porta 27017". Se você quisesse conectar em outro computador, seria aqui que o endereço apareceria.</li>
+  <li><code>Using MongoDB</code> — a versão do <strong>servidor</strong> (<code>mongod</code>): 8.0.4. É quem guarda os dados.</li>
+  <li><code>Using Mongosh</code> — a versão do <strong>shell</strong>: 2.5.6. É o programa que você está digitando. São dois programas diferentes, e é normal as versões não serem iguais.</li>
+  <li><code>------</code> — o começo dos <strong>avisos de inicialização</strong> do servidor (memória, sistema de arquivos, limites do sistema). São recados para quem administra a máquina, não para quem está aprendendo a inserir documento. Pode ignorar nesta aula.</li>
+</ul>
 
 <pre class="term">$ mongosh
 Current Mongosh Log ID:	6b0767dd3f8dbf91c989b03c
@@ -95,7 +95,7 @@ test>
 
 <p>Repare na última linha: <code>test&gt;</code>. Sem banner, sem explicação, sem "bem-vinda". O shell simplesmente passou a esperar. E o banco atual é <code>test</code> — o nome mais enganoso do MongoDB para quem está começando, porque parece que você fez alguma coisa errada. Não fez: <code>test</code> é o banco que o <code>mongosh</code> usa quando ninguém disse qual usar. Ele existe para testes rápidos e não deve guardar os dados da lojinha.</p>
 
-<p>Também é normal o terminal mostrar um <code>&gt;</code> sozinho, como <code>&gt;</code>, quando você abre o <code>mongosh</code> sem se conectar a nenhum banco. Alguns guias antigos mostram <code>&gt;</code> e outros mostram <code>test&gt;</code>; os dois querem dizer a mesma coisa: <em>"estou pronto, e o banco atual é o padrão"</em>.</p>
+<p>Em tutoriais antigos você vai encontrar o prompt só com <code>&gt;</code>, sem nome de banco na frente: era o shell antigo (<code>mongo</code>), que não mostrava o banco atual. No <code>mongosh</code> o nome aparece sempre, e é por isso que ele serve de bússola: se a tela mostra <code>test&gt;</code> e você esperava <code>loja&gt;</code>, pare e troque de banco antes de digitar qualquer coisa que grave.</p>
 
 <hr>
 
@@ -109,15 +109,14 @@ loja>
 
 <dl class="anatomy">
   <dt>loja</dt><dd>o <strong>nome do banco atual</strong>, escrito pelo shell. Você não digita isso: ele aparece sozinho, e muda quando você troca de banco. Se você vir <code>test</code> aqui, é porque está no banco de testes.</dd>
-  <dt>&gt;</dt><dd>o <strong>sinal de pronto</strong>. Em português claro: "pode digitar". Quando o comando ainda não terminou, esse sinal vira <code>...</code> (seção 6). Quando o shell está ocupado, o sinal simplesmente não aparece.</dd>
-  <dt>o espaço depois do <code>&gt;</code></dt><dd>é só conforto visual, para o seu texto não grudar no sinal. Ele <strong>não</strong> faz parte do comando, e você nunca precisa digitá-lo ao copiar um exemplo deste guia.</dd>
+  <dt>&gt;</dt><dd>o <strong>sinal de pronto</strong>. Em português claro: "pode digitar". O espaço que vem depois dele é só conforto visual, para o seu texto não grudar no sinal — ele não faz parte do comando. Quando o comando ainda não terminou, esse sinal vira <code>...</code> (seção 6).</dd>
 </dl>
 
 <p>Agora que você sabe ler a plaquinha, dá para usar o comando mais curto do MongoDB. Ele não tem parênteses, não tem ponto, não tem argumento: é a palavra <code>db</code> sozinha.</p>
 
 <pre class="file" data-file="onde.js">db</pre>
 
-<dl class="anatomy">
+<dl>
   <dt>db</dt><dd>uma <strong>variável que o <code>mongosh</code> já cria para você</strong> ao abrir a sessão. Ela guarda o objeto do banco atual. Note que não há parênteses: você não está <em>chamando</em> nada, está pedindo ao shell para mostrar o conteúdo da variável.</dd>
 </dl>
 
@@ -197,10 +196,10 @@ loja
 loja> db.getName()
 loja
 loja> db.usuarios.findOne({ _id: 1 }).nome
-'Ana'
+Ana
 </pre>
 
-<p>As duas primeiras linhas parecem iguais, mas não são: <code>db</code> é a variável, e o shell escolheu mostrar o nome dela; <code>db.getName()</code> é um <strong>método</strong> chamado com parênteses, que devolve o nome como texto. O resultado na tela é o mesmo, <code>loja</code>. A terceira linha já é um documento de verdade: <code>'Ana'</code> saiu entre aspas simples porque é texto, e as aspas são do formatador do <code>mongosh</code>, não do dado gravado.</p>
+<p>As duas primeiras linhas parecem iguais, mas não são: <code>db</code> é a variável, e o shell escolheu mostrar o nome dela; <code>db.getName()</code> é um <strong>método</strong> chamado com parênteses, que devolve o nome como texto. O resultado na tela é o mesmo, <code>loja</code>. A terceira linha vai um passo além: ela busca o documento da Ana e pede só o campo <code>nome</code>. Saiu <code>Ana</code>, sem aspas, porque o resultado é um texto solto — quando o mesmo texto aparece <em>dentro</em> de um documento, o formatador do <code>mongosh</code> o mostra entre aspas simples, como <code>'Ana'</code>.</p>
 
 <div class="table-wrap">
 <table class="ref">
@@ -224,7 +223,7 @@ loja> db.usuarios.findOne({ _id: 1 }).nome
   nome: "Ana"
 })</pre>
 
-<dl class="anatomy">
+<dl>
   <dt>db.usuarios</dt><dd>a <strong>coleção</strong> onde procurar (a gaveta).</dd>
   <dt>.find(</dt><dd>o método de busca e a <strong>abertura</strong> do parêntese. Enquanto ele não fechar, o comando está incompleto.</dd>
   <dt>{</dt><dd>a abertura do <strong>filtro</strong> — o objeto com a condição. Foi essa chave que fez o shell trocar o prompt por <code>...</code>.</dd>
@@ -309,7 +308,7 @@ loja
 loja> db.getName()
 loja
 loja> db.getSiblingDB("admin").getName()
-'admin'
+admin
 </pre>
 
 <p>A última linha mostra um quarto jeito, que não troca o banco atual: <code>db.getSiblingDB("admin")</code> ("pegue o banco irmão admin") devolve o objeto de outro banco <strong>sem</strong> mexer no prompt. Se você olhar de novo o prompt depois dela, ele continua <code>loja&gt;</code>. É um recurso para consultar outro banco de passagem; o <code>use</code> continua sendo o jeito de mudar de sala de verdade.</p>

@@ -266,6 +266,33 @@ admin
 
 <p>O <code>getSiblingDB</code> ("pegue o banco irmão") devolve o objeto de outro banco <strong>sem</strong> mexer no ponteiro. Repare que depois de usá-lo o <code>db</code> continua <code>admin</code>: nada mudou. É o equivalente a espiar o armário do vizinho sem sair do seu. Útil para conferir um dado rápido; ruim para trabalhar, porque cada comando precisa repetir o caminho.</p>
 
+<p>Existe um lugar em que o <code>use</code> <strong>não funciona</strong>: dentro de um arquivo <code>.js</code>. Num arquivo, cada linha é JavaScript, e <code>use admin</code> não é JavaScript — é um comando do prompt. O shell reclama na hora em que lê a segunda linha.</p>
+
+<pre class="file" data-file="usa-admin.js">print("antes: " + db.getName())
+use admin
+print("depois: " + db.getName())</pre>
+
+<pre class="term">$ mongosh --quiet loja usa-admin.js
+SyntaxError: Missing semicolon. (2:3)
+
+  1 | print("antes: " + db.getName())
+&gt; 2 | use admin
+    |    ^
+  3 | print("depois: " + db.getName())
+  4 |
+</pre>
+
+<p>A posição <code>(2:3)</code> aponta a linha 2, coluna 3 — o começo de <code>admin</code>, depois de o shell ter lido <code>use</code> como se fosse o fim de uma instrução. O script inteiro não roda: nem o primeiro <code>print</code> aparece. Num arquivo, o caminho é <code>db.getSiblingDB("admin")</code>, que é JavaScript de verdade:</p>
+
+<pre class="file" data-file="nome-admin.js">// nome-admin.js
+print(db.getSiblingDB("admin").getName())</pre>
+
+<pre class="term">$ mongosh --quiet loja nome-admin.js
+admin
+</pre>
+
+<p>Repare que o arquivo certo não troca o banco atual: ele pergunta o nome do banco <code>admin</code> e imprime. Se o script precisa <em>trabalhar</em> no outro banco, guarde a referência numa variável e use-a: <code>var adm = db.getSiblingDB("admin"); adm.usuarios.countDocuments()</code>. É a mesma ideia da tabela abaixo, aplicada dentro de um arquivo.</p>
+
 <div class="table-wrap">
 <table class="ref">
 <tr><th>Forma</th><th>Muda o banco atual?</th><th>Quando usar</th></tr>

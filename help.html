@@ -136,7 +136,7 @@ loja>
 
 <pre class="file" data-file="help-parenteses.js">help()</pre>
 
-<dl class="anatomy">
+<dl>
   <dt>help</dt><dd>o nome do comando.</dd>
   <dt>()</dt><dd>os parênteses são a chamada explícita. Vazios, significam "sem assunto": mostre a lista geral. Se você puser um texto dentro, como <code>help("find")</code>, o shell <strong>não</strong> entende — a ajuda por assunto é feita com ponto (seção 6).</dd>
 </dl>
@@ -175,7 +175,7 @@ loja>
 
 <pre class="file" data-file="ajuda-banco.js">db.help()</pre>
 
-<dl class="anatomy">
+<dl>
   <dt>db</dt><dd>a variável do <strong>banco atual</strong>. Note que ela é o ponto de partida: a ajuda muda conforme o banco em que você está.</dd>
   <dt>.help</dt><dd>o método de ajuda do objeto banco. O ponto significa "dentro de": dentro do banco, pegue a ajuda.</dd>
   <dt>()</dt><dd>a chamada. Sem os parênteses, o <code>mongosh</code> ainda executa — mas, num script, é a diferença entre rodar e só apontar para a função.</dd>
@@ -216,7 +216,7 @@ loja>
 
 <pre class="file" data-file="ajuda-colecao.js">db.usuarios.help()</pre>
 
-<dl class="anatomy">
+<dl>
   <dt>db</dt><dd>o banco atual.</dd>
   <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) dentro desse banco. Funciona com qualquer coleção: <code>db.produtos.help()</code>, <code>db.pedidos.help()</code>. Não precisa a coleção ter documento — a ajuda existe antes dos dados.</dd>
   <dt>.help</dt><dd>o método de ajuda daquele objeto coleção.</dd>

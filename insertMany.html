@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB insertMany() — inserindo vários documentos | Guia MongoDB</title>
+<meta name="description" content="O insertMany() do MongoDB na prática: uma lista de documentos entre colchetes, o mapa insertedIds, ordered true e false diante de um erro, lista vazia e a mensagem E11000.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">insertMany()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> chegou de uma feira de artesanato com uma lista de doze clientes novos no caderno. Inserir um por um seria doze comandos e doze chances de errar a digitação. O MongoDB tem o comando para isso: <code>insertMany()</code> — <em>insert</em> é "inserir" e <em>Many</em> é "muitos". Você entrega uma <strong>lista</strong> de documentos (entre colchetes) e o servidor grava todos de uma vez. Nesta aula você aprende a montar a lista, a ler o mapa de identificadores que volta na resposta e — o mais importante — a entender o que acontece quando um dos documentos da lista está com problema.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>insertMany()</code> faz e quando ele vale mais a pena que vários <code>insertOne()</code>.</li>
+  <li>A anatomia: colchetes da lista, chaves de cada documento e a vírgula entre eles.</li>
+  <li>Como ler o <code>insertedIds</code> — um mapa de posição para identificador.</li>
+  <li>O que acontece com os <code>_id</code> quando você não os informa.</li>
+  <li>O comportamento padrão (<code>ordered: true</code>) diante de um documento com erro.</li>
+  <li>Como usar <code>ordered: false</code> para gravar o que der certo e seguir em frente.</li>
+  <li>Por que <code>insertMany([])</code> é recusado e o que fazer no lugar.</li>
+  <li>A diferença de custo entre uma chamada com dez documentos e dez chamadas.</li>
+  <li>As mensagens reais: lista vazia, argumento que não é lista e chave duplicada.</li>
+  <li>Um roteiro para importar uma lista grande sem perder a conta do que entrou.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o <code>mongosh</code> 2.5.6 e terminal de 100 colunas, na máquina fictícia da Ana. O banco <code>loja</code> é o banco padrão do guia: três clientes em <code>usuarios</code> (Ana, Bruno e Carla, com <code>_id</code> 1, 2 e 3). Cada bloco com erro foi colhido numa sessão recém-restaurada, para que os números batam.</p>
+
+<hr>
+
+<h2>1. A ideia: entregar o maço de fichas de uma vez</h2>
+
+<p>No fichário da lojinha, existe uma diferença entre ir ao balcão doze vezes com uma ficha na mão e ir uma vez com o maço das doze. O resultado é o mesmo — doze fichas guardadas —, mas o segundo jeito é mais rápido e menos sujeito a distração. Você entrega o maço, o atendente confere as fichas em ordem e devolve um protocolo para cada uma.</p>
+
+<p><code>insertMany()</code> é o maço. Você monta uma <strong>lista</strong> de documentos — entre colchetes <code>[ ]</code>, com uma vírgula entre um documento e o seguinte — e o servidor grava a lista numa única conversa. A resposta não é um <code>insertedId</code>, e sim um <strong>mapa</strong> chamado <code>insertedIds</code>, que liga a posição de cada documento na lista ao identificador que ele recebeu.</p>
+
+<p>O motivo de existir vai além da digitação. Cada chamada ao banco tem um custo fixo: abrir a conversa, enviar, esperar a confirmação, fechar. Com <code>insertOne()</code> dez vezes, esse custo é pago dez vezes; com <code>insertMany()</code> e dez documentos, é pago <strong>uma vez</strong>. Para dez fichas a diferença é imperceptível; para dez mil, é a diferença entre segundos e minutos. É o mesmo princípio de ir à feira com uma lista em vez de voltar para casa a cada item.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>Uma ficha na mão</td><td><code>insertOne({ … })</code></td></tr>
+<tr><td>O maço de fichas presas com clipe</td><td>A lista <code>[ { … }, { … } ]</code></td></tr>
+<tr><td>Entregar o maço de uma vez</td><td><code>insertMany([ … ])</code></td></tr>
+<tr><td>O protocolo de cada ficha, na ordem do maço</td><td><code>insertedIds: { '0': …, '1': … }</code></td></tr>
+<tr><td>Conferir o maço antes de entregar</td><td>Conferir as vírgulas e os <code>_id</code> antes de rodar</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Qual usar?</strong>
+<p>Um documento: <code>insertOne()</code>. Dois ou mais: <code>insertMany()</code>. Essa é a regra prática, e ela vale mesmo para dois. A exceção é quando você precisa saber o resultado de cada inserção separadamente, uma de cada vez, com tratamento de erro individual — aí <code>insertOne()</code> em sequência dá mais controle.</p>
+</div>
+
+<hr>
+
+<h2>2. O comando com dois documentos</h2>
+
+<p>A diferença em relação ao <code>insertOne()</code> é o par de colchetes. Os colchetes dizem "isto é uma lista"; as chaves dizem "isto é um documento". A vírgula entre os documentos é obrigatória e é a fonte número um de erro de sintaxe.</p>
+
+<pre class="file" data-file="inserir-varios.js">db.usuarios.insertMany([
+  { _id: 4, nome: "Diego", cidade: "Recife" },
+  { _id: 5, nome: "Elisa", cidade: "Recife" }
+])</pre>
+
+<dl class="anatomy">
+  <dt>db.usuarios</dt><dd>o banco atual e a <strong>coleção</strong> de destino. Todos os documentos da lista vão para a mesma coleção.</dd>
+  <dt>.insertMany</dt><dd>o método que insere <strong>vários</strong> documentos. O "Many" é parte do nome, com M maiúsculo.</dd>
+  <dt>(</dt><dd>abre os argumentos. O primeiro é a lista; o segundo, opcional, são as opções (como <code>ordered</code>).</dd>
+  <dt>[ ]</dt><dd>os <strong>colchetes</strong> delimitam a lista. Sem eles, o comando recusa o argumento (seção 9).</dd>
+  <dt>{ … }, { … }</dt><dd>cada <strong>documento</strong>, separado do próximo por uma <strong>vírgula</strong>. A vírgula vai <em>entre</em> os documentos; depois do último, não.</dd>
+  <dt>)</dt><dd>fecha a chamada e envia tudo de uma vez.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertMany([
+...   { _id: 4, nome: "Diego", cidade: "Recife" },
+...   { _id: 5, nome: "Elisa", cidade: "Recife" }
+... ])
+{ acknowledged: true, insertedIds: { '0': 4, '1': 5 } }
+loja>
+</pre>
+
+<p>Repare no formato do comando: o colchete abre na primeira linha, cada documento ocupa a sua, e o fecho <code>])</code> junta o colchete com o parêntese. É o mesmo desenho do <code>insertOne()</code> com uma camada a mais. E repare na resposta: ela coube numa linha porque os valores são curtos.</p>
+
+<hr>
+
+<h2>3. Lendo o <code>insertedIds</code>: um mapa, não uma lista</h2>
+
+<p>Aqui está o detalhe que mais confunde. No <code>insertOne()</code>, o recibo traz <code>insertedId</code> — singular, um valor. No <code>insertMany()</code>, traz <code>insertedIds</code> — plural, um <strong>objeto</strong> em que cada chave é a posição do documento na lista (contando de zero) e cada valor é o identificador que ele recebeu.</p>
+
+<dl class="anatomy">
+  <dt>acknowledged</dt><dd>o recibo do servidor: <code>true</code> quer dizer que a lista foi aceita e gravada.</dd>
+  <dt>insertedIds</dt><dd>o <strong>mapa</strong> posição → identificador. Atenção: as chaves são <strong>textos</strong> entre aspas (<code>'0'</code>, <code>'1'</code>), mesmo que os valores sejam números.</dd>
+  <dt>'0': 4</dt><dd>o documento da <strong>primeira</strong> posição da lista (a contagem começa em zero) recebeu o <code>_id</code> 4 — o valor que você mesmo informou.</dd>
+  <dt>'1': 5</dt><dd>o <strong>segundo</strong> documento recebeu o <code>_id</code> 5.</dd>
+</dl>
+
+<p>Por que um mapa e não uma lista? Porque, numa gravação com erro no meio, o mapa consegue dizer <em>quais</em> posições entraram — as que faltam simplesmente não aparecem. Uma lista de valores não teria como representar o "buraco". Você vai ver isso na seção 6.</p>
+
+<div class="trymongosh" data-goal="outre:insertedIds: \{ '0': 4, '1': 5 \};;semerro">
+<p class="try-task"><strong>Missão:</strong> insira <strong>dois</strong> documentos de uma vez, com <code>_id</code> 4 e <code>_id</code> 5, para que o recibo mostre exatamente <code>insertedIds: { '0': 4, '1': 5 }</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertMany([{ nome: "Duda" }])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertMany([
+  { _id: 4, nome: "Duda" },
+  { _id: 5, nome: "Eva" }
+])</pre>
+</div>
+
+<hr>
+
+<h2>4. Sem <code>_id</code>: um <code>ObjectId</code> para cada documento</h2>
+
+<p>Se você não informar os <code>_id</code>, cada documento da lista ganha o seu próprio <code>ObjectId</code> — não um só para todos. O <code>mongosh</code> cria os identificadores antes de enviar, e o mapa devolve um para cada posição.</p>
+
+<pre class="file" data-file="sem-id.js">db.usuarios.insertMany([
+  { nome: "Duda", cidade: "Recife" },
+  { nome: "Eva", cidade: "Olinda" }
+])</pre>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertMany([
+...   { nome: "Duda", cidade: "Recife" },
+...   { nome: "Eva", cidade: "Olinda" }
+... ])
+{
+  acknowledged: true,
+  insertedIds: {
+    '0': ObjectId('6b076834a538525fe289b03e'),
+    '1': ObjectId('6b076834a538525fe289b03f')
+  }
+}
+loja>
+</pre>
+
+<p>Quando o mapa não cabe numa linha, o <code>mongosh</code> quebra em várias — e aí fica fácil ver a correspondência: <code>'0'</code> é o primeiro documento (Duda), <code>'1'</code> é o segundo (Eva). Os dois <code>ObjectId</code> terminam em <code>3e</code> e <code>3f</code>: são vizinhos porque foram gerados no mesmo instante, pelo mesmo contador. Isso não é coincidência, é o mecanismo que garante que não se repitam.</p>
+
+<p>Misturar os dois jeitos também funciona: um documento com <code>_id</code> informado e outro sem. O mapa mostra o número para um e o <code>ObjectId</code> para o outro. Não é uma boa prática misturar identificadores do mesmo tipo na mesma coleção — quem lê o código depois precisa lidar com dois formatos —, mas o banco aceita.</p>
+
+<hr>
+
+<h2>5. Um documento com problema: o padrão e a parada</h2>
+
+<p>Digamos que a Ana montou a lista de três clientes e, sem perceber, repetiu o <code>_id</code> 1, que já é da Ana. O comportamento padrão do <code>insertMany()</code> é <strong>ordenado</strong> (<code>ordered: true</code>): ele grava na ordem da lista e, ao encontrar um erro, <strong>para</strong> ali. O que veio antes entrou; o que veio depois nem é tentado.</p>
+
+<pre class="file" data-file="lista-com-erro.js">db.usuarios.insertMany([
+  { _id: 6, nome: "Fabi" },
+  { _id: 1, nome: "Ana" },
+  { _id: 7, nome: "Gil" }
+])</pre>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertMany([
+...   { _id: 6, nome: "Fabi" },
+...   { _id: 1, nome: "Ana" },
+...   { _id: 7, nome: "Gil" }
+... ])
+Uncaught:
+MongoBulkWriteError: E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }
+Result: BulkWriteResult {
+  insertedCount: 1,
+  matchedCount: 0,
+  modifiedCount: 0,
+  deletedCount: 0,
+  upsertedCount: 0,
+  upsertedIds: {},
+  insertedIds: { '0': 6 }
+}
+Write Errors: [
+  WriteError {
+    err: {
+      index: 1,
+      code: 11000,
+      errmsg: 'E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }',
+      errInfo: undefined,
+      op: { _id: 1, nome: 'Ana' }
+    }
+  }
+]
+loja>
+</pre>
+
+<p>É a mensagem mais comprida do guia até agora, mas ela é organizada em três blocos. Vale ler cada um:</p>
+
+<ul>
+  <li><strong>A primeira linha</strong> (<code>MongoBulkWriteError: E11000 duplicate key error…</code>) é o resumo: erro de escrita em lote, chave duplicada, no índice <code>_id_</code>, valor <code>{ _id: 1 }</code>. O nome "bulk" aparece porque <code>insertMany</code> é uma operação em lote (<em>bulk</em>).</li>
+  <li><strong>O bloco <code>Result: BulkWriteResult</code></strong> é o balanço do que aconteceu: <code>insertedCount: 1</code> (um documento entrou), <code>insertedIds: { '0': 6 }</code> (o da posição 0, com <code>_id</code> 6). Os campos de <code>matchedCount</code>, <code>modifiedCount</code> e <code>deletedCount</code> são de atualização e remoção: aqui valem zero.</li>
+  <li><strong>O bloco <code>Write Errors</code></strong> é a lista dos documentos que falharam: <code>index: 1</code> (a posição 1, a segunda da lista), <code>code: 11000</code> (chave duplicada) e <code>op: { _id: 1, nome: 'Ana' }</code> (o documento que tentou entrar).</li>
+</ul>
+
+<p>Conclusão prática: entrou a Fabi; parou na Ana; o Gil <strong>não</strong> entrou, porque o comando desistiu. Se você contar os documentos, verá 4 (os três originais mais a Fabi). Para que o Gil entrasse mesmo com o erro no meio, existe a opção da próxima seção.</p>
+
+<hr>
+
+<h2>6. <code>ordered: false</code>: seguir depois do erro</h2>
+
+<p>O segundo argumento do <code>insertMany()</code> é um objeto de opções. A opção que interessa aqui é <code>ordered</code> ("ordenado"). Com <code>false</code>, o servidor <strong>continua</strong> depois de um erro: os documentos que dão certo entram, os que não dão são reportados no fim. A ordem deixa de ser garantida, e é por isso que o nome é esse.</p>
+
+<pre class="file" data-file="desordenado.js">db.usuarios.insertMany([
+  { _id: 8, nome: "Hugo" },
+  { _id: 1, nome: "Ana" },
+  { _id: 9, nome: "Ivo" }
+], { ordered: false })</pre>
+
+<dl>
+  <dt>[ … ]</dt><dd>a <strong>lista</strong> de documentos, como antes.</dd>
+  <dt>,</dt><dd>a vírgula que separa o primeiro argumento (a lista) do segundo (as opções).</dd>
+  <dt>{ ordered: false }</dt><dd>o objeto de opções. <code>ordered: false</code> quer dizer "não pare no primeiro erro". O padrão, quando você não escreve nada, é <code>true</code>.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertMany([
+...   { _id: 8, nome: "Hugo" },
+...   { _id: 1, nome: "Ana" },
+...   { _id: 9, nome: "Ivo" }
+... ], { ordered: false })
+Uncaught:
+MongoBulkWriteError: E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }
+Result: BulkWriteResult {
+  insertedCount: 2,
+  matchedCount: 0,
+  modifiedCount: 0,
+  deletedCount: 0,
+  upsertedCount: 0,
+  upsertedIds: {},
+  insertedIds: { '0': 8, '2': 9 }
+}
+Write Errors: [
+  WriteError {
+    err: {
+      index: 1,
+      code: 11000,
+      errmsg: 'E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }',
+      errInfo: undefined,
+      op: { _id: 1, nome: 'Ana' }
+    }
+  }
+]
+loja>
+</pre>
+
+<p>Compare com a seção 5. Agora <code>insertedCount: 2</code> e <code>insertedIds: { '0': 8, '2': 9 }</code> — os documentos das posições 0 e 2 entraram, e o da posição 1 não. O mapa tem um <strong>buraco</strong> na posição 1, e é justamente isso que ele sabe representar. O erro continua sendo lançado no fim (a tela mostra <code>Uncaught</code>), porque o comando termina com pelo menos uma falha — mas o trabalho útil foi feito.</p>
+
+<div class="warning">
+<strong>Erro no fim não significa "nada entrou"</strong>
+<p>É o engano mais caro desta aula. Com <code>insertMany</code>, a mensagem de erro pode aparecer <strong>depois</strong> de parte dos documentos ter sido gravada. Antes de rodar a lista de novo, leia o <code>insertedIds</code> do balanço e confira com <code>countDocuments()</code>. Rodar de novo sem conferir pode duplicar o que já tinha entrado — e aí o erro vira bagunça.</p>
+</div>
+
+<hr>
+
+<h2>7. Lista vazia e lista que não é lista</h2>
+
+<p>Dois casos de borda que aparecem em script gerado automaticamente. O primeiro: uma lista vazia. Parece inofensivo — "não tenho nada para inserir" —, mas o servidor recusa, porque uma operação em lote sem operação não faz sentido.</p>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertMany([])
+Uncaught MongoInvalidArgumentError: Invalid BulkOperation, Batch cannot be empty
+loja>
+</pre>
+
+<p>O conserto é no seu código, não no banco: se a lista pode estar vazia, verifique antes de chamar. Em JavaScript, isso é <code>if (lista.length) db.usuarios.insertMany(lista)</code>. O custo de uma chamada inútil é baixo, mas o erro interrompe o script.</p>
+
+<p>O segundo caso: entregar um único documento, sem os colchetes. O método espera uma lista e recusa o objeto solto.</p>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertMany({ nome: "Zeca" })
+Uncaught MongoInvalidArgumentError: Argument "docs" must be an array of documents
+loja>
+</pre>
+
+<p><code>docs</code> é o nome interno do argumento ("documentos") e <code>array</code> é a lista do JavaScript. A mensagem diz, em outras palavras: "o argumento docs tem de ser uma lista de documentos". Para um documento só, use <code>insertOne()</code>; se quiser mesmo usar o <code>insertMany</code>, ponha o objeto entre colchetes: <code>insertMany([{ nome: "Zeca" }])</code>.</p>
+
+<hr>
+
+<h2>8. O custo de ir uma vez ou dez vezes</h2>
+
+<p>Vale entender o número, porque ele decide o desenho de scripts de importação. Cada ida ao servidor tem três pedaços: montar a mensagem, atravessar a rede e esperar a resposta. O tempo de rede é o maior deles quando o servidor não está na mesma máquina. Em uma lista de mil documentos:</p>
+
+<pre class="file" data-file="mil.js">// jeito lento: mil conversas com o servidor
+for (let i = 0; i &lt; 1000; i++) {
+  db.usuarios.insertOne({ _id: i, nome: "Cliente " + i })
+}
+
+// jeito rápido: uma conversa com a lista inteira
+const lista = [];
+for (let i = 0; i &lt; 1000; i++) {
+  lista.push({ _id: i, nome: "Cliente " + i });
+}
+db.usuarios.insertMany(lista)</pre>
+
+<p>Os dois gravam os mesmos mil documentos. O primeiro faz mil idas e voltas; o segundo faz uma. Além do tempo, o segundo gasta menos memória e menos conexões. O limite prático é o tamanho da mensagem: o MongoDB aceita até 16 MB por lote e até 100 mil operações por chamada. Para listas maiores, o caminho é dividir em pedaços — o driver oficial faz isso sozinho, e no <code>mongosh</code> você faz com um laço.</p>
+
+<div class="note">
+<strong>O <code>insertMany</code> não é mágica de velocidade</strong>
+<p>Ele não grava mais rápido no disco: grava as mesmas fichas. O ganho está no número de conversas, não na velocidade de escrita em si. Se a sua lista tem dez documentos, não espere diferença perceptível — espere um código mais curto e um único ponto de falha para tratar.</p>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>insertOne()</code></th><th><code>insertMany()</code></th></tr>
+<tr><td>Argumento</td><td>um documento <code>{ … }</code></td><td>uma lista <code>[ { … } ]</code></td></tr>
+<tr><td>Recibo</td><td><code>insertedId</code></td><td><code>insertedIds</code> (mapa posição → id)</td></tr>
+<tr><td>Conversas com o servidor</td><td>uma por documento</td><td>uma para a lista inteira</td></tr>
+<tr><td>Erro em um item</td><td>afeta só aquele comando</td><td>depende de <code>ordered</code></td></tr>
+<tr><td>Lista vazia</td><td>não se aplica</td><td>erro: <code>Batch cannot be empty</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três mensagens, três causas diferentes. Todas foram copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.</p>
+
+<div class="cenario">
+<strong>Erro 1 — esquecer os colchetes</strong>
+<p>Você montou um documento e passou direto, sem a lista. O método exige a lista, mesmo com um item só.</p>
+<pre class="file" data-file="errado.js">db.usuarios.insertMany({ nome: "Zeca" })</pre>
+<pre class="out">Uncaught MongoInvalidArgumentError: Argument "docs" must be an array of documents</pre>
+<p>"O argumento docs tem de ser uma lista (array) de documentos". Repare que o erro é do <strong>shell</strong>, antes de qualquer coisa ir ao servidor. <strong>Como consertar:</strong> ponha colchetes: <code>insertMany([{ nome: "Zeca" }])</code>. Ou use <code>insertOne({ nome: "Zeca" })</code>, que é o método certo para um documento.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — lista vazia</strong>
+<p>Um script montou a lista a partir de um arquivo que veio vazio. O comando foi chamado assim mesmo.</p>
+<pre class="file" data-file="errado2.js">db.usuarios.insertMany([])</pre>
+<pre class="out">Uncaught MongoInvalidArgumentError: Invalid BulkOperation, Batch cannot be empty</pre>
+<p>"Operação em lote inválida; o lote não pode estar vazio". <strong>Como consertar:</strong> verifique o tamanho antes de chamar (<code>if (lista.length) …</code>) e trate o caso "nada a importar" no seu código, sem chamar o banco.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — um <code>_id</code> repetido no meio da lista</strong>
+<p>A lista tem três documentos e o segundo repete um <code>_id</code> que já existe. O comando grava o primeiro, para no segundo e ignora o terceiro.</p>
+<pre class="file" data-file="errado3.js">db.usuarios.insertMany([
+  { _id: 6, nome: "Fabi" },
+  { _id: 1, nome: "Ana" },
+  { _id: 7, nome: "Gil" }
+])</pre>
+<pre class="out">MongoBulkWriteError: E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }</pre>
+<p>A mensagem principal é curta; o que vem abaixo dela (o <code>BulkWriteResult</code> e o <code>Write Errors</code>) mostra o balanço: <code>insertedCount: 1</code> e <code>index: 1</code>. <strong>Como consertar:</strong> troque o <code>_id</code> repetido, ou use <code>{ ordered: false }</code> para que os documentos seguintes entrem mesmo assim — e confira sempre o <code>insertedIds</code> antes de repetir a operação.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que faz</th></tr>
+<tr><td><code>db.col.insertMany([ {…}, {…} ])</code></td><td>insere a lista inteira, em ordem, e para no primeiro erro</td></tr>
+<tr><td><code>db.col.insertMany([ … ], { ordered: false })</code></td><td>insere o que der certo e reporta as falhas no fim</td></tr>
+<tr><td><code>db.col.insertMany([ {…} ])</code></td><td>lista com um documento: funciona</td></tr>
+<tr><td><code>db.col.insertMany({…})</code></td><td>erro: <code>docs must be an array</code></td></tr>
+<tr><td><code>db.col.insertMany([])</code></td><td>erro: <code>Batch cannot be empty</code></td></tr>
+<tr><td><code>insertedIds</code></td><td>mapa posição → <code>_id</code> (posições contam de zero)</td></tr>
+<tr><td><code>insertedCount</code></td><td>quantos entraram, no balanço do erro</td></tr>
+<tr><td><code>index</code></td><td>posição do documento que falhou, em <code>Write Errors</code></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:'1': 5 \} \}\n5\n;;semerro">
+<p class="try-task"><strong>Missão:</strong> insira dois documentos com <code>_id</code> 4 e 5 e, na mesma sessão, mostre a contagem final. A tela tem de terminar com <code>5</code> — os três clientes padrão mais os dois novos.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertMany([
+  { _id: 4, nome: "Duda" },
+  { _id: 5, nome: "Eva" }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertMany([
+  { _id: 4, nome: "Duda" },
+  { _id: 5, nome: "Eva" }
+])
+db.usuarios.countDocuments()</pre>
+</div>
+
+<div class="trymongosh" data-goal="outre:'0': 7[\s\S]*'2': 9;;semerro">
+<p class="try-task"><strong>Missão final:</strong> a feira rendeu três clientes de uma vez. Insira os três numa só chamada, com <code>_id</code> 7, 8 e 9. A tela tem de mostrar o mapa com <code>'0': 7</code> até <code>'2': 9</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertMany([
+  { _id: 7, nome: "Fabi" }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertMany([
+  { _id: 7, nome: "Fabi" },
+  { _id: 8, nome: "Gil" },
+  { _id: 9, nome: "Hugo" }
+])</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que o <code>insertMany()</code> devolve no lugar do <code>insertedId</code>?</p><label><input type="radio" name="q1"> uma lista com os documentos gravados</label><label><input type="radio" name="q1"> o número total de documentos da coleção</label><label><input type="radio" name="q1"> um mapa <code>insertedIds</code>, de posição para identificador</label><label><input type="radio" name="q1"> nada, porque é operação em lote</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Com o padrão <code>ordered: true</code>, o que acontece se o <strong>segundo</strong> documento da lista tiver um <code>_id</code> repetido?</p><label><input type="radio" name="q2"> todos os documentos são recusados</label><label><input type="radio" name="q2"> o primeiro entra, o segundo falha e os seguintes não são tentados</label><label><input type="radio" name="q2"> o segundo é substituído e os outros entram</label><label><input type="radio" name="q2"> o comando entra em laço até dar certo</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Qual é a vantagem real do <code>insertMany()</code> sobre vários <code>insertOne()</code>?</p><label><input type="radio" name="q3"> grava em um disco separado, mais rápido</label><label><input type="radio" name="q3"> dispensa a criação de <code>_id</code></label><label><input type="radio" name="q3"> permite documentos com campos diferentes na mesma coleção</label><label><input type="radio" name="q3"> faz uma única conversa com o servidor para a lista inteira</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">Para inserir vários documentos, o argumento do método é uma: <input data-answer="array|lista|list"> de documentos entre colchetes.</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>db.usuarios.insertMany([ {…}, {…} ])</code> insere a lista inteira numa única conversa com o servidor.</li>
+  <li>Os colchetes são obrigatórios: sem eles, o erro é <code>docs must be an array of documents</code>.</li>
+  <li>A resposta traz <code>insertedIds</code>, um mapa de posição (de zero) para identificador.</li>
+  <li>Sem <code>_id</code>, cada documento ganha o seu próprio <code>ObjectId</code>.</li>
+  <li>O padrão é <code>ordered: true</code>: o comando para no primeiro erro, e os seguintes não entram.</li>
+  <li><code>{ ordered: false }</code> continua depois do erro; o mapa fica com buracos nas posições que falharam.</li>
+  <li>Erro no fim <strong>não</strong> quer dizer que nada entrou: leia o <code>insertedCount</code> e o <code>insertedIds</code> antes de repetir.</li>
+  <li><code>insertMany([])</code> é recusado com <code>Batch cannot be empty</code>.</li>
+  <li>Um documento só: <code>insertOne()</code>. Vários: <code>insertMany()</code>. O ganho está no número de conversas, não na gravação em si.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

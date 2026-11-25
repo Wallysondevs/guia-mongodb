@@ -286,7 +286,34 @@ $
 
 <hr>
 
-<h2>9. Quando dá errado</h2>
+<h2>9. Cinco perguntas antes de fechar a sessão</h2>
+
+<p>Fechar o shell é seguro, mas fechar <em>sem saber o que ficou</em> custa tempo no dia seguinte. A Ana criou o hábito de responder cinco perguntas antes de digitar <code>exit</code>. Não é burocracia: cada uma corresponde a um erro que ela já cometeu uma vez.</p>
+
+<ol class="passo">
+  <li><strong>"Em que banco eu estou?"</strong> O prompt responde. Se você passou a última hora inserindo clientes em <code>test</code> por engano, é agora que dá para corrigir — depois, ninguém lembra onde foi.</li>
+  <li><strong>"O recibo da última escrita apareceu?"</strong> Um <code>acknowledged: true</code> na tela é a prova de que o servidor confirmou. Se a última resposta foi um erro, o documento não entrou.</li>
+  <li><strong>"A contagem bate com o que eu esperava?"</strong> <code>countDocuments()</code> é a conferência mais rápida que existe. Quatro clientes onde deveriam haver quatro é sinal verde; três é sinal de que uma inserção falhou.</li>
+  <li><strong>"Ficou algum comando pela metade?"</strong> Se a tela mostra <code>...</code>, o shell ainda está esperando. <code>Ctrl+C</code> antes de sair.</li>
+  <li><strong>"Anotei o comando importante?"</strong> O histórico do shell guarda o que você digitou, mas não guarda o raciocínio. Um bloco de notas com o filtro que funcionou economiza meia hora na próxima sessão.</li>
+</ol>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Como responder</th><th>Sinal de alerta</th></tr>
+<tr><td>Onde estou?</td><td>olhar o prompt ou digitar <code>db</code></td><td>o banco é <code>test</code> e não devia ser</td></tr>
+<tr><td>A última escrita foi confirmada?</td><td>procurar <code>acknowledged: true</code></td><td><code>acknowledged: false</code> ou mensagem de erro</td></tr>
+<tr><td>A contagem bate?</td><td><code>db.usuarios.countDocuments()</code></td><td>número menor do que o esperado</td></tr>
+<tr><td>Ficou comando pendente?</td><td>a tela mostra <code>...</code> em vez de <code>loja&gt;</code></td><td>o <code>exit</code> não sai</td></tr>
+<tr><td>Está tudo anotado?</td><td>copiar o comando que funcionou</td><td>depender da memória na volta</td></tr>
+</table>
+</div>
+
+<p>Quem responde as cinco em voz alta percebe que a saída não é o momento de decidir nada: é o momento de <strong>confirmar</strong> o que já foi feito. É a mesma lógica do caixa da loja — no fim do dia, você confere o que aconteceu, não decide vendas novas.</p>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
 
 <p>As três mensagens abaixo vêm de tentativas de sair "do jeito errado". Todas foram copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0, em inglês, como o shell fala.</p>
 
@@ -317,7 +344,7 @@ exit</pre>
 
 <hr>
 
-<h2>10. Referência rápida</h2>
+<h2>11. Referência rápida</h2>
 
 <div class="table-wrap">
 <table class="ref">
