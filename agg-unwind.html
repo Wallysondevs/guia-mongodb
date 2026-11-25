@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $unwind — abrindo arrays em documentos | Guia MongoDB</title>
+<meta name="description" content="O estágio $unwind do MongoDB: transformar cada item de um array em um documento separado, com preserveNullAndEmptyArrays, includeArrayIndex, o uso com $group e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$unwind</span></h1>
+
+<p class="intro">A <strong>Ana</strong> guardou o pedido do jeito certo: um documento com cliente, status e uma <strong>lista de itens</strong> dentro. Só que agora ela quer responder <em>"quantas camisetas saíram no mês?"</em> e <em>"qual foi o produto mais vendido?"</em> — perguntas que falam de <strong>um item por vez</strong>, não do pedido inteiro. Enquanto os itens ficam escondidos dentro de um array, somar e agrupar é um tormento. O <code>$unwind</code> (em inglês, "desenrolar") resolve isso: ele <strong>abre o array</strong> e transforma cada item num documento separado, repetindo o resto do documento em cada cópia. É o estágio que prepara os dados para contar, somar e agrupar por item.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que um array dentro do documento atrapalha a contagem, com a saída real do problema.</li>
+  <li>A anatomia do <code>$unwind</code> com o caminho <code>"$itens"</code> — e o cifrão que não pode faltar.</li>
+  <li>O que acontece com documento cujo array está vazio ou nem existe.</li>
+  <li>Como segurar esses documentos com <code>preserveNullAndEmptyArrays</code>.</li>
+  <li>Como numerar cada item com <code>includeArrayIndex</code> e por que a posição sai como <code>Long('0')</code>.</li>
+  <li>A dupla que resolve quase tudo: <code>$unwind</code> e <code>$group</code> juntos.</li>
+  <li>O que o <code>$unwind</code> faz com campo que não é array e com campo que não existe.</li>
+  <li>Quando dá errado: o cifrão esquecido, o objeto sem <code>path</code> e a opção escrita errado.</li>
+  <li>A multiplicação silenciosa: depois do <code>$unwind</code>, contar documentos não é contar pedidos.</li>
+  <li>As alternativas ao <code>$unwind</code>: <code>$size</code>, <code>$arrayElemAt</code> e <code>$filter</code>.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, com o banco <code>loja</code> e o <code>mongosh</code> na máquina fictícia da Ana (<code>ana@notebook</code>). As caixas "Experimente" rodam um simulador do <code>mongosh</code> no navegador, com os mesmos três usuários, três produtos e dois pedidos.</p>
+
+<hr>
+
+<h2>1. A ideia: a caixa dentro da caixa</h2>
+
+<p>Pense na Ana guardando o pedido do Bruno numa caixa de papelão. Fora, ela escreve com caneta: "Bruno, pendente, 2 de maio". Dentro, colocou <strong>um saquinho plástico</strong> com os itens comprados: uma caneca e dois adesivos, cada um num papelzinho. A caixa é uma unidade: um pedido. O saquinho é uma lista: vários itens.
+
+<p>Agora ela quer responder "quantas canecas saíram?". Se ela só olha as caixas fechadas, não consegue: o dado está lá dentro. A saída é <strong>abrir cada caixa e tirar os papelzinhos</strong>, um por um, colocando ao lado de cada papelzinho uma etiqueta com os dados da caixa de onde ele saiu — "Bruno, pendente". Pronto: agora cada linha da mesa é <em>um item</em> com o contexto do pedido, e contar canecas virou só contar linhas com "caneca" escrito.</p>
+
+<p>O <code>$unwind</code> faz exatamente isso, e nada mais. Ele não filtra, não soma, não muda valores: ele <strong>multiplica o documento</strong>, um por item do array, substituindo o array pelo item. Entender que o número de documentos <em>aumenta</em> é o pulo do gato desta aula — e a origem do erro mais comum de quem começa, que é contar pedidos depois de desenrolar e obter o número de itens.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na caixa de papelão</th><th>No MongoDB</th></tr>
+<tr><td>A caixa com o nome do cliente fora</td><td>O documento do pedido: <code>cliente</code>, <code>status</code></td></tr>
+<tr><td>O saquinho com vários papelzinhos</td><td>O array <code>itens: [ … ]</code></td></tr>
+<tr><td>Um papelzinho: "caneca, 2 unidades"</td><td>Um elemento do array: <code>{ produto: "Caneca", qtd: 2 }</code></td></tr>
+<tr><td>Abrir a caixa e espalhar os papelzinhos na mesa</td><td>O estágio <code>{ $unwind: "$itens" }</code></td></tr>
+<tr><td>Cada papelzinho com a etiqueta do dono da caixa</td><td>Cada documento novo repetindo <code>cliente</code> e <code>status</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O problema: o dado escondido dentro do array</h2>
+
+<p>Antes de desenrolar, veja com o que estamos lidando. A coleção <code>pedidos</code> guarda dois documentos, e cada um tem um array <code>itens</code> com objetos dentro:</p>
+
+<pre class="file" data-file="antes.js">db.pedidos.find()</pre>
+
+<pre class="term">loja> db.pedidos.find()
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+  }
+]</pre>
+
+<p>Duas fichas, dois pedidos. Repare que os dados do item — <code>produto</code>, <code>qtd</code>, <code>preco</code> — estão <strong>um nível abaixo</strong>, dentro dos colchetes do array. Para o MongoDB, o que existe no documento é um <em>array</em>, não uma lista de campos. Você pode acessar o primeiro item com <code>$arrayElemAt</code>, contar quantos são com <code>$size</code>, mas não existe "o campo <code>itens.produto</code>" como valor único para agrupar.</p>
+
+<p>É por isso que a pergunta "qual produto vendeu mais?" trava. Tente agrupar direto por <code>$itens.produto</code> e o <code>$group</code> vai usar o <strong>array inteiro</strong> como chave — o grupo fica sendo <code>[ 'Camiseta' ]</code>, um array, e não o texto <code>'Camiseta'</code>. Nada errado com o comando: ele fez o que foi pedido, e o que foi pedido não era o que a Ana queria. Quem quer um item por linha precisa desenrolar antes.</p>
+
+<div class="tip">
+<strong>Duas perguntas, duas formas</strong>
+<p>Se a pergunta é "quantos itens tem este pedido?", não desenrole nada: use <code>$size</code>, que devolve o tamanho do array sem multiplicar documentos. Se a pergunta é "quantas unidades de cada produto saíram?", aí sim o <code>$unwind</code> é o caminho. Escolher errado custa memória e tempo, porque desenrolar multiplica documentos.</p>
+</div>
+
+<hr>
+
+<h2>3. O <code>$unwind</code> mais simples</h2>
+
+<p>A forma curta recebe só um texto: o <strong>caminho do campo</strong> que guarda o array, começando com <code>$</code>. Esse <code>$</code> não é enfeite nem "variável": ele avisa ao MongoDB "o valor que vem depois é o <em>nome de um campo</em>, não um texto qualquer". Sem ele, o servidor entende que você quer desenrolar a palavra "itens" e reclama (seção 10).</p>
+
+<pre class="file" data-file="desenrolar.js">db.pedidos.aggregate([{ $unwind: "$itens" }])</pre>
+
+<dl class="anatomy">
+  <dt>$unwind</dt><dd>o nome do estágio: "desenrole este array". Como todo estágio, vive dentro da lista do <code>aggregate()</code> e começa com cifrão.</dd>
+  <dt>"$itens"</dt><dd>o caminho do campo, em texto e entre aspas. O <code>$</code> na frente é obrigatório: significa "o campo chamado itens deste documento". Sem as aspas, o JavaScript tentaria avaliar <code>$itens</code> como variável e o comando nem seria enviado.</dd>
+  <dt>itens</dt><dd>o nome do campo que guarda o array. Se o array estivesse dentro de um objeto, o caminho teria ponto: <code>"$cliente.itens"</code>.</dd>
+  <dt>[ ]</dt><dd>a lista de estágios do <code>aggregate()</code>. O <code>$unwind</code> pode ser o primeiro, o segundo ou o décimo: ele trabalha sobre o que recebeu do estágio anterior.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.aggregate([{ $unwind: "$itens" }])
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: { produto: 'Camiseta', qtd: 1, preco: 49.9 }
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: { produto: 'Caneca', qtd: 2, preco: 29.9 }
+  }
+]</pre>
+
+<p>Compare com a saída da seção 2: o array <code>itens: [ … ]</code> virou o objeto <code>itens: { … }</code>. Nesse caso os dois documentos tinham <strong>um</strong> item cada, então o número de documentos ficou igual: dois antes, dois depois. A diferença aparece quando um pedido tem vários itens — aí o documento se multiplica. Para ver isso acontecer de verdade, a Ana abriu uma coleção nova de carrinhos, com um cliente que levou dois itens:</p>
+
+<pre class="term">loja> db.carrinho.insertMany([ { _id: 1, cliente: 'Ana', itens: [ 'Camiseta', 'Caneca' ] }, { _id: 2, cliente: 'Bruno', itens: [] }, { _id: 3, cliente: 'Carla' } ])
+{ acknowledged: true, insertedIds: { '0': 1, '1': 2, '2': 3 } }
+loja> db.carrinho.aggregate([{ $unwind: "$itens" }])
+[
+  { _id: 1, cliente: 'Ana', itens: 'Camiseta' },
+  { _id: 1, cliente: 'Ana', itens: 'Caneca' }
+]</pre>
+
+<p>Três documentos entraram e <strong>dois</strong> saíram. A Ana apareceu duas vezes (uma por item), o Bruno e a Carla desapareceram — e é sobre esse desaparecimento que fala a próxima seção. Note também que o <code>_id</code> se repete: o <code>_id</code> identifica o documento <em>original</em>, não a linha desenrolada. Numa lista de resultados, dois documentos com o mesmo <code>_id</code> são normais depois de um <code>$unwind</code>.</p>
+
+<div class="trymongosh" data-goal="outre:\{\s*_id: 1,\s*nome: 'Ana',\s*idade: 28,\s*cidade: 'São Paulo',\s*tags: 'leitura' semerro">
+<p class="try-task"><strong>Missão:</strong> a busca abaixo mostra as tags de cada usuário ainda <strong>dentro de um array</strong>. Faça cada tag virar um documento separado (a Ana deve aparecer duas vezes, uma com <code>'dev'</code> e outra com <code>'leitura'</code>) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([{ $unwind: "$tags" }])</pre>
+</div>
+
+<hr>
+
+<h2>4. As três opções: caminho, preservar e numerar</h2>
+
+<p>Quando você precisa de mais controle, o <code>$unwind</code> aceita um <strong>objeto</strong> em vez de um texto. Dentro dele, três opções: <code>path</code> (o caminho do array, obrigatório), <code>preserveNullAndEmptyArrays</code> (o que fazer com quem não tem item) e <code>includeArrayIndex</code> (numerar os itens). A forma curta da seção 3 é um atalho para <code>{ path: "$itens" }</code>, com as outras duas em seus valores padrão.</p>
+
+<pre class="file" data-file="completo.js">db.usuarios.aggregate([
+  { $unwind: {
+      path: "$tags",
+      preserveNullAndEmptyArrays: false,
+      includeArrayIndex: "posicao"
+  } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>path</dt><dd>o mesmo texto de antes, <code>"$tags"</code>. É a única opção obrigatória: sem ela o servidor nem tenta (o erro está na seção 10).</dd>
+  <dt>preserveNullAndEmptyArrays</dt><dd><code>false</code> ou ausente: quem tem array vazio ou não tem o campo <strong>sai</strong> do resultado. <code>true</code>: esses documentos <strong>ficam</strong>, com o campo vazio ou ausente.</dd>
+  <dt>includeArrayIndex</dt><dd>o nome de um campo novo que receberá a <strong>posição</strong> do item no array original: 0 para o primeiro, 1 para o segundo. É um nome comum, sem cifrão.</dd>
+  <dt>posicao</dt><dd>o campo criado pela opção anterior. Ele só existe nos documentos que vieram de um item; quem foi preservado recebe <code>null</code>.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.aggregate([{ $unwind: { path: "$tags", includeArrayIndex: "posicao" } }])
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: 'dev',
+    vip: true,
+    posicao: Long('0')
+  },
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: 'leitura',
+    vip: true,
+    posicao: Long('1')
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: 'dev',
+    posicao: Long('0')
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: 'musica',
+    posicao: Long('1')
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: 'design',
+    posicao: Long('0')
+  }
+]</pre>
+
+<p>O <code>posicao</code> saiu como <code>Long('0')</code>, e não como <code>0</code>. Isso não é um erro nem um detalhe de formatação: o MongoDB cria esse campo com o tipo <strong>Long</strong> (inteiro de 64 bits), um dos tipos do BSON (aula <a href="tipos-bson.html">Tipos de Dados</a>). Se você comparar <code>posicao: 0</code> num filtro, o MongoDB casa mesmo assim — a comparação entre tipos numéricos ignora a diferença. Mas se você jogar esse valor num relatório ou num programa que espera inteiro comum, vale converter.</p>
+
+<p>A ordem dos itens é a <strong>ordem do array</strong>, que é a ordem em que os itens foram inseridos. Se ninguém garantiu essa ordem (por exemplo, um campo <code>ordem</code> explícito), não conte com ela: o <code>$unwind</code> não ordena nada.</p>
+
+<hr>
+
+<h2>5. Quem não tem item simplesmente desaparece</h2>
+
+<p>Este é o comportamento que mais assusta. No exemplo do carrinho, a Ana tinha dois itens, o Bruno tinha um array <strong>vazio</strong> e a Carla não tinha o campo <code>itens</code>. O resultado do <code>$unwind</code> mostrou só a Ana. Para o MongoDB, desenrolar um array vazio não produz documento nenhum — não existe item para virar linha. E desenrolar um campo ausente é a mesma coisa que desenrolar <code>null</code>: nada.</p>
+
+<p>Na prática, isso significa que um <code>$unwind</code> pode <strong>encolher</strong> seu resultado. Se você estava contando clientes com carrinho, vai contar só os que têm pelo menos um item — o que às vezes é exatamente o que se quer ("clientes com carrinho ativo") e às vezes é um desastre ("quantos clientes tenho?"). A decisão é sua, e ela é tomada com uma opção:</p>
+
+<pre class="file" data-file="preservar.js">db.carrinho.aggregate([
+  { $unwind: { path: "$itens", preserveNullAndEmptyArrays: true } }
+])</pre>
+
+<pre class="term">loja> db.carrinho.aggregate([{ $unwind: { path: "$itens", preserveNullAndEmptyArrays: true } }])
+[
+  { _id: 1, cliente: 'Ana', itens: 'Camiseta' },
+  { _id: 1, cliente: 'Ana', itens: 'Caneca' },
+  { _id: 2, cliente: 'Bruno' },
+  { _id: 3, cliente: 'Carla' }
+]</pre>
+
+<p>Com <code>preserveNullAndEmptyArrays: true</code>, os três clientes aparecem: a Ana duas vezes (uma por item) e o Bruno e a Carla uma vez cada, <strong>sem</strong> o campo <code>itens</code>. Repare que o campo não virou <code>null</code> nem <code>[]</code>: ele simplesmente não está lá. O Bruno tinha <code>itens: []</code> e a Carla não tinha nada; os dois saíram iguais. É por isso que a opção tem esse nome comprido: ela preserva tanto os <em>null</em> quanto os arrays vazios.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Documento de entrada</th><th>Sem a opção</th><th>Com <code>preserveNullAndEmptyArrays: true</code></th></tr>
+<tr><td><code>itens: [ "Camiseta", "Caneca" ]</code></td><td>2 documentos, um por item</td><td>2 documentos, um por item</td></tr>
+<tr><td><code>itens: [ ]</code></td><td>desaparece</td><td>1 documento, sem o campo <code>itens</code></td></tr>
+<tr><td>campo <code>itens</code> não existe</td><td>desaparece</td><td>1 documento, sem o campo <code>itens</code></td></tr>
+<tr><td><code>itens: null</code></td><td>desaparece</td><td>1 documento, com <code>itens: null</code></td></tr>
+<tr><td><code>itens: "Camiseta"</code> (texto, não array)</td><td>1 documento, com <code>itens: "Camiseta"</code></td><td>igual</td></tr>
+</table>
+</div>
+
+<p>A última linha da tabela merece atenção e é o assunto da seção 9: valor que <strong>não é array</strong> nem vazio é tratado como um array de um único elemento. É uma regra do MongoDB 3.2 em diante, e ela existe para não quebrar dados antigos, gravados antes de o campo virar array.</p>
+
+<hr>
+
+<h2>6. Numerando os itens com <code>includeArrayIndex</code></h2>
+
+<p>Quando o cliente pede "o primeiro item do pedido", "o item principal", "o brinde que vem na posição 2", você precisa saber <strong>de onde</strong> cada linha veio. A opção <code>includeArrayIndex</code> cria um campo com essa posição. O nome do campo é escolha sua, sem cifrão:</p>
+
+<pre class="file" data-file="numerar.js">db.pedidos.aggregate([
+  { $unwind: { path: "$itens", includeArrayIndex: "posicao" } },
+  { $match: { posicao: 0 } }
+])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([{ $unwind: { path: "$itens", includeArrayIndex: "posicao" } }, { $match: { posicao: 0 } }])
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: { produto: 'Camiseta', qtd: 1, preco: 49.9 },
+    posicao: Long('0')
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: { produto: 'Caneca', qtd: 2, preco: 29.9 },
+    posicao: Long('0')
+  }
+]</pre>
+
+<p>O <code>$match</code> depois do <code>$unwind</code> filtra pela posição: só a linha 0 de cada pedido, ou seja, o primeiro item. Isso funciona porque o <code>includeArrayIndex</code> criou o campo <strong>antes</strong> do filtro passar. Se você inverter e filtrar por <code>posicao</code> antes do <code>$unwind</code>, o campo ainda não existe e o resultado é vazio — a ordem dos estágios vale tanto quanto os valores.</p>
+
+<p>Combinar <code>preserveNullAndEmptyArrays</code> e <code>includeArrayIndex</code> é legal e revela um detalhe: os documentos preservados recebem <code>posicao: null</code>, porque não vieram de item nenhum. A saída real do carrinho mostra isso:</p>
+
+<pre class="term">loja> db.carrinho.aggregate([{ $unwind: { path: "$itens", preserveNullAndEmptyArrays: true, includeArrayIndex: "posicao" } }])
+[
+  { _id: 1, cliente: 'Ana', itens: 'Camiseta', posicao: Long('0') },
+  { _id: 1, cliente: 'Ana', itens: 'Caneca', posicao: Long('1') },
+  { _id: 2, cliente: 'Bruno', posicao: null },
+  { _id: 3, cliente: 'Carla', posicao: null }
+]</pre>
+
+<div class="trymongosh" data-goal="outre:\{\s*_id: 2,\s*cliente: 'Bruno' semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo cria três carrinhos (um com dois itens, um com array vazio e um sem o campo) e desenrola os itens — o Bruno desaparece. Faça o <strong>Bruno aparecer</strong> no resultado, mesmo sem item, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.carrinho.insertMany([ { _id: 1, cliente: "Ana", itens: [ "Camiseta", "Caneca" ] }, { _id: 2, cliente: "Bruno", itens: [] } ])
+db.carrinho.aggregate([{ $unwind: "$itens" }])</pre>
+<pre class="solucao" data-file="mongosh">db.carrinho.insertMany([ { _id: 1, cliente: "Ana", itens: [ "Camiseta", "Caneca" ] }, { _id: 2, cliente: "Bruno", itens: [] } ])
+db.carrinho.aggregate([{ $unwind: { path: "$itens", preserveNullAndEmptyArrays: true } }])</pre>
+</div>
+
+<h2>7. <code>$unwind</code> + <code>$group</code>: a dupla que responde as perguntas</h2>
+
+<p>Sozinho, o <code>$unwind</code> só espalha papelzinhos na mesa. O valor dele aparece quando o próximo estágio <strong>agrupa</strong> — e é aí que a Ana consegue responder "quanto cada cliente gastou?". O raciocínio é: desenrolei os itens, então agora cada documento é um item; agrupo por cliente e somo <code>qtd × preco</code> de cada linha.</p>
+
+<pre class="file" data-file="total-por-cliente.js">db.pedidos.aggregate([
+  { $unwind: "$itens" },
+  { $group: {
+      _id: "$cliente",
+      total: { $sum: { $multiply: [ "$itens.qtd", "$itens.preco" ] } }
+  } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $unwind: "$itens" },
+...   { $group: { _id: "$cliente", total: { $sum: { $multiply: [ "$itens.qtd", "$itens.preco" ] } } } },
+...   { $sort: { _id: 1 } }
+... ])
+[ { _id: 'Ana', total: 49.9 }, { _id: 'Bruno', total: 59.8 } ]</pre>
+
+<p>Cada linha do resultado é um cliente com o total dos itens dele. Note o <code>$sort</code> no fim: sem ele, a ordem dos grupos não é garantida — o MongoDB devolve os grupos na ordem em que os encontrou, e isso pode mudar de uma execução para outra. Ordenar por <code>_id</code> é o jeito de ter sempre a mesma saída, o que vale ouro quando você compara resultados ou escreve um teste.</p>
+
+<p>O mesmo esqueleto responde "quais tags os clientes mais usam?", trocando o agrupamento:</p>
+
+<pre class="file" data-file="ranking-tags.js">db.usuarios.aggregate([
+  { $unwind: "$tags" },
+  { $group: { _id: "$tags", quantos: { $sum: 1 } } },
+  { $sort: { quantos: -1, _id: 1 } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $unwind: "$tags" },
+...   { $group: { _id: "$tags", quantos: { $sum: 1 } } },
+...   { $sort: { quantos: -1, _id: 1 } }
+... ])
+[
+  { _id: 'dev', quantos: 2 },
+  { _id: 'design', quantos: 1 },
+  { _id: 'leitura', quantos: 1 },
+  { _id: 'musica', quantos: 1 }
+]</pre>
+
+<p>Quatro tags, com <code>dev</code> aparecendo duas vezes porque a Ana e o Bruno a têm. Sem o <code>$unwind</code>, o <code>$group</code> usaria o array inteiro como chave e produziria grupos esquisitos como <code>[ 'dev', 'leitura' ]</code> — cada combinação de tags viraria um grupo próprio, e o ranking não existiria.</p>
+
+<hr>
+
+<h2>8. A multiplicação silenciosa: contar depois de desenrolar</h2>
+
+<p>Aqui está o erro conceitual mais caro desta aula, e ele não gera mensagem nenhuma. Depois do <code>$unwind</code>, <strong>o número de documentos não é mais o número de registros originais</strong>. Se a Ana quiser "quantos carrinhos eu tenho?" e escrever <code>$unwind</code> antes do <code>$count</code>, ela vai contar itens e chamar o resultado de carrinhos:</p>
+
+<pre class="file" data-file="contar-errado.js">db.carrinho.aggregate([{ $unwind: "$itens" }, { $count: "linhas" }])</pre>
+
+<pre class="term">loja> db.carrinho.aggregate([{ $unwind: "$itens" }, { $count: "linhas" }])
+[ { linhas: 2 } ]
+loja> db.carrinho.countDocuments()
+3</pre>
+
+<p>Três carrinhos na coleção, "dois" no relatório. O <code>$count</code> contou documentos <em>daquele ponto do pipeline</em>: a Ana apareceu duas vezes (um por item) e o Bruno, com array vazio, desapareceu. Para contar carrinhos, conte antes de desenrolar (<code>countDocuments()</code> ou um <code>$count</code> como primeiro estágio). Para contar itens, desenrole e conte. As duas perguntas parecem a mesma e não são.</p>
+
+<p>O mesmo cuidado vale para somas. Somar <code>preco</code> depois de desenrolar pode multiplicar valores se o array tiver o mesmo item repetido — e some com quem não tem item, se você não usar <code>preserveNullAndEmptyArrays</code>. Antes de confiar no número, faça a conta dos dois lados: quantos documentos entraram, quantos saíram, e por quê.</p>
+
+<div class="warning">
+<strong>Filtre antes de desenrolar</strong>
+<p>Se você só quer os pedidos entregues, ponha o <code>$match</code> <strong>antes</strong> do <code>$unwind</code>. Assim o servidor desenrola menos documentos e o resultado é o mesmo. A regra é a mesma da aula anterior: filtro, depois ordem, depois corte — e o desenrolar vem depois do filtro, sempre que possível.</p>
+</div>
+
+<pre class="file" data-file="filtrar-antes.js">db.pedidos.aggregate([
+  { $match: { status: "entregue" } },
+  { $unwind: "$itens" }
+])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([{ $match: { status: "entregue" } }, { $unwind: "$itens" }])
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: { produto: 'Camiseta', qtd: 1, preco: 49.9 }
+  }
+]</pre>
+
+<p>Sobrou um documento: o pedido da Ana, com o item já aberto. Se o <code>$match</code> viesse depois, o servidor desenrolaria os dois pedidos e jogaria um fora — mesmo resultado, mais trabalho. Numa coleção grande, essa diferença é a diferença entre uma consulta instantânea e uma que aparece no log como lenta.</p>
+
+<hr>
+
+<h2>9. Campo que não é array e campo que não existe</h2>
+
+<p>Nem todo campo chamado no <code>$unwind</code> é um array. O que o MongoDB faz depende do que encontra:</p>
+
+<ul>
+  <li><strong>Array com itens:</strong> um documento por item. É o caso normal.</li>
+  <li><strong>Array vazio ou campo ausente:</strong> nenhum documento (a menos que você preserve — seção 5).</li>
+  <li><strong>Valor que não é array:</strong> o MongoDB trata como um array de <em>um</em> elemento. O documento passa inteiro, com o campo do jeito que estava.</li>
+</ul>
+
+<p>O terceiro caso surpreende. A Ana é <code>vip: true</code> — um booleano, não um array — e o <code>$unwind</code> em <code>$vip</code> devolve o documento dela, com <code>vip: true</code>:</p>
+
+<pre class="term">loja> db.usuarios.aggregate([{ $unwind: "$vip" }])
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<p>Só a Ana: ela é a única com o campo <code>vip</code>, e o valor dela virou "um array de um elemento". O Bruno e a Carla, que não têm o campo, desapareceram como qualquer campo ausente. E se o campo não existir em ninguém, o resultado é uma lista vazia — o <code>mongosh</code> não imprime nada:</p>
+
+<pre class="term">loja> db.usuarios.aggregate([{ $unwind: "$naoexiste" }])
+loja></pre>
+
+<p>Esse comportamento é útil e perigoso ao mesmo tempo. Útil quando o dado é "às vezes array, às vezes valor único", comum em bases antigas. Perigoso porque o mesmo comando ora multiplica, ora não, e um relatório pode sair com números diferentes sem nenhum erro na tela. Se você precisa garantir que o campo é array, teste antes com o operador <code>$isArray</code> ou filtre por <code>{ campo: { $type: "array" } }</code> (aula <a href="op-type.html">$type</a>).</p>
+
+<div class="note">
+<strong>Uma observação sobre o simulador desta página</strong>
+<p>A saída acima é do <strong>servidor real</strong>. O simulador do guia implementa o <code>$unwind</code> para arrays e para os casos de preservar, mas ainda não trata valor que não é array como array de um elemento — se você rodar <code>{ $unwind: "$vip" }</code> numa caixa "Experimente", verá uma lista vazia. Nas caixas desta aula usamos só arrays, que é o caso que você vai encontrar no dia a dia.</p>
+</div>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>As mensagens abaixo vieram do <code>mongosh</code> contra o MongoDB 8.0.4, em inglês, como o servidor responde. Todas são erros de <strong>especificação</strong> — o comando chegou ao servidor, mas ele não conseguiu entender o que desenrolar.</p>
+
+<div class="cenario">
+<strong>Erro 1 — esquecer o <code>$</code> no caminho</strong>
+<p>É o tropeço número um. Sem o cifrão, o texto deixa de ser "o campo itens" e passa a ser "o texto tags".</p>
+<pre class="file" data-file="errado1.js">db.usuarios.aggregate([{ $unwind: "tags" }])</pre>
+<pre class="out">MongoServerError: path option to $unwind stage should be prefixed with a '$': tags</pre>
+<p>"Path option to $unwind stage should be prefixed with a '$'" — a opção de caminho deve começar com cifrão. A mensagem é generosa: ela mostra o valor recebido (<code>tags</code>) e diz o que fazer. A correção é uma tecla:</p>
+<pre class="file" data-file="certo1.js">db.usuarios.aggregate([{ $unwind: "$tags" }])</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — mandar um número ou esquecer o <code>path</code></strong>
+<p>Duas variações do mesmo mal-entendido: o <code>$unwind</code> precisa saber <em>qual</em> campo desenrolar, e essa informação vem num texto ou numa propriedade chamada <code>path</code>.</p>
+<pre class="file" data-file="errado2.js">db.pedidos.aggregate([{ $unwind: 5 }])</pre>
+<pre class="out">MongoServerError: expected either a string or an object as specification for $unwind stage, got int</pre>
+<p>"Expected either a string or an object" = esperava um texto <strong>ou</strong> um objeto; "got int" = veio um inteiro. O <code>5</code> não diz nada sobre onde está o array. E se o objeto existir mas sem <code>path</code>:</p>
+<pre class="file" data-file="errado2b.js">db.pedidos.aggregate([{ $unwind: { preserveNullAndEmptyArrays: true } }])</pre>
+<pre class="out">MongoServerError: no path specified to $unwind stage</pre>
+<p>"No path specified" = nenhum caminho foi especificado. As outras opções são <em>complementos</em>; o <code>path</code> é o único item obrigatório dentro do objeto.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — escrever o nome da opção errado</strong>
+<p><code>preserveNullAndEmptyArrays</code> é comprido e fácil de digitar faltando uma letra. O detalhe cruel: o MongoDB <strong>não</strong> reclama de opção desconhecida em todo lugar, mas aqui reclama.</p>
+<pre class="file" data-file="errado3.js">db.pedidos.aggregate([{ $unwind: { path: "$itens", preserveNullAndEmptyArray: true } }])</pre>
+<pre class="out">MongoServerError: unrecognized option to $unwind stage: preserveNullAndEmptyArray</pre>
+<p>"Unrecognized option to $unwind stage" = opção não reconhecida no estágio <code>$unwind</code>, seguida do nome que você escreveu. Compare com o correto, letra por letra: <code>preserveNullAndEmptyArray<strong>s</strong></code> — com "s" no fim. Copiar de um exemplo que funciona é mais seguro do que digitar de memória.</p>
+</div>
+
+<hr>
+
+<h2>11. Quando você não precisa desenrolar</h2>
+
+<p>Desenrolar custa: o documento é copiado uma vez por item, e o volume cresce na proporção dos arrays. Se a sua pergunta cabe numa <strong>expressão</strong>, sem multiplicar documentos, prefira a expressão. As três alternativas mais úteis:</p>
+
+<pre class="file" data-file="alternativas.js">// 1) só o tamanho do array, sem abrir
+db.usuarios.aggregate([{ $project: { nome: 1, quantasTags: { $size: "$tags" } } }])
+
+// 2) só o primeiro item
+db.usuarios.aggregate([{ $project: { nome: 1, primeira: { $arrayElemAt: [ "$tags", 0 ] } } }])
+
+// 3) abrir, mas só para agrupar uma vez
+db.usuarios.aggregate([{ $unwind: "$tags" }, { $group: { _id: "$tags", quantos: { $sum: 1 } } }])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([{ $project: { nome: 1, quantasTags: { $size: "$tags" } } }])
+[
+  { _id: 1, nome: 'Ana', quantasTags: 2 },
+  { _id: 2, nome: 'Bruno', quantasTags: 2 },
+  { _id: 3, nome: 'Carla', quantasTags: 1 }
+]</pre>
+
+<p>Repare que a primeira consulta manteve <strong>três</strong> documentos — um por usuário — e acrescentou a contagem. É a mesma pergunta "quantas tags a Ana tem?" respondida sem multiplicar nada. Já a terceira precisou desenrolar, porque o resultado desejado é um documento por tag, e não por usuário.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Ferramenta</th><th>Por quê</th></tr>
+<tr><td>Quantos itens tem este pedido?</td><td><code>$size: "$itens"</code></td><td>conta sem abrir o array; um documento por pedido</td></tr>
+<tr><td>Qual é o primeiro item?</td><td><code>$arrayElemAt: [ "$itens", 0 ]</code></td><td>pega um elemento e mantém o documento</td></tr>
+<tr><td>Quantas unidades de cada produto saíram?</td><td><code>$unwind</code> + <code>$group</code></td><td>precisa de uma linha por item para somar por produto</td></tr>
+<tr><td>Quais clientes têm pelo menos um item?</td><td><code>$match</code> com <code>{ "itens.0": { $exists: true } }</code></td><td>filtra sem multiplicar documentos</td></tr>
+<tr><td>Quais itens custaram mais de 40?</td><td><code>$unwind</code> + <code>$match</code></td><td>o filtro é sobre o item, não sobre o pedido</td></tr>
+</table>
+</div>
+
+<p>Existe ainda o <code>$filter</code>, que seleciona elementos de um array <strong>sem</strong> abrir: <code>{ $filter: { input: "$itens", as: "i", cond: { $gt: [ "$$i.preco", 40 ] } } }</code> devolve o array só com os itens caros, dentro do mesmo documento. Se a sua saída precisa continuar "um documento por pedido", <code>$filter</code> é o caminho; se precisa de uma linha por item, é o <code>$unwind</code>.</p>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<p>As quatro formas de escrever o mesmo estágio, com o que cada uma acrescenta:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que muda</th></tr>
+<tr><td><code>{ $unwind: "$itens" }</code></td><td>abre o array; array vazio ou campo ausente desaparecem</td></tr>
+<tr><td><code>{ $unwind: { path: "$itens" } }</code></td><td>idêntico ao anterior, escrito por extenso</td></tr>
+<tr><td><code>{ $unwind: { path: "$itens", preserveNullAndEmptyArrays: true } }</code></td><td>quem não tem item continua, sem o campo</td></tr>
+<tr><td><code>{ $unwind: { path: "$itens", includeArrayIndex: "posicao" } }</code></td><td>acrescenta a posição do item no array, como <code>Long</code></td></tr>
+<tr><td><code>{ $unwind: { path: "$itens", preserveNullAndEmptyArrays: true, includeArrayIndex: "posicao" } }</code></td><td>as duas coisas: preserva e numera (preservado recebe <code>null</code>)</td></tr>
+<tr><td><code>{ $unwind: "$cliente.itens" }</code></td><td>abre array que está dentro de um objeto, com caminho de ponto</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:\{\s*_id: 'dev',\s*quantos: 2\s*\} outre:_id: 'design' semerro">
+<p class="try-task"><strong>Missão final:</strong> o código abaixo agrupa pelo <strong>array de tags</strong> e produz grupos estranhos. Faça um ranking de verdade: uma linha por tag, com a quantidade de usuários que usam cada tag, do mais usado para o menos usado. O <code>dev</code> precisa aparecer com <code>quantos: 2</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([{ $group: { _id: "$tags", quantos: { $sum: 1 } } }])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([{ $unwind: "$tags" }, { $group: { _id: "$tags", quantos: { $sum: 1 } } }, { $sort: { quantos: -1, _id: 1 } }])</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que <code>{ $unwind: "$itens" }</code> faz com um pedido que tem três itens?</p><label><input type="radio" name="q1"> apaga dois itens e deixa um</label><label><input type="radio" name="q1"> soma os três itens num total</label><label><input type="radio" name="q1"> vira três documentos, um por item</label><label><input type="radio" name="q1"> junta os itens numa única linha de texto</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Um documento com <code>itens: []</code> passa por <code>{ $unwind: "$itens" }</code> sem nenhuma opção. O que acontece com ele?</p><label><input type="radio" name="q2"> aparece com <code>itens: null</code></label><label><input type="radio" name="q2"> desaparece do resultado</label><label><input type="radio" name="q2"> aparece com <code>itens: []</code></label><label><input type="radio" name="q2"> dá erro de array vazio</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual é a forma correta de numerar os itens desenrolados?</p><label><input type="radio" name="q3"> <code>{ $unwind: { path: "$itens", includeArrayIndex: "posicao" } }</code></label><label><input type="radio" name="q3"> <code>{ $unwind: { path: "$itens", index: true } }</code></label><label><input type="radio" name="q3"> <code>{ $unwind: "$itens", $index: "posicao" }</code></label><label><input type="radio" name="q3"> <code>{ $unwind: { path: "itens", includeArrayIndex: "$posicao" } }</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos.aggregate([{ <input data-answer="$unwind">: "$itens" }, { $count: "linhas" }])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$unwind</code> abre um array: cada item vira um documento, repetindo o resto do documento original.</li>
+  <li>O caminho vai entre aspas e começa com <code>$</code>: <code>"$itens"</code>. Sem o cifrão, o servidor recusa com "should be prefixed with a '$'".</li>
+  <li>Array vazio ou campo ausente <strong>desaparecem</strong> do resultado; <code>preserveNullAndEmptyArrays: true</code> mantém esses documentos.</li>
+  <li><code>includeArrayIndex: "posicao"</code> numera os itens a partir de 0, com valor do tipo <code>Long</code>; quem é preservado recebe <code>null</code>.</li>
+  <li>Valor que não é array é tratado como array de um elemento; campo inexistente não produz nada.</li>
+  <li><code>$unwind</code> + <code>$group</code> é a dupla para totais por cliente e rankings por tag; ordene no fim para ter saída estável.</li>
+  <li>Depois do <code>$unwind</code> o número de documentos muda: contar pedidos exige contar <strong>antes</strong> de desenrolar.</li>
+  <li>Filtre com <code>$match</code> antes do <code>$unwind</code> — mesmo resultado, menos trabalho.</li>
+  <li>Se a pergunta cabe em <code>$size</code>, <code>$arrayElemAt</code> ou <code>$filter</code>, você não precisa desenrolar nada.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
