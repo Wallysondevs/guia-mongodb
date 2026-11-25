@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — o prompt do mongosh e o banco atual | Guia MongoDB</title>
+<meta name="description" content="O prompt do mongosh para quem nunca usou banco: o que o nome antes do &gt; significa, como o comando db mostra o banco atual, o que o use muda e por que a sessão abre em test.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>O prompt do mongosh e o <span class="hl">banco atual</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abriu o terminal pela primeira vez na vida na semana passada. Ela tem uma lojinha de camisetas, um fichário de clientes e uma planilha que travou no meio de uma venda. Agora ela digitou <code>mongosh</code> e a tela respondeu com um bloco de texto esquisito e uma linha curta terminada em <code>&gt;</code>. A pergunta dela é a mais natural do mundo: <em>"o que é isso? onde é que eu estou?"</em>. Nesta aula você aprende a ler essa linha — o <strong>prompt</strong> —, a descobrir em qual banco de dados você está e a trocar de banco quando precisar. É a aula mais curta em comandos e a mais importante em orientação: quem não sabe onde está, não sabe o que os próximos comandos vão fazer.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o <strong>prompt</strong> e por que ele muda de cara quando você troca de banco.</li>
+  <li>O que cada pedaço de <code>loja&gt;</code> significa — o nome, o sinal e o espaço depois dele.</li>
+  <li>O que o <code>db</code> faz sozinho, sem parênteses, e o que ele devolve.</li>
+  <li>Por que a primeira sessão abre no banco <code>test</code> e por que isso não é um erro.</li>
+  <li>Como o <code>use</code> muda o banco atual e o prompt ao mesmo tempo.</li>
+  <li>O que é o <strong>banco atual</strong> e por que ele decide onde os seus dados vão parar.</li>
+  <li>O segundo prompt, o <code>...</code>, que aparece quando o comando ainda não terminou.</li>
+  <li>Como entrar direto no banco certo, com <code>mongosh loja</code>.</li>
+  <li>Três formas de perguntar "onde eu estou" e quando cada uma é melhor.</li>
+  <li>Os erros reais de quem confunde o prompt com um comando.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o shell <code>mongosh</code> 2.5.6 e o banco <code>loja</code> com os três clientes padrão do guia. As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador. Se você ainda não abriu o shell nenhuma vez, leia a aula <a href="index.html">Início</a> antes: aqui a conversa já começa com a tela aberta.</p>
+
+<hr>
+
+<h2>1. A ideia: a placa na porta da sala</h2>
+
+<p>Repare no prédio de consultórios do bairro. Cada porta tem uma plaquinha com o nome de quem atende ali: "Dra. Ana — Odontologia", "Sala 2 — Exames". Quando você entra no corredor, a primeira coisa que faz é <strong>ler a placa da porta em que está</strong>. Não é burocracia: se você pedir um raio-X na sala errada, o pedido vai para o lugar errado. A placa não faz o atendimento — ela diz <em>onde</em> você está, e isso muda o significado de tudo o que você pede dali em diante.</p>
+
+<p>O <strong>prompt</strong> é a plaquinha da porta do <code>mongosh</code>. No terminal, "prompt" é o sinal de que o programa terminou o que estava fazendo e está <strong>esperando você digitar</strong>. Quando a linha começa com <code>loja&gt;</code>, o shell está dizendo duas coisas de uma vez: <em>"eu estou pronto"</em> e <em>"o banco aberto agora é o loja"</em>. No MongoDB, o banco aberto tem nome: é o <strong>banco atual</strong> (em inglês, <em>current database</em>). Todo comando que você digitar sem dizer o banco vai usar esse.</p>
+
+<p>Isso importa porque o MongoDB não tem um "banco principal" implícito, como a planilha que abre sozinha no programa de planilhas. Existem vários bancos no mesmo servidor, cada um com suas coleções (as gavetas) e seus documentos (as fichas). Se você inserir um cliente achando que está em <code>loja</code> e estiver em <code>test</code>, o cliente vai para <code>test</code> — sem erro nenhum, sem aviso nenhum. Por isso a primeira habilidade de quem trabalha com banco de dados não é escrever comando: é saber <strong>onde está</strong>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No prédio de consultórios</th><th>No mongosh</th></tr>
+<tr><td>A plaquinha na porta: "Sala 2"</td><td>O <strong>prompt</strong>: <code>loja&gt;</code></td></tr>
+<tr><td>O nome do consultório aberto agora</td><td>O <strong>banco atual</strong>: <code>loja</code></td></tr>
+<tr><td>O corredor com várias portas</td><td>O servidor <code>mongod</code>, com vários bancos</td></tr>
+<tr><td>Mudar de sala andando até a outra porta</td><td>O comando <code>use outro-banco</code></td></tr>
+<tr><td>O pedido feito na sala em que você está</td><td>O comando digitado no prompt atual</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Leia o prompt antes de digitar</strong>
+<p>Este hábito evita mais estrago do que qualquer backup. Antes de rodar um comando que grava, olhe as letras antes do <code>&gt;</code>. Se o prompt diz <code>test&gt;</code> e você queria <code>loja</code>, troque de banco primeiro. Um segundo de leitura economiza uma tarde de limpeza.</p>
+</div>
+
+<hr>
+
+<h2>2. O que aparece quando o <code>mongosh</code> abre</h2>
+
+<p>O <code>mongosh</code> não abre em silêncio: ele conta com quem falou, em que servidor, em que versão e se o servidor tem algum aviso. É muita informação de uma vez, e quase toda ela pode ser ignorada no começo — mas vale saber o que é cada linha, porque é ali que você descobre se conectou no servidor certo.</p>
+
+<pre class="file" data-file="mongosh">mongosh</pre>
+
+<dl class="anatomy">
+  <dt>Current Mongosh Log ID</dt><dd>um identificador da <strong>sessão</strong> que acabou de abrir. Serve para achar o registro dessa sessão no arquivo de log, se algo der errado. Muda a cada abertura; você nunca precisa digitá-lo.</dd>
+  <dt>Connecting to</dt><dd>o <strong>endereço</strong> do servidor: aqui, <code>mongodb://127.0.0.1:27017</code>, que é "esta mesma máquina, porta 27017". Se você quisesse conectar em outro computador, seria aqui que o endereço apareceria.</dd>
+  <dt>Using MongoDB</dt><dd>a versão do <strong>servidor</strong> (<code>mongod</code>): 8.0.4. É quem guarda os dados.</dd>
+  <dt>Using Mongosh</dt><dd>a versão do <strong>shell</strong>: 2.5.6. É o programa que você está digitando. São dois programas diferentes, e é normal as versões não serem iguais.</dd>
+  <dt>------</dt><dd>o começo dos <strong>avisos de inicialização</strong> do servidor (memória, sistema de arquivos, limites do sistema). São recados para quem administra a máquina, não para quem está aprendendo a inserir documento. Pode ignorar nesta aula.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+Current Mongosh Log ID:	6b0767dd3f8dbf91c989b03c
+Connecting to:		mongodb://127.0.0.1:27017/?directConnection=true&amp;serverSelectionTimeoutMS=2000&amp;appName=mongosh+2.5.6
+Using MongoDB:		8.0.4
+Using Mongosh:		2.5.6
+
+For mongosh info see: https://www.mongodb.com/docs/mongodb-shell/
+
+------                        « daqui para baixo, avisos do servidor: corte
+test>
+</pre>
+
+<p>Repare na última linha: <code>test&gt;</code>. Sem banner, sem explicação, sem "bem-vinda". O shell simplesmente passou a esperar. E o banco atual é <code>test</code> — o nome mais enganoso do MongoDB para quem está começando, porque parece que você fez alguma coisa errada. Não fez: <code>test</code> é o banco que o <code>mongosh</code> usa quando ninguém disse qual usar. Ele existe para testes rápidos e não deve guardar os dados da lojinha.</p>
+
+<p>Também é normal o terminal mostrar um <code>&gt;</code> sozinho, como <code>&gt;</code>, quando você abre o <code>mongosh</code> sem se conectar a nenhum banco. Alguns guias antigos mostram <code>&gt;</code> e outros mostram <code>test&gt;</code>; os dois querem dizer a mesma coisa: <em>"estou pronto, e o banco atual é o padrão"</em>.</p>
+
+<hr>
+
+<h2>3. A anatomia do prompt</h2>
+
+<p>O prompt do <code>mongosh</code> tem três partes, e todas aparecem em toda linha que você digita. Entender as três evita o erro mais comum de quem chega de outro programa: achar que o prompt faz parte do comando.</p>
+
+<pre class="term">$ mongosh loja
+loja>
+</pre>
+
+<dl class="anatomy">
+  <dt>loja</dt><dd>o <strong>nome do banco atual</strong>, escrito pelo shell. Você não digita isso: ele aparece sozinho, e muda quando você troca de banco. Se você vir <code>test</code> aqui, é porque está no banco de testes.</dd>
+  <dt>&gt;</dt><dd>o <strong>sinal de pronto</strong>. Em português claro: "pode digitar". Quando o comando ainda não terminou, esse sinal vira <code>...</code> (seção 6). Quando o shell está ocupado, o sinal simplesmente não aparece.</dd>
+  <dt>o espaço depois do <code>&gt;</code></dt><dd>é só conforto visual, para o seu texto não grudar no sinal. Ele <strong>não</strong> faz parte do comando, e você nunca precisa digitá-lo ao copiar um exemplo deste guia.</dd>
+</dl>
+
+<p>Agora que você sabe ler a plaquinha, dá para usar o comando mais curto do MongoDB. Ele não tem parênteses, não tem ponto, não tem argumento: é a palavra <code>db</code> sozinha.</p>
+
+<pre class="file" data-file="onde.js">db</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>uma <strong>variável que o <code>mongosh</code> já cria para você</strong> ao abrir a sessão. Ela guarda o objeto do banco atual. Note que não há parênteses: você não está <em>chamando</em> nada, está pedindo ao shell para mostrar o conteúdo da variável.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> db
+test
+test> use loja
+switched to db loja
+loja> db
+loja
+loja> db.usuarios
+loja.usuarios
+</pre>
+
+<p>Três coisas aconteceram nessa sessão. Primeiro, <code>db</code> respondeu <code>test</code>: a variável existe desde o começo e aponta para o banco padrão. Depois, <code>use loja</code> trocou o banco e o shell avisou com <code>switched to db loja</code> ("trocado para o banco loja"). Repare que o <strong>prompt mudou de <code>test&gt;</code> para <code>loja&gt;</code></strong> na mesma hora: a plaquinha acompanha a variável. Por último, <code>db.usuarios</code> respondeu <code>loja.usuarios</code> — o nome do banco e o da coleção, juntos, separados por ponto. É a prova de que a coleção que você vai usar pertence ao banco em que você está.</p>
+
+<div class="note">
+<strong><code>db</code> não é um comando do MongoDB</strong>
+<p><code>db</code> é uma <strong>variável do shell</strong>, como o seu nome numa ficha. Quem responde é o <code>mongosh</code>, não o servidor: nada é enviado pela rede. Já <code>db.usuarios.find()</code> é diferente — aí você está chamando um método que conversa com o servidor. Essa distinção vai voltar sempre: o que começa com <code>db.</code> é do shell; o que vem depois do ponto é do banco.</p>
+</div>
+
+<hr>
+
+<h2>4. O banco <code>test</code>: por que ele aparece e como sair dele</h2>
+
+<p>Quando você abre o <code>mongosh</code> sem dizer o banco, ele escolhe <code>test</code>. Isso não é um bug nem um castigo: é uma decisão de projeto para que o shell funcione mesmo sem argumento nenhum. O problema é que o nome é convidativo e ninguém avisa que ele é descartável. Na prática, a Ana não quer nada em <code>test</code>: ela quer tudo em <code>loja</code>.</p>
+
+<p>Existe uma diferença importante entre "o banco <code>test</code> existe" e "o banco <code>test</code> tem dados". O <code>mongosh</code> pode apontar para um banco que <strong>ainda não existe</strong> no disco. O MongoDB cria o banco de verdade só na primeira vez que você grava alguma coisa nele — um documento, uma coleção, um índice. Até lá, é apenas um nome no prompt. Isso explica a confusão clássica: você faz <code>use NovaLoja</code>, roda <code>show dbs</code> e o banco não aparece. Ele não existe ainda; existe só a intenção.</p>
+
+<pre class="term">$ mongosh
+test> use NovaLoja
+switched to db NovaLoja
+NovaLoja> show dbs
+admin    40.00 KiB
+config  336.00 KiB
+local    40.00 KiB
+loja     24.00 KiB
+NovaLoja> db.usuarios.insertOne({ nome: "Teste" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076818f8068061c189b03d')
+}
+NovaLoja> show dbs
+NovaLoja    8.00 KiB
+admin      40.00 KiB
+config    336.00 KiB
+local      40.00 KiB
+loja       24.00 KiB
+</pre>
+
+<p>Antes do <code>insertOne</code>, <code>NovaLoja</code> não estava na lista. Depois, apareceu com 8.00 KiB — o tamanho mínimo de um banco recém-criado. A troca de banco, sozinha, não cria nada. Quem cria é a escrita. Guarde essa frase: ela vai ser a resposta de metade das dúvidas do tipo "mas eu já tinha criado esse banco".</p>
+
+<div class="warning">
+<strong>O lugar onde os dados caem é o prompt, não o seu código</strong>
+<p>Um comando idêntico, digitado em bancos diferentes, grava em lugares diferentes. <code>db.usuarios.insertOne({ nome: "Diego" })</code> em <code>loja</code> cria um cliente na lojinha; o mesmo comando em <code>test</code> cria um cliente no banco de testes, que ninguém vai consultar depois. O comando não carrega o nome do banco: ele herda o banco do prompt.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:switched to db admin\nadmin;;semerro">
+<p class="try-task"><strong>Missão:</strong> o bloco abaixo mostra o banco <code>loja</code>. Troque a primeira linha para <code>use admin</code> e rode: a última linha da tela tem de ser <code>admin</code>, provando que o banco atual mudou.</p>
+<pre class="script" data-file="mongosh">use loja
+db</pre>
+<pre class="solucao" data-file="mongosh">use admin
+db</pre>
+</div>
+
+<hr>
+
+<h2>5. O que o <code>db</code> mostra e o que ele esconde</h2>
+
+<p><code>db</code> mostra o <strong>nome</strong> do banco atual, e só. Ele não mostra as coleções, não mostra quantos documentos existem e não mostra o tamanho. É um comando de orientação, como olhar a plaquinha da porta: serve para você se localizar, não para inventariar o prédio. Se você quiser a lista das gavetas, existe <code>show collections</code> (aula <a href="show-dbs.html">show dbs e show collections</a>).</p>
+
+<p>O que costuma confundir é o formato da resposta. Quando o resultado é um texto curto, o <code>mongosh</code> imprime sem aspas e sem chaves: só <code>loja</code>. Já um documento sai entre chaves e com os nomes dos campos. Saber distinguir os dois formatos ajuda a não achar que o comando "não funcionou".</p>
+
+<pre class="term">$ mongosh loja
+loja> db
+loja
+loja> db.getName()
+loja
+loja> db.usuarios.findOne({ _id: 1 }).nome
+'Ana'
+</pre>
+
+<p>As duas primeiras linhas parecem iguais, mas não são: <code>db</code> é a variável, e o shell escolheu mostrar o nome dela; <code>db.getName()</code> é um <strong>método</strong> chamado com parênteses, que devolve o nome como texto. O resultado na tela é o mesmo, <code>loja</code>. A terceira linha já é um documento de verdade: <code>'Ana'</code> saiu entre aspas simples porque é texto, e as aspas são do formatador do <code>mongosh</code>, não do dado gravado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você digita</th><th>O que volta</th><th>Serve para</th></tr>
+<tr><td><code>db</code></td><td><code>loja</code></td><td>ver onde está, rápido</td></tr>
+<tr><td><code>db.getName()</code></td><td><code>loja</code></td><td>usar o nome dentro de um script, junto com outras coisas</td></tr>
+<tr><td><code>db.usuarios</code></td><td><code>loja.usuarios</code></td><td>conferir o caminho banco.coleção antes de escrever</td></tr>
+<tr><td><code>show collections</code></td><td><code>pedidos</code>, <code>produtos</code>, <code>usuarios</code></td><td>ver as gavetas do banco atual</td></tr>
+</table>
+</div>
+
+<p>Repare na terceira linha da tabela: <code>db.usuarios</code> responde <code>loja.usuarios</code>. Esse objeto é o que o shell chama de <strong>coleção</strong> — uma alça para a gaveta. Ele não abre a gaveta nem conta o conteúdo; só aponta. É por isso que <code>db.usuarios</code> não dá erro mesmo quando a coleção <code>usuarios</code> ainda não existe: o shell entrega a alça, e a gaveta é criada na primeira escrita.</p>
+
+<hr>
+
+<h2>6. O segundo prompt: <code>...</code> quando a linha não terminou</h2>
+
+<p>Nem todo comando cabe numa linha. Quando você abre chaves, parênteses ou colchetes e ainda não fechou, o <code>mongosh</code> não executa nada: ele troca o prompt por <code>...</code> e espera o resto. É o mesmo sinal de "continue" que a calculadora do celular mostra quando você digita <code>(</code> e ainda não fechou.</p>
+
+<pre class="file" data-file="multilinha.js">db.usuarios.find({
+  nome: "Ana"
+})</pre>
+
+<dl class="anatomy">
+  <dt>db.usuarios</dt><dd>a <strong>coleção</strong> onde procurar (a gaveta).</dd>
+  <dt>.find(</dt><dd>o método de busca e a <strong>abertura</strong> do parêntese. Enquanto ele não fechar, o comando está incompleto.</dd>
+  <dt>{</dt><dd>a abertura do <strong>filtro</strong> — o objeto com a condição. Foi essa chave que fez o shell trocar o prompt por <code>...</code>.</dd>
+  <dt>  nome: "Ana"</dt><dd>a condição, numa linha só dela, com dois espaços de recuo. O recuo é enfeite: o MongoDB não liga para ele, mas quem lê o código liga.</dd>
+  <dt>})</dt><dd>as <strong>duas fechaduras</strong>: a chave do filtro e o parêntese do método. Quando a última fecha, o comando roda.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.find({
+...   nome: "Ana"
+... })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+loja>
+</pre>
+
+<p>O <code>... </code> é a única pista de que o shell <strong>ainda não executou nada</strong>. Se você digitar <code>exit</code> nesse momento, ele não sai: vira parte do comando e o resultado é um erro de sintaxe (veja a seção 9 e a aula <a href="copiar-colar.html">Copiando e Colando Comandos</a>). Para desistir de um comando pela metade, o jeito é o <strong>Ctrl+C</strong>: ele cancela o que estava pendente e devolve o prompt normal.</p>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.find({
+...                           « Ctrl+C cancela o comando pendente
+loja> db.usuarios.countDocuments()
+3
+loja>
+</pre>
+
+<hr>
+
+<h2>7. Entrando já no banco certo: <code>mongosh loja</code></h2>
+
+<p>Abrir o shell e trocar de banco depois funciona, mas dá um passo a mais. O <code>mongosh</code> aceita o nome do banco como argumento na linha de comando, e aí a sessão já nasce com o prompt certo — sem passar por <code>test</code>.</p>
+
+<pre class="file" data-file="terminal">mongosh loja</pre>
+
+<dl class="anatomy">
+  <dt>mongosh</dt><dd>o programa (o <strong>shell</strong>) que conversa com o servidor. É o mesmo comando de sempre.</dd>
+  <dt>loja</dt><dd>o <strong>nome do banco</strong> a abrir. Sem espaço, sem aspas, sem <code>db.</code> na frente. Se o banco não existir, a sessão abre do mesmo jeito e ele passa a existir na primeira escrita.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+------                        « avisos do servidor, cortados
+loja> db
+loja
+loja> show collections
+pedidos
+produtos
+usuarios
+loja>
+</pre>
+
+<p>Compare com a abertura sem argumento: em vez de <code>test&gt;</code>, a primeira linha já é <code>loja&gt;</code>. Para quem vai trabalhar o dia inteiro com um banco só, esse é o jeito mais confortável — e o mais seguro, porque elimina a chance de esquecer o <code>use</code> e gravar no banco errado.</p>
+
+<div class="tip">
+<strong>Qual usar?</strong>
+<p><code>mongosh loja</code> quando você já sabe com que banco vai trabalhar. <code>mongosh</code> e depois <code>use loja</code> quando você vai pular de banco em banco, ou quando quer ver a lista antes de decidir. Os dois chegam ao mesmo lugar; muda só o número de passos.</p>
+</div>
+
+<hr>
+
+<h2>8. Formas diferentes de saber onde você está</h2>
+
+<p>Existem três caminhos para responder "onde eu estou", e os três são legítimos. O primeiro é o mais barato: <strong>olhar o prompt</strong>. Não custa nada, não muda nada e está sempre ali. O segundo é <code>db</code>, que confirma o nome caso a tela esteja cheia de saída antiga. O terceiro é <code>db.getName()</code>, que devolve texto — útil quando o resultado vai ser usado dentro de um script maior.</p>
+
+<pre class="file" data-file="tres-jeitos.js">// 1) o prompt já diz: loja&gt;
+// 2) a variável do shell:
+db
+
+// 3) o método que devolve o nome como texto:
+db.getName()</pre>
+
+<pre class="term">$ mongosh loja
+loja> db
+loja
+loja> db.getName()
+loja
+loja> db.getSiblingDB("admin").getName()
+'admin'
+</pre>
+
+<p>A última linha mostra um quarto jeito, que não troca o banco atual: <code>db.getSiblingDB("admin")</code> ("pegue o banco irmão admin") devolve o objeto de outro banco <strong>sem</strong> mexer no prompt. Se você olhar de novo o prompt depois dela, ele continua <code>loja&gt;</code>. É um recurso para consultar outro banco de passagem; o <code>use</code> continua sendo o jeito de mudar de sala de verdade.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Muda o banco atual?</th><th>Quando usar</th></tr>
+<tr><td>Olhar o prompt</td><td>não</td><td>sempre, antes de qualquer escrita</td></tr>
+<tr><td><code>db</code></td><td>não</td><td>confirmar o nome quando a tela está cheia</td></tr>
+<tr><td><code>db.getName()</code></td><td>não</td><td>dentro de script, junto com outras operações</td></tr>
+<tr><td><code>db.getSiblingDB("x")</code></td><td><strong>não</strong></td><td>espiar outro banco sem sair do atual</td></tr>
+<tr><td><code>use x</code></td><td><strong>sim</strong></td><td>trabalhar no outro banco (aula <a href="usar-banco.html">Trocando de Banco</a>)</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:^loja\n;;semerro">
+<p class="try-task"><strong>Missão:</strong> faça a tela mostrar <strong>só</strong> o nome do banco (<code>loja</code>), sem nenhuma linha antes. Use o método que devolve o nome como texto.</p>
+<pre class="script" data-file="mongosh">use loja
+db</pre>
+<pre class="solucao" data-file="mongosh">db.getName()</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os três tropeços abaixo nascem da mesma confusão: achar que o prompt é parte do comando. As mensagens foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — digitar o nome do banco como se fosse comando</strong>
+<p>A tentação é natural: o prompt diz <code>loja&gt;</code>, então "loja" deve ser um comando, certo? Não é. O nome no prompt é <strong>escrito pelo shell</strong>; você nunca o digita.</p>
+<pre class="file" data-file="errado.js">loja</pre>
+<pre class="out">Uncaught ReferenceError: loja is not defined</pre>
+<p>"Erro de referência: loja não está definida". O JavaScript (a linguagem que o <code>mongosh</code> usa) procurou uma variável chamada <code>loja</code>, não achou e parou. <strong>Como consertar:</strong> não digite o nome sozinho. Para ver o banco atual, use <code>db</code>; para trocar, <code>use loja</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — maiúscula no lugar errado</strong>
+<p><code>db</code> é minúsculo, sempre. O MongoDB diferencia maiúsculas de minúsculas em nomes de variáveis, de campos e de bancos: <code>DB</code>, <code>Db</code> e <code>db</code> são três coisas diferentes, e só a última existe.</p>
+<pre class="file" data-file="errado2.js">DB</pre>
+<pre class="out">Uncaught ReferenceError: DB is not defined</pre>
+<p>A mensagem é a mesma do erro 1 porque a causa é a mesma: um nome que ninguém criou. <strong>Como consertar:</strong> escreva <code>db</code> em minúsculas. Cuidado também com o teclado em maiúsculas (Caps Lock): é a origem de metade desses erros.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — colar o prompt junto com o comando</strong>
+<p>Você copia um exemplo de um site, e o exemplo inclui o prompt: <code>loja&gt; db.usuarios.find()</code>. Ao colar no <code>mongosh</code>, o shell tenta interpretar a linha inteira.</p>
+<pre class="file" data-file="errado3.js">loja&gt; db.usuarios.find()</pre>
+<pre class="out">Uncaught ReferenceError: loja is not defined</pre>
+<p>O shell leu <code>loja</code>, não achou a variável, e parou antes do <code>&gt;</code>. A parte útil do comando nunca foi executada. <strong>Como consertar:</strong> apague o <code>loja&gt; </code> e cole só o comando. A aula <a href="copiar-colar.html">Copiando e Colando Comandos</a> mostra como reconhecer o que é prompt e o que é comando em textos da internet.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você digita</th><th>O que acontece</th></tr>
+<tr><td><code>mongosh</code></td><td>abre o shell no banco <code>test</code></td></tr>
+<tr><td><code>mongosh loja</code></td><td>abre o shell já no banco <code>loja</code></td></tr>
+<tr><td><code>db</code></td><td>mostra o nome do banco atual</td></tr>
+<tr><td><code>db.getName()</code></td><td>o mesmo nome, como texto</td></tr>
+<tr><td><code>use loja</code></td><td>troca o banco atual e o prompt</td></tr>
+<tr><td><code>db.usuarios</code></td><td>mostra <code>loja.usuarios</code> (banco.coleção)</td></tr>
+<tr><td><code>show collections</code></td><td>lista as coleções do banco atual</td></tr>
+<tr><td><code>...</code> no começo da linha</td><td>o comando ainda não terminou: feche chaves e parênteses</td></tr>
+<tr><td><code>Ctrl+C</code></td><td>cancela o comando pendente e volta ao prompt</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:switched to db admin\nswitched to db loja;;semerro">
+<p class="try-task"><strong>Missão final:</strong> a Ana precisa conferir um cadastro no banco <code>admin</code> e depois voltar a trabalhar. Faça as <strong>duas trocas</strong> na mesma sessão: a tela tem de mostrar as duas confirmações, na ordem, <code>switched to db admin</code> e <code>switched to db loja</code>.</p>
+<pre class="script" data-file="mongosh">use admin</pre>
+<pre class="solucao" data-file="mongosh">use admin
+use loja</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o prompt <code>loja&gt;</code> está dizendo?</p><label><input type="radio" name="q1"> que o comando digitado vai apagar o banco</label><label><input type="radio" name="q1"> que o shell está pronto e o banco atual é <code>loja</code></label><label><input type="radio" name="q1"> que existem três documentos na coleção</label><label><input type="radio" name="q1"> que a conexão com o servidor caiu</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Você abriu o <code>mongosh</code> sem argumento. Qual é o banco atual?</p><label><input type="radio" name="q2"> <code>admin</code></label><label><input type="radio" name="q2"> <code>local</code></label><label><input type="radio" name="q2"> <code>test</code></label><label><input type="radio" name="q2"> nenhum: o shell não abre sem banco</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que significa a linha começar com <code>...</code> em vez de <code>loja&gt;</code>?</p><label><input type="radio" name="q3"> o comando da linha anterior ainda não terminou</label><label><input type="radio" name="q3"> o servidor está desligado</label><label><input type="radio" name="q3"> você está no banco <code>...</code></label><label><input type="radio" name="q3"> o comando já rodou e está mostrando o resultado</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">Digite o comando que mostra o nome do banco atual sem chamar método: <input data-answer="db"></div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O <strong>prompt</strong> é a plaquinha da porta: mostra o banco atual e o sinal de pronto.</li>
+  <li>Em <code>loja&gt;</code>, <code>loja</code> é o banco atual e <code>&gt;</code> quer dizer "pode digitar".</li>
+  <li><code>db</code> é uma variável do shell, não um comando do servidor; ela mostra o banco atual.</li>
+  <li>Sem argumento, o <code>mongosh</code> abre em <code>test</code>; use <code>mongosh loja</code> para já entrar no banco certo.</li>
+  <li><code>use loja</code> troca o banco atual, avisa com <code>switched to db loja</code> e muda o prompt na hora.</li>
+  <li>Apontar para um banco não o cria: o banco só passa a existir na primeira escrita.</li>
+  <li><code>db.usuarios</code> responde <code>loja.usuarios</code>; é uma alça para a gaveta, não o conteúdo dela.</li>
+  <li>O <code>...</code> no começo da linha quer dizer "o comando não terminou"; <code>Ctrl+C</code> cancela.</li>
+  <li>Digitar o nome do banco ou o prompt colado dá <code>ReferenceError</code>: o prompt não faz parte do comando.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

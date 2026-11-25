@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — show dbs e show collections | Guia MongoDB</title>
+<meta name="description" content="show dbs lista os bancos e show collections lista as gavetas do banco atual, com a saída real do MongoDB: colunas alinhadas, tamanhos em KiB, apelidos e o banco vazio.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">show dbs</span> e <span class="hl">show collections</span></h1>
+
+<p class="intro">A <strong>Ana</strong> guardou ontem três clientes na coleção <code>usuarios</code> e hoje abriu o shell sem lembrar o nome do banco. Digitou <code>show dbs</code> e viu uma lista com quatro nomes; escolheu um, digitou <code>show collections</code> e a tela ficou <strong>vazia</strong>. O coração dela parou: "perdi os dados?". Não tinha perdido nada — estava olhando para a gaveta errada, num banco que nem era o da lojinha. Nesta aula você aprende os dois comandos que respondem "onde estão os bancos" e "o que tem neste banco", como ler as colunas da resposta e por que uma lista vazia quase nunca significa dados perdidos.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um <strong>banco de dados</strong> e o que é uma <strong>coleção</strong>, na prática do dia a dia.</li>
+  <li>O que o <code>show dbs</code> lista e o que ele <strong>não</strong> mostra.</li>
+  <li>Como ler as duas colunas da resposta: nome e tamanho.</li>
+  <li>O que significa <code>KiB</code> e por que o menor tamanho é 8.00 KiB.</li>
+  <li>O que o <code>show collections</code> lista — e por que depende do banco atual.</li>
+  <li>Por que uma coleção vazia não aparece e o banco vazio responde em branco.</li>
+  <li>Os apelidos <code>show tables</code> e <code>show databases</code>.</li>
+  <li>A diferença entre o texto do <code>show collections</code> e a lista do <code>getCollectionNames()</code>.</li>
+  <li>Por que um banco recém-criado não aparece na lista até a primeira escrita.</li>
+  <li>Os erros reais de quem inventa um assunto para o <code>show</code>.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o <code>mongosh</code> 2.5.6 e terminal de 100 colunas, na máquina fictícia da Ana. O banco <code>loja</code> é o banco padrão do guia, com as coleções <code>usuarios</code>, <code>produtos</code> e <code>pedidos</code>. Números como <code>24.00 KiB</code> mudam de máquina para máquina e crescem com o uso: o que importa aqui é o <strong>formato</strong> da resposta, que é sempre o mesmo.</p>
+
+<hr>
+
+<h2>1. A ideia: o armário, as gavetas e a etiqueta</h2>
+
+<p>Imagine o armário de aço do escritório da lojinha. Ele tem <strong>três gavetas</strong>: uma etiquetada "clientes", outra "produtos" e outra "pedidos". Cada gaveta guarda fichas de um tipo, e nenhuma ficha de cliente aparece na gaveta de produtos. Para trabalhar, você abre a gaveta certa — e, antes disso, confere a etiqueta. Se você abrir a gaveta errada, ela pode estar vazia, e isso não quer dizer que as fichas do cliente sumiram: quer dizer que você abriu a gaveta errada.</p>
+
+<p>No MongoDB a hierarquia é a mesma, com dois níveis. O <strong>servidor</strong> (<code>mongod</code>) é o armário inteiro. Dentro dele existem vários <strong>bancos de dados</strong> — cada um é um armário separado, com as suas próprias gavetas. E dentro de cada banco ficam as <strong>coleções</strong>, que são as gavetas, cheias de <strong>documentos</strong>, que são as fichas. O <code>show dbs</code> mostra a lista de armários; o <code>show collections</code> mostra as gavetas do armário em que você está.</p>
+
+<p>Repare na assimetria, que é a origem de quase toda confusão: <strong>o primeiro comando é global, o segundo é local</strong>. <code>show dbs</code> olha o servidor inteiro e não se importa com o banco atual. <code>show collections</code> olha <em>só</em> o banco atual e não sabe nada dos outros. Se você trocar de banco e rodar <code>show collections</code> de novo, a resposta pode ser completamente diferente — e é exatamente isso que aconteceu com a Ana.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No armário</th><th>No MongoDB</th></tr>
+<tr><td>O armário de aço inteiro</td><td>O servidor <code>mongod</code></td></tr>
+<tr><td>Cada armário separado com etiqueta</td><td>Um <strong>banco de dados</strong> (<code>loja</code>, <code>admin</code>…)</td></tr>
+<tr><td>Uma gaveta com etiqueta</td><td>Uma <strong>coleção</strong> (<code>usuarios</code>, <code>produtos</code>…)</td></tr>
+<tr><td>Uma ficha de papel</td><td>Um <strong>documento</strong></td></tr>
+<tr><td>A lista dos armários do depósito</td><td><code>show dbs</code></td></tr>
+<tr><td>As gavetas do armário aberto</td><td><code>show collections</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Os dois comandos andam em par</strong>
+<p>Quando alguém diz "não acho meus dados", o roteiro é sempre este: <code>show dbs</code> para ver quais bancos existem, <code>use</code> para entrar no certo, <code>show collections</code> para ver as gavetas. Só depois de os três passos baterem é que vale a pena pensar em problema de verdade.</p>
+</div>
+
+<hr>
+
+<h2>2. <code>show dbs</code>: os bancos do servidor</h2>
+
+<p>O comando tem duas palavras e nenhum parêntese. <code>show</code> é "mostre"; <code>dbs</code> é a abreviação de <em>databases</em>, "bancos de dados". A resposta vem em duas colunas: o nome de cada banco e o espaço que ele ocupa.</p>
+
+<pre class="file" data-file="mongosh">show dbs</pre>
+
+<dl class="anatomy">
+  <dt>show</dt><dd>o comando do shell que <strong>lista</strong> alguma coisa. Ele não altera nada: é só leitura.</dd>
+  <dt>espaço</dt><dd>separa o comando do assunto. É um espaço comum; dois espaços também funcionam, mas um é o padrão.</dd>
+  <dt>dbs</dt><dd>o <strong>assunto</strong>: os bancos de dados. Escreva em minúsculas, junto, sem ponto. <code>show db</code> (singular) <strong>não</strong> existe — veja a seção 9.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> show dbs
+admin    40.00 KiB
+config  336.00 KiB
+local    40.00 KiB
+loja     24.00 KiB
+loja>
+</pre>
+
+<p>Quatro bancos, e três deles já existiam antes de a Ana escrever a primeira ficha:</p>
+
+<ul>
+  <li><code>admin</code> — o banco de administração, onde ficam usuários e permissões do servidor. Existe em toda instalação.</li>
+  <li><code>config</code> — o banco de configuração, usado em <em>shards</em> (quando o banco é dividido em várias máquinas). Existe sempre, mesmo quando você não usa.</li>
+  <li><code>local</code> — o banco local do servidor, que guarda coisas que não são replicadas.</li>
+  <li><code>loja</code> — o único que a Ana criou, com os 24.00 KiB dos três clientes.</li>
+</ul>
+
+<div class="note">
+<strong>Se aparecer um banco a mais na sua tela, não é erro</strong>
+<p>Qualquer banco em que alguém já tenha escrito alguma coisa aparece nessa lista, inclusive os de aulas e testes. Um <code>scratch</code>, um <code>aulas</code>, um <code>teste123</code>: todos são reais e todos estão no mesmo servidor. É por isso que o nome do banco importa tanto — e é por isso que a Ana não devia ter escolhido um nome no chute.</p>
+</div>
+
+<hr>
+
+<h2>3. Como ler as duas colunas (e o que é <code>KiB</code>)</h2>
+
+<p>A primeira coluna é o <strong>nome</strong>, alinhado à esquerda. A segunda é o <strong>tamanho em disco</strong>, alinhado à direita. O alinhamento não é enfeite: ele deixa os números comparáveis de relance, como numa tabela de preços. E ele <strong>muda</strong> conforme os nomes que existem — se aparecer um banco com nome mais longo, todas as linhas se afastam para abrir espaço.</p>
+
+<pre class="term">$ mongosh loja
+loja> show dbs
+admin    40.00 KiB
+config  336.00 KiB
+local    40.00 KiB
+loja     24.00 KiB
+loja> use NovaLoja
+switched to db NovaLoja
+NovaLoja> db.usuarios.insertOne({ nome: "Teste" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076818f8068061c189b03d')
+}
+NovaLoja> show dbs
+NovaLoja    8.00 KiB
+admin      40.00 KiB
+config    336.00 KiB
+local      40.00 KiB
+loja       24.00 KiB
+</pre>
+
+<p>Compare as duas listas. Na primeira, o nome mais longo é <code>config</code> (6 letras) e o maior número tem 10 caracteres. Na segunda, <code>NovaLoja</code> (8 letras) passa a ser o mais longo, e por isso <code>admin</code>, <code>config</code>, <code>local</code> e <code>loja</code> ganharam dois espaços a mais à direita. Os valores não mudaram; a régua mudou. Também repare que a lista ficou <strong>em ordem alfabética</strong>: <code>NovaLoja</code> vem antes de <code>admin</code> porque letra maiúscula vem antes de minúscula na ordem do computador.</p>
+
+<p>Sobre a unidade: <code>KiB</code> quer dizer <em>kibibyte</em>, 1.024 bytes. É a unidade que o MongoDB usa para não confundir com o "KB" decimal de 1.000 bytes dos fabricantes de disco. Um documento simples da Ana ocupa algumas centenas de bytes; por isso o banco inteiro dela mostra 24.00 KiB — pouco mais de 24 mil bytes, ou 0,02 megabyte. <strong>8.00 KiB é o mínimo</strong>, o tamanho de um banco recém-criado: é o espaço dos arquivos internos que o MongoDB reserva antes de guardar qualquer ficha.</p>
+
+<div class="warning">
+<strong>Não use esse número para medir "quanto dado eu tenho"</strong>
+<p>O tamanho inclui arquivos internos, índices e espaço reservado. Um banco com um documento pode mostrar 8.00 KiB; um banco com mil documentos pode mostrar 40.00 KiB. Para saber quantos documentos existem, use <code>countDocuments()</code> (aula <a href="find.html">find()</a> mostra o caminho); para o tamanho real dos dados, existe <code>db.stats()</code>, que é assunto de nível intermediário.</p>
+</div>
+
+<hr>
+
+<h2>4. <code>show collections</code>: as gavetas do banco atual</h2>
+
+<p>Agora o comando que depende do banco atual. Ele lista os <strong>nomes das coleções</strong>, um por linha, sem tamanho e sem contagem. É uma lista de texto simples: nada de colunas, nada de números.</p>
+
+<pre class="file" data-file="mongosh">show collections</pre>
+
+<dl class="anatomy">
+  <dt>show</dt><dd>o mesmo comando de listagem da seção 2.</dd>
+  <dt>espaço</dt><dd>o separador.</dd>
+  <dt>collections</dt><dd>o assunto: as <strong>coleções do banco atual</strong>. No plural e em inglês. O singular <code>collection</code> não existe (seção 9).</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> show collections
+pedidos
+produtos
+usuarios
+loja>
+</pre>
+
+<p>Três gavetas, em ordem alfabética. Nenhuma indicação de quantos documentos há dentro: <code>usuarios</code> tem 3, <code>produtos</code> tem 3, <code>pedidos</code> tem 2, e a tela é idêntica. Para contagem existe <code>countDocuments()</code>; para espiar o conteúdo, <code>find()</code>.</p>
+
+<p>O detalhe que mais importa: esse comando <strong>não recebe o nome do banco</strong>. Ele sempre responde sobre o banco em que você está. Se você quer as coleções de outro banco, troque de banco primeiro com <code>use</code> (aula <a href="usar-banco.html">Trocando de Banco</a>) e rode de novo. É a diferença entre "quais gavetas tem este armário" e "quais gavetas tem o armário do vizinho".</p>
+
+<div class="trymongosh" data-goal="outre:admin\s+\d+\.\d+ KiB\nconfig;;semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana precisa ver os <strong>bancos</strong> do servidor, não as coleções. Troque o comando e rode: a tela tem de mostrar a linha <code>admin</code> seguida de um tamanho e, na linha de baixo, <code>config</code>.</p>
+<pre class="script" data-file="mongosh">show collections</pre>
+<pre class="solucao" data-file="mongosh">show dbs</pre>
+</div>
+
+<hr>
+
+<h2>5. Banco vazio: a resposta em branco</h2>
+
+<p>Um banco sem coleção não responde "nenhuma coleção encontrada" nem dá erro. Ele responde com <strong>uma linha em branco</strong>. Isso confunde porque parece que o comando não rodou. Rodou: o resultado é a lista vazia, impressa como nada.</p>
+
+<pre class="term">$ mongosh
+test> use NovaLoja
+switched to db NovaLoja
+NovaLoja> show collections
+
+NovaLoja> db.usuarios.countDocuments()
+0
+</pre>
+
+<p>Duas informações no mesmo bloco. O <code>show collections</code> devolveu vazio — o banco não tem nenhuma coleção. E o <code>countDocuments()</code> devolveu <code>0</code>, confirmando que a coleção <code>usuarios</code> também não tem documento. Note que a coleção <code>usuarios</code> "existe" para efeito de consulta mesmo sem existir no disco: pedir a contagem de uma gaveta que não existe dá zero, não dá erro.</p>
+
+<div class="warning">
+<strong>Lista vazia ≠ dados perdidos</strong>
+<p>Antes de entrar em pânico, confira <strong>o prompt</strong>. Se ele diz <code>NovaLoja&gt;</code> e você esperava os clientes da loja, o problema é o banco atual, não os dados. Rode <code>show dbs</code>, entre no banco certo com <code>use loja</code> e repita o <code>show collections</code>. Na dúvida, <code>db</code> mostra o banco atual em uma linha.</p>
+</div>
+
+<hr>
+
+<h2>6. Os apelidos: <code>show tables</code> e <code>show databases</code></h2>
+
+<p>O MongoDB nasceu numa época em que muita gente vinha de bancos SQL, onde a gaveta se chama <em>table</em> (tabela) e o armário se chama <em>database</em> (banco). Para não obrigar essas pessoas a reaprender o vocabulário, o shell aceita <strong>apelidos</strong>: palavras diferentes que fazem exatamente a mesma coisa.</p>
+
+<pre class="file" data-file="apelidos.js">// as duas formas listam as coleções do banco atual
+show collections
+show tables
+
+// as duas formas listam os bancos do servidor
+show dbs
+show databases</pre>
+
+<pre class="term">$ mongosh loja
+loja> show tables
+pedidos
+produtos
+usuarios
+loja> show databases
+admin    40.00 KiB
+config  336.00 KiB
+local    40.00 KiB
+loja     24.00 KiB
+loja>
+</pre>
+
+<p>A saída é idêntica, caractere por caractere. Não há diferença de velocidade, de permissão nem de formato: o shell traduz o apelido antes de fazer qualquer coisa. Escolha um e use sempre — misturar os dois só atrapalha quem lê o seu histórico depois.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Apelido</th><th>O que lista</th></tr>
+<tr><td><code>show dbs</code></td><td><code>show databases</code></td><td>todos os bancos do servidor</td></tr>
+<tr><td><code>show collections</code></td><td><code>show tables</code></td><td>as coleções do banco atual</td></tr>
+<tr><td><code>db.getCollectionNames()</code></td><td>—</td><td>as coleções, em formato de lista (seção 7)</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>A lista do <code>help</code> mostra os dois nomes</strong>
+<p>Se você rodar <code>help</code>, a linha do <code>show</code> traz <code>'show collections'/'show tables'</code> e <code>'show databases'/'show dbs'</code>. A barra significa "ou": são o mesmo comando com dois nomes (aula <a href="help.html">Pedindo Ajuda</a>).</p>
+</div>
+
+<hr>
+
+<h2>7. <code>db.getCollectionNames()</code>: a mesma lista, em formato de dado</h2>
+
+<p>O <code>show collections</code> é feito para <strong>ler na tela</strong>. Quando a lista precisa ser <em>usada</em> — dentro de um script, somada, comparada — ela tem de vir como dado. Quem faz isso é o método <code>getCollectionNames()</code>, que devolve uma <strong>lista de textos</strong> (um <em>array</em>), com colchetes e aspas.</p>
+
+<pre class="file" data-file="lista.js">db.getCollectionNames()</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual.</dd>
+  <dt>.getCollectionNames</dt><dd>o método "pegue os nomes das coleções". O nome é composto: <em>get</em> (pegar) + <em>collection</em> + <em>names</em>.</dd>
+  <dt>()</dt><dd>a chamada, sem argumentos: vale para o banco inteiro.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> db.getCollectionNames()
+[ 'pedidos', 'usuarios', 'produtos' ]
+loja>
+</pre>
+
+<p>Três coisas para notar. Primeiro, o formato: colchetes com os textos entre aspas simples e vírgulas no meio — é uma lista de verdade, não texto solto. Segundo, o <code>mongosh</code> imprime tudo numa linha quando cabe; com muitas coleções, ele quebra uma por linha, como já aconteceu em coleções maiores. Terceiro, e mais importante: a <strong>ordem pode ser diferente</strong> da do <code>show collections</code>. Repare que aqui saiu <code>pedidos</code>, <code>usuarios</code>, <code>produtos</code> — e no <code>show</code> saía <code>pedidos</code>, <code>produtos</code>, <code>usuarios</code>.</p>
+
+<div class="note">
+<strong>Nenhuma das duas listas promete ordem</strong>
+<p>O MongoDB não garante a ordem das coleções em nenhuma das formas. Se você precisa de ordem alfabética, ordene: <code>db.getCollectionNames().sort()</code> devolve a lista em ordem. Confiar na ordem "que apareceu uma vez" é o tipo de suposição que quebra um script meses depois.</p>
+</div>
+
+<hr>
+
+<h2>8. Por que o banco novo não aparece na lista</h2>
+
+<p>Este é o mal-entendido mais comum do começo, e ele não tem nada a ver com <code>show</code>: tem a ver com o momento em que o MongoDB cria as coisas. Quando você roda <code>use NovaLoja</code>, o shell só <strong>aponta</strong> para o nome. O banco de verdade só nasce na primeira escrita — um <code>insertOne</code>, um índice, uma coleção criada.</p>
+
+<pre class="term">$ mongosh
+test> use NovaLoja
+switched to db NovaLoja
+NovaLoja> show dbs
+admin    40.00 KiB
+config  336.00 KiB
+local    40.00 KiB
+loja     24.00 KiB
+NovaLoja> db.usuarios.insertOne({ nome: "Teste" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076818f8068061c189b03d')
+}
+NovaLoja> show dbs
+NovaLoja    8.00 KiB
+admin      40.00 KiB
+config    336.00 KiB
+local      40.00 KiB
+loja       24.00 KiB
+</pre>
+
+<p>Antes do <code>insertOne</code>, <code>NovaLoja</code> não estava na lista. Depois, apareceu com 8.00 KiB. Mesma sessão, mesmos comandos, uma escrita no meio. Isso explica duas perguntas frequentes: "criei o banco e ele não aparece" (você só trocou de banco) e "a coleção não aparece no <code>show collections</code>" (você só chamou <code>db.usuarios</code>, que entrega a alça da gaveta, mas não a cria).</p>
+
+<p>Vale conhecer o caminho de volta: para apagar o banco que você criou de teste, o método é <code>db.dropDatabase()</code>, e a resposta confirma o nome do que caiu.</p>
+
+<pre class="term">$ mongosh
+NovaLoja> db.dropDatabase()
+{ ok: 1, dropped: 'NovaLoja' }
+NovaLoja> show dbs
+admin    40.00 KiB
+config  336.00 KiB
+local    40.00 KiB
+loja     24.00 KiB
+NovaLoja>
+</pre>
+
+<p>Repare no detalhe cruel: depois de apagar, o prompt continua dizendo <code>NovaLoja&gt;</code>, porque o ponteiro do shell não muda sozinho. O banco não existe mais; o nome no prompt é só a intenção. Se você escrever alguma coisa agora, ele nasce de novo, vazio.</p>
+
+<div class="trymongosh" data-goal="outre:^pedidos\nprodutos\nusuarios;;semerro">
+<p class="try-task"><strong>Missão:</strong> agora a Ana quer as <strong>gavetas</strong> do banco <code>loja</code>, não os armários. Troque o comando para que a tela mostre <code>pedidos</code>, <code>produtos</code> e <code>usuarios</code>, uma por linha, começando por <code>pedidos</code>.</p>
+<pre class="script" data-file="mongosh">show dbs</pre>
+<pre class="solucao" data-file="mongosh">show collections</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os três cenários abaixo são de digitação e de contexto, não de dados. As mensagens foram copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0, em inglês.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>show db</code> no singular</strong>
+<p>Como o comando é "show databases", a mão escorrega e escreve o singular. O <code>show</code> só aceita a lista fechada de assuntos que ele conhece.</p>
+<pre class="file" data-file="errado.js">show db</pre>
+<pre class="out">Uncaught MongoshInvalidInputError: [COMMON-10001] 'db' is not a valid argument for "show".</pre>
+<p>"'db' não é um argumento válido para show". A mensagem é literal: o assunto <code>db</code> não está na lista. <strong>Como consertar:</strong> <code>show dbs</code>, no plural. Se o que você queria era o banco atual, o comando é <code>db</code> sozinho, sem <code>show</code> na frente.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>show collection</code> no singular</strong>
+<p>O mesmo escorregão do outro lado. O assunto é <code>collections</code>, no plural.</p>
+<pre class="file" data-file="errado2.js">show collection</pre>
+<pre class="out">Uncaught MongoshInvalidInputError: [COMMON-10001] 'collection' is not a valid argument for "show".</pre>
+<p>O código <code>[COMMON-10001]</code> é o identificador interno do erro — o mesmo dos dois casos, porque a causa é a mesma: assunto desconhecido. <strong>Como consertar:</strong> <code>show collections</code> ou o apelido <code>show tables</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o comando certo, no banco errado (não dá erro)</strong>
+<p>Este é o pior dos três, porque a tela não acusa nada. A Ana digitou <code>show collections</code> no banco <code>NovaLoja</code>, que estava vazio, e concluiu que tinha perdido tudo.</p>
+<pre class="file" data-file="errado3.js">show collections</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>A resposta é uma linha em branco — lista vazia, sem mensagem. <strong>Como consertar:</strong> confira o prompt, rode <code>show dbs</code> para ver os bancos que existem e entre no certo com <code>use loja</code>. Só então repita o <code>show collections</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que mostra</th><th>Depende do banco atual?</th></tr>
+<tr><td><code>show dbs</code></td><td>todos os bancos, com nome e tamanho</td><td>não</td></tr>
+<tr><td><code>show databases</code></td><td>igual ao anterior (apelido)</td><td>não</td></tr>
+<tr><td><code>show collections</code></td><td>as coleções do banco atual</td><td><strong>sim</strong></td></tr>
+<tr><td><code>show tables</code></td><td>igual ao anterior (apelido)</td><td><strong>sim</strong></td></tr>
+<tr><td><code>db.getCollectionNames()</code></td><td>as coleções como lista de textos</td><td><strong>sim</strong></td></tr>
+<tr><td><code>db</code></td><td>o nome do banco atual</td><td>—</td></tr>
+<tr><td><code>db.dropDatabase()</code></td><td>apaga o banco atual (cuidado)</td><td><strong>sim</strong></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:NovaLoja\s+\d+\.\d+ KiB;;semerro">
+<p class="try-task"><strong>Missão final:</strong> prove que o banco só aparece na lista <strong>depois</strong> de uma escrita. Entre em <code>NovaLoja</code>, insira um documento em <code>usuarios</code> e rode <code>show dbs</code>: a tela tem de mostrar <code>NovaLoja</code> com um tamanho em KiB.</p>
+<pre class="script" data-file="mongosh">use NovaLoja
+db</pre>
+<pre class="solucao" data-file="mongosh">use NovaLoja
+db.usuarios.insertOne({ nome: "Teste" })
+show dbs</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual comando lista as <strong>coleções</strong> do banco atual?</p><label><input type="radio" name="q1"> <code>show dbs</code></label><label><input type="radio" name="q1"> <code>show collections</code></label><label><input type="radio" name="q1"> <code>show database</code></label><label><input type="radio" name="q1"> <code>db.collections()</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Você rodou <code>show collections</code> e a tela ficou em branco. Qual é a explicação mais provável?</p><label><input type="radio" name="q2"> o MongoDB apagou as coleções</label><label><input type="radio" name="q2"> falta permissão de leitura</label><label><input type="radio" name="q2"> o banco atual não tem coleção (ou você está no banco errado)</label><label><input type="radio" name="q2"> o servidor está desligado</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Para que serve o <code>8.00 KiB</code> que aparece ao lado de um banco recém-criado?</p><label><input type="radio" name="q3"> é o tamanho mínimo reservado pelo MongoDB para um banco novo</label><label><input type="radio" name="q3"> é a quantidade de documentos do banco</label><label><input type="radio" name="q3"> é a versão do banco</label><label><input type="radio" name="q3"> é o tempo de resposta do servidor</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">Para listar os bancos do servidor: show <input data-answer="dbs|databases"></div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>show dbs</code> lista <strong>todos os bancos</strong> do servidor, com nome e tamanho; não depende do banco atual.</li>
+  <li><code>show collections</code> lista as <strong>gavetas do banco atual</strong>; muda de resposta quando você troca de banco.</li>
+  <li>As colunas se alinham ao nome mais longo e o tamanho fica à direita; <code>KiB</code> é 1.024 bytes.</li>
+  <li><code>8.00 KiB</code> é o tamanho mínimo de um banco novo.</li>
+  <li><code>show tables</code> é apelido de <code>show collections</code>; <code>show databases</code> é apelido de <code>show dbs</code>.</li>
+  <li><code>db.getCollectionNames()</code> devolve a mesma lista em formato de dado, e a ordem <strong>não</strong> é garantida em nenhuma das formas.</li>
+  <li>Lista vazia significa banco sem coleção — quase sempre o banco errado, não dados perdidos.</li>
+  <li>Banco e coleção só passam a existir na primeira escrita; <code>use</code> sozinho não cria nada.</li>
+  <li><code>show db</code> e <code>show collection</code> dão <code>MongoshInvalidInputError</code>: os assuntos são <code>dbs</code> e <code>collections</code>, no plural.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

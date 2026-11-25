@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB help — pedindo ajuda dentro do mongosh | Guia MongoDB</title>
+<meta name="description" content="Como pedir ajuda no mongosh: help do shell, db.help() do banco, db.colecao.help() da coleção e a assinatura de cada método, com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Pedindo ajuda: <span class="hl">help</span></h1>
+
+<p class="intro">A <strong>Ana</strong> anotou num caderno os comandos que aprendeu e, mesmo assim, travou: queria listar as coleções do banco e não lembrava se era <code>show tables</code>, <code>show collections</code> ou <code>list</code>. Foi procurar no celular, achou três respostas diferentes e ficou com medo de digitar a errada. O <code>mongosh</code> tem uma saída para isso, e ela está a uma palavra de distância: <code>help</code> — em inglês, "ajuda". Em vez de decorar, você pergunta. Nesta aula você aprende as quatro ajudas do shell, em que ordem elas respondem e por que a mensagem de erro também é uma forma de ajuda.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>help</code> faz e o que ele <strong>não</strong> faz (ele não executa nada no banco).</li>
+  <li>Como ler a lista de comandos do shell sem se perder nas colunas.</li>
+  <li>A diferença entre <code>help</code> e <code>help()</code>, e por que as duas formas funcionam.</li>
+  <li>A ajuda do banco atual: <code>db.help()</code>.</li>
+  <li>A ajuda de uma coleção: <code>db.usuarios.help()</code>.</li>
+  <li>A ajuda de um método específico: <code>db.usuarios.find.help()</code>.</li>
+  <li>O <code>.help</code> com ponto, que lista os comandos do próprio editor de linhas.</li>
+  <li>Como usar a ajuda para descobrir o nome exato de um comando que você esqueceu.</li>
+  <li>Os erros reais de quem pede ajuda do jeito errado.</li>
+  <li>Um roteiro de quatro perguntas para achar qualquer comando sozinha.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o <code>mongosh</code> 2.5.6, terminal de 100 colunas, na máquina fictícia da Ana (<code>ana@notebook</code>). Como os textos de ajuda são longos, alguns blocos aparecem cortados com a marca <code>«</code> — o corte é sempre indicado, e nada foi inventado. As caixas "Experimente" rodam um simulador do <code>mongosh</code> no navegador; o texto da ajuda do simulador é uma versão curta, feita para caber na tela.</p>
+
+<hr>
+
+<h2>1. A ideia: o balcão de informações da loja</h2>
+
+<p>Toda loja grande tem um balcão de informações perto da entrada. Você chega e pergunta "onde fica a seção de camisetas?" e a pessoa responde com o caminho: corredor 3, à direita. O balcão não vende camiseta, não troca produto, não mexe no estoque — ele só <strong>aponta</strong>. É a diferença entre saber onde está a coisa e pegar a coisa.</p>
+
+<p>O <code>help</code> do <code>mongosh</code> é esse balcão. Ele não lê documento, não grava nada, não apaga nada: só devolve <strong>texto</strong> com os nomes dos comandos e uma frase dizendo o que cada um faz. Isso tem uma consequência boa e uma ruim. A boa: você pode pedir ajuda mil vezes sem risco nenhum de estragar dado. A ruim: a ajuda é <em>curta de propósito</em>. Ela diz o nome e o resumo, não ensina o comando. Quem quer entender usa a ajuda para achar o nome e depois estuda o comando na aula certa.</p>
+
+<p>Existe um detalhe que separa quem sabe usar a ajuda de quem só se irrita com ela: no MongoDB há <strong>quatro níveis</strong> de ajuda, e cada nível responde sobre uma coisa diferente. O <code>help</code> sozinho fala do <strong>shell</strong> (o programa que você está digitando). O <code>db.help()</code> fala do <strong>banco</strong>. O <code>db.usuarios.help()</code> fala da <strong>coleção</strong>. E o <code>db.usuarios.find.help()</code> fala de <strong>um método</strong>. Pedir ajuda no nível errado é o motivo número um de a resposta "não ter nada a ver" com a dúvida.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No mongosh</th></tr>
+<tr><td>"Onde fica a seção de camisetas?"</td><td><code>help</code> — o que o shell sabe fazer</td></tr>
+<tr><td>"Quais seções existem neste andar?"</td><td><code>db.help()</code> — o que se faz com o banco</td></tr>
+<tr><td>"Quais prateleiras tem a seção?"</td><td><code>db.usuarios.help()</code> — o que se faz com a coleção</td></tr>
+<tr><td>"Como funciona o provador?"</td><td><code>db.usuarios.find.help()</code> — o que faz um método</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Ajuda não é tutorial</strong>
+<p>A saída do <code>help</code> é uma <strong>lista telefônica</strong>, não um manual. Ela serve para você descobrir que o comando existe e qual é o nome exato. Para aprender o que cada parâmetro faz, a aula do assunto continua sendo o lugar certo — este guia inteiro foi escrito para isso.</p>
+</div>
+
+<hr>
+
+<h2>2. <code>help</code>: a lista do shell</h2>
+
+<p>Digite a palavra sozinha, sem parênteses, e o shell responde com a lista do que ele mesmo sabe fazer. Repare que a resposta <strong>não</strong> é uma lista de métodos de coleção: são os comandos do <em>shell</em> — trocar de banco, listar bancos, sair, carregar arquivo, limpar a tela.</p>
+
+<pre class="file" data-file="mongosh">help</pre>
+
+<dl class="anatomy">
+  <dt>help</dt><dd>o nome do comando de ajuda do <strong>shell</strong>. É uma palavra reservada do ambiente interativo: você não precisa de parênteses nem de ponto. Escreva em minúsculas.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> help
+
+  Shell Help:
+
+    log                                        'log.info(&lt;msg&gt;)': Write a custom info/warn/error/fatal/debug message to the log file
+                                               'log.getPath()': Gets a path to the current log file
+
+    use                                        Set current database
+    show                                       'show databases'/'show dbs': Print a list of all available databases
+                                               'show collections'/'show tables': Print a list of all collections for current database
+                                               'show profile': Prints system.profile information
+                                               'show users': Print a list of all users for current database
+                                               'show roles': Print a list of all roles for current database
+                                               'show log &lt;name&gt;': Display log for current connection, if name is not set uses 'global'
+                                               'show logs': Print all logger names.
+    exit                                       Quit the MongoDB shell with exit/exit()/.exit
+    quit                                       Quit the MongoDB shell with quit/quit()
+    Mongo                                      Create a new connection and return the Mongo object. Usage: new Mongo(URI, options [optional])
+    connect                                    Create a new connection and return the Database object. Usage: connect(URI, username [optional], password [optional])
+    it                                         result of the last line evaluated; use to further iterate
+    version                                    Shell version
+    load                                       Loads and runs a JavaScript file into the current shell environment
+    enableTelemetry                            Enables collection of anonymous usage data to improve the mongosh CLI
+    disableTelemetry                           Disables collection of anonymous usage data to improve the mongosh CLI
+    passwordPrompt                             Prompts the user for a password
+    sleep                                      Sleep for the specified number of milliseconds
+    print                                      Prints the contents of an object to the output
+    printjson                                  Alias for print()
+    convertShardKeyToHashed                    Returns the hashed value for the input using the same hashing function as a hashed index.
+    cls                                        Clears the screen like console.clear()
+    isInteractive                              Returns whether the shell will enter or has entered interactive mode
+
+  For more information on usage: https://mongodb.com/docs/manual/reference/method
+loja>
+</pre>
+
+<p>Trinta linhas de uma vez assustam, mas a estrutura é simples: à esquerda, o <strong>nome do comando</strong>; à direita, uma frase curta dizendo o que ele faz. Quando o comando tem variações, as variações aparecem na linha de baixo, alinhadas à direita — é o caso do <code>show</code>, que tem sete formas diferentes (<code>show dbs</code>, <code>show collections</code>, <code>show users</code> e assim por diante).</p>
+
+<p>Vale a pena ler três linhas dessa lista com atenção, porque elas respondem dúvidas que voltam sempre:</p>
+
+<ul>
+  <li><code>use</code> — "Set current database", <em>define o banco atual</em>. É o comando da aula <a href="usar-banco.html">Trocando de Banco</a>.</li>
+  <li><code>show</code> — mostra as duas formas que interessam no começo: <code>show databases</code>/<code>show dbs</code> e <code>show collections</code>/<code>show tables</code>. Os pares separados por barra são <strong>apelidos</strong>: fazem exatamente a mesma coisa (aula <a href="show-dbs.html">show dbs e show collections</a>).</li>
+  <li><code>exit</code> e <code>quit</code> — as duas formas de sair, cada uma com três jeitos de escrever (aula <a href="sair-mongosh.html">Saindo do mongosh</a>).</li>
+</ul>
+
+<div class="note">
+<strong>Por que a ajuda está em inglês</strong>
+<p>O <code>mongosh</code> não tem tradução oficial. Os nomes dos comandos também são em inglês — <code>use</code>, <code>show</code>, <code>exit</code> — e <strong>não mudam</strong> com o idioma do seu sistema. Você pode escrever os dados em português (os campos <code>nome</code>, <code>cidade</code>), mas o comando continua sendo <code>show collections</code>. Guarde isso: traduzir o comando é o erro mais comum da primeira semana.</p>
+</div>
+
+<hr>
+
+<h2>3. <code>help()</code> com parênteses: o mesmo balcão</h2>
+
+<p>Aqui aparece uma diferença entre o <code>mongosh</code> e o JavaScript puro. Em JavaScript, <code>help</code> sem parênteses seria só o <em>nome</em> de uma função; para executá-la, você escreveria <code>help()</code>. No <code>mongosh</code>, as duas formas funcionam e dão <strong>a mesma saída</strong>, porque o shell trata esses comandos de ajuda de um jeito especial: ele executa mesmo sem os parênteses.</p>
+
+<pre class="file" data-file="help-parenteses.js">help()</pre>
+
+<dl class="anatomy">
+  <dt>help</dt><dd>o nome do comando.</dd>
+  <dt>()</dt><dd>os parênteses são a chamada explícita. Vazios, significam "sem assunto": mostre a lista geral. Se você puser um texto dentro, como <code>help("find")</code>, o shell <strong>não</strong> entende — a ajuda por assunto é feita com ponto (seção 6).</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> help()
+
+  Shell Help:
+
+    log                                        'log.info(&lt;msg&gt;)': Write a custom info/warn/error/fatal/debug message to the log file
+                                               'log.getPath()': Gets a path to the current log file
+
+    use                                        Set current database
+    show                                       'show databases'/'show dbs': Print a list of all available databases
+                                               'show collections'/'show tables': Print a list of all collections for current database
+    exit                                       Quit the MongoDB shell with exit/exit()/.exit
+    quit                                       Quit the MongoDB shell with quit/quit()
+                                       « as outras linhas da lista são iguais às da seção 2
+  For more information on usage: https://mongodb.com/docs/manual/reference/method
+loja>
+</pre>
+
+<p>Na prática, escolha uma forma e fique com ela. Este guia usa <code>help</code> sem parênteses, porque é menos digitação e não há diferença de resultado. Só não misture as duas expectativas: <code>db.help</code> (sem parênteses) também funciona, mas <code>db.usuarios.help</code> sem parênteses <em>também</em> — e é aí que o hábito de esquecer os parênteses começa a atrapalhar quando você escreve scripts, onde <code>db.usuarios.find</code> sem parênteses <strong>não</strong> busca nada: devolve a função, sem executar.</p>
+
+<div class="trymongosh" data-goal="out:Shell Help;;semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana quer ver o que o shell sabe fazer. Troque o comando abaixo pela palavra que abre a lista de ajuda do <code>mongosh</code> e rode.</p>
+<pre class="script" data-file="mongosh">show collections</pre>
+<pre class="solucao" data-file="mongosh">help</pre>
+</div>
+
+<hr>
+
+<h2>4. <code>db.help()</code>: a ajuda do banco atual</h2>
+
+<p>A lista do <code>help</code> é sobre o <em>shell</em>. Quando a dúvida é "o que eu posso fazer com o banco?", o endereço é outro: a ajuda pendurada no <code>db</code>, que é a variável do banco atual (aula <a href="prompt.html">O Prompt e o Banco Atual</a>). O resultado é uma lista bem maior, com métodos para criar coleção, criar usuário, ver estatísticas e até desligar o servidor.</p>
+
+<pre class="file" data-file="ajuda-banco.js">db.help()</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>a variável do <strong>banco atual</strong>. Note que ela é o ponto de partida: a ajuda muda conforme o banco em que você está.</dd>
+  <dt>.help</dt><dd>o método de ajuda do objeto banco. O ponto significa "dentro de": dentro do banco, pegue a ajuda.</dd>
+  <dt>()</dt><dd>a chamada. Sem os parênteses, o <code>mongosh</code> ainda executa — mas, num script, é a diferença entre rodar e só apontar para a função.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> db.help()
+
+  Database Class:
+
+    getMongo                                   Returns the current database connection
+    getName                                    Returns the name of the DB
+    getCollectionNames                         Returns an array containing the names of all collections in the current database.
+    getCollectionInfos                         Returns an array of documents with collection information, i.e. collection name and options, for the current database.
+    runCommand                                 Runs an arbitrary command on the database.
+    adminCommand                               Runs an arbitrary command against the admin database.
+    aggregate                                  Runs a specified admin/diagnostic pipeline which does not require an underlying collection.
+    getSiblingDB                               Returns another database without modifying the db variable in the shell environment.
+    getCollection                              Returns a collection or a view object that is functionally equivalent to using the db.&lt;collectionName&gt;.
+    dropDatabase                               Removes the current database, deleting the associated data files.
+    createUser                                 Creates a new user for the database on which the method is run. db.createUser() returns a duplicate user error if the user already exists on the database.
+                                   « a lista continua por mais 60 linhas: createCollection, stats, version…
+loja>
+</pre>
+
+<p>Repare em três nomes que você já viu em outras aulas e vai usar muito: <code>getName</code> (o nome do banco), <code>getCollectionNames</code> (a lista das coleções, em formato de lista de textos) e <code>dropDatabase</code> (apaga o banco inteiro — cuidado). A frase à direita é a documentação oficial resumida em uma linha; quando ela é longa, o terminal quebra a linha sozinho, como no <code>createUser</code>.</p>
+
+<div class="warning">
+<strong>A ajuda mostra comandos perigosos do mesmo jeito que os seguros</strong>
+<p><code>dropDatabase</code>, <code>dropAllUsers</code> e <code>shutdownServer</code> aparecem na mesma lista, no mesmo formato, sem aviso vermelho. A ajuda é descritiva, não é uma recomendação: ela diz que o método existe. Antes de rodar qualquer coisa que apareça aqui, leia a aula do assunto e confira o banco atual no prompt.</p>
+</div>
+
+<hr>
+
+<h2>5. <code>db.usuarios.help()</code>: a ajuda da coleção</h2>
+
+<p>Descendo um nível, você chega na gaveta. A ajuda da coleção é a que você mais vai consultar no começo, porque é nela que aparecem os métodos de dados: buscar, inserir, atualizar, remover, contar. É uma lista longa — mais de setenta linhas — e nela estão todos os verbos deste guia.</p>
+
+<pre class="file" data-file="ajuda-colecao.js">db.usuarios.help()</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) dentro desse banco. Funciona com qualquer coleção: <code>db.produtos.help()</code>, <code>db.pedidos.help()</code>. Não precisa a coleção ter documento — a ajuda existe antes dos dados.</dd>
+  <dt>.help</dt><dd>o método de ajuda daquele objeto coleção.</dd>
+  <dt>()</dt><dd>a chamada, com parênteses vazios.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.help()
+
+  Collection Class:
+
+    aggregate                                  Calculates aggregate values for the data in a collection or a view.
+    bulkWrite                                  Performs multiple write operations with controls for order of execution.
+    count                                      Returns the count of documents that would match a find() query for the collection or view.
+    countDocuments                             Returns the count of documents that match the query for a collection or view.
+    deleteMany                                 Removes all documents that match the filter from a collection.
+    deleteOne                                  Removes a single document from a collection.
+    distinct                                   Finds the distinct values for a specified field across a single collection or view and returns the results in an array.
+    estimatedDocumentCount                     Returns the count of all documents in a collection or view.
+    find                                       Selects documents in a collection or view.
+    findAndModify                              Modifies and returns a single document.
+    findOne                                    Selects documents in a collection or view.
+    insertOne                                  Inserts a document into a collection.
+    insertMany                                 Inserts multiple documents into a collection.
+                          « a lista continua: updateOne, updateMany, deleteOne, createIndex, drop…
+loja>
+</pre>
+
+<p>Duas leituras úteis nessa lista. Primeiro, os pares: quase todo verbo vem em dupla, singular e plural — <code>insertOne</code>/<code>insertMany</code>, <code>updateOne</code>/<code>updateMany</code>, <code>deleteOne</code>/<code>deleteMany</code>. O "One" mexe em um documento; o "Many" mexe em todos os que casarem com o filtro. Saber disso resolve metade das dúvidas de qual método escolher. Segundo, <code>find</code> aparece descrito como "Selects documents", <em>seleciona documentos</em>: é leitura, não alteração.</p>
+
+<hr>
+
+<h2>6. <code>db.usuarios.find.help()</code>: a ajuda de um método</h2>
+
+<p>Quando você já sabe o nome do método e quer saber a <strong>ordem dos argumentos</strong>, existe o nível mais fino: a ajuda pendurada no próprio método. A resposta é curta e mostra a assinatura — o "molde" do comando, com os nomes dos argumentos entre parênteses.</p>
+
+<pre class="file" data-file="ajuda-metodo.js">db.usuarios.find.help()</pre>
+
+<dl class="anatomy">
+  <dt>db.usuarios</dt><dd>a coleção onde o método vive.</dd>
+  <dt>.find</dt><dd>o método sobre o qual você quer saber. Sem parênteses aqui: você está <em>pegando</em> o método para pedir a ajuda dele.</dd>
+  <dt>.help()</dt><dd>a chamada da ajuda. Só agora vêm os parênteses.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.find.help()
+
+  db.collection.find(query, projection, options):
+
+  Selects documents in a collection or view.
+
+  For more information on usage: https://mongodb.com/docs/manual/reference/method/db.collection.find
+loja>
+</pre>
+
+<p>A primeira linha é o presente que a ajuda dá: <code>find(query, projection, options)</code> quer dizer que o método aceita <strong>três</strong> argumentos, nesta ordem — o filtro (<em>query</em>), a lista de campos (<em>projection</em>) e as opções (<em>options</em>). O mesmo comando aplicado a outro método mostra outra assinatura:</p>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertOne.help()
+
+  db.collection.insertOne(document, options):
+
+  Inserts a document into a collection.
+
+  For more information on usage: https://mongodb.com/docs/manual/reference/method/db.collection.insertOne
+loja>
+</pre>
+
+<p>Ali está a informação que interessa para a próxima aula: <code>insertOne</code> recebe o <strong>documento</strong> e, opcionalmente, opções. Um argumento obrigatório, um opcional. Saber isso antes de errar economiza tempo — e é a diferença entre chutar a ordem dos argumentos e conferir.</p>
+
+<hr>
+
+<h2>7. <code>.help</code> com ponto: os comandos do editor</h2>
+
+<p>Falta um canto do shell que confunde muita gente: os comandos que começam com <strong>ponto</strong>. Eles não são do MongoDB: são do editor de linhas, a parte do programa que lê o que você digita, guarda o histórico e abre o seu editor de texto. Por isso a lista é outra, e por isso o comando é <code>.help</code>, com ponto na frente e sem parênteses.</p>
+
+<pre class="file" data-file="mongosh">.help</pre>
+
+<pre class="term">$ mongosh loja
+loja> .help
+.break    Sometimes you get stuck, this gets you out
+.clear
+.editor   Enter editor mode
+.exit     Exit the REPL
+.help     Print this help message
+.load     Load JS from a file into the REPL session
+.save     Save all evaluated commands in this REPL session to a file
+
+Press Ctrl+C to abort current expression, Ctrl+D to exit the REPL
+loja>
+</pre>
+
+<p>A última linha é a mais valiosa do bloco: <strong>Ctrl+C aborta a expressão atual e Ctrl+D sai</strong>. São os dois atalhos que você vai usar sem pensar — um para desistir de um comando pela metade, outro para fechar o shell (aula <a href="sair-mongosh.html">Saindo do mongosh</a>). Os outros comandos com ponto são para quem escreve scripts longos no próprio shell: <code>.editor</code> abre o editor, <code>.load</code> carrega um arquivo, <code>.save</code> grava a sessão.</p>
+
+<div class="trymongosh" data-goal="cmd:help\(\);;out:Shell Help;;semerro">
+<p class="try-task"><strong>Missão:</strong> a linha abaixo já mostra a ajuda, mas sem os parênteses. Escreva a mesma ajuda na forma <strong>com parênteses</strong> e rode.</p>
+<pre class="script" data-file="mongosh">help</pre>
+<pre class="solucao" data-file="mongosh">help()</pre>
+</div>
+
+<hr>
+
+<h2>8. Quatro perguntas para achar qualquer comando</h2>
+
+<p>Com as quatro ajudas na mão, dá para montar um roteiro. Ele funciona para qualquer dúvida do tipo "qual é mesmo o comando que...". A ordem importa: comece pelo nível mais amplo e vá descendo, porque a resposta certa costuma estar no nível mais fino.</p>
+
+<ol class="passo">
+  <li><strong>"É comando do shell ou do banco?"</strong> Se a dúvida é sobre trocar de banco, listar bancos, sair ou carregar arquivo, a resposta está em <code>help</code>. Se é sobre dados, desça um nível.</li>
+  <li><strong>"É coisa do banco inteiro ou de uma coleção?"</strong> Criar coleção, ver estatísticas, apagar o banco: <code>db.help()</code>. Ler, inserir, atualizar documento: <code>db.usuarios.help()</code>.</li>
+  <li><strong>"Já sei o método; como se usa?"</strong> <code>db.usuarios.find.help()</code> mostra a assinatura e quantos argumentos ele aceita.</li>
+  <li><strong>"É atalho do editor?"</strong> Então começa com ponto: <code>.help</code> lista todos.</li>
+</ol>
+
+<pre class="file" data-file="roteiro.js">// 1) comandos do shell
+help
+
+// 2) o que se faz com o banco atual
+db.help()
+
+// 3) o que se faz com a coleção usuarios
+db.usuarios.help()
+
+// 4) como se usa um método específico
+db.usuarios.find.help()</pre>
+
+<p>Duas observações práticas. A primeira: a ajuda não pesquisa por assunto. Não existe <code>help("contar")</code>; existe você ler a lista (ou lembrar que o verbo em inglês é <em>count</em>) e achar <code>countDocuments</code>. A segunda: a saída da ajuda é <strong>texto</strong>, então dá para copiar dela. Se você não lembra a grafia exata de um método, copie da tela em vez de digitar — é o mesmo cuidado da aula <a href="copiar-colar.html">Copiando e Colando Comandos</a>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer saber…</th><th>Digite</th><th>Tamanho da resposta</th></tr>
+<tr><td>quais comandos o shell tem</td><td><code>help</code> ou <code>help()</code></td><td>~30 linhas</td></tr>
+<tr><td>o que fazer com o banco atual</td><td><code>db.help()</code></td><td>~70 linhas</td></tr>
+<tr><td>o que fazer com uma coleção</td><td><code>db.usuarios.help()</code></td><td>~70 linhas</td></tr>
+<tr><td>quais argumentos um método aceita</td><td><code>db.usuarios.find.help()</code></td><td>4 a 6 linhas</td></tr>
+<tr><td>os atalhos do editor de linhas</td><td><code>.help</code></td><td>9 linhas</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Pedir ajuda parece o comando mais seguro do mundo, e é — mas as mensagens abaixo aparecem toda semana em fóruns. As três foram copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0, em inglês, como o shell fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — traduzir o comando</strong>
+<p>Como a aula está em português, a tentação é digitar a ajuda em português. O shell só conhece os nomes em inglês.</p>
+<pre class="file" data-file="errado.js">ajuda</pre>
+<pre class="out">Uncaught ReferenceError: ajuda is not defined</pre>
+<p>"Erro de referência: ajuda não está definida". O JavaScript procurou uma variável chamada <code>ajuda</code>, não achou e parou. <strong>Como consertar:</strong> <code>help</code>. O mesmo vale para <code>mostrar</code>, <code>sair</code>, <code>banco</code> — nenhum deles existe.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — pedir a ajuda "de um assunto"</strong>
+<p>Quem vem de outros programas tenta passar o assunto entre parênteses ou logo depois da palavra: <code>help db</code>, <code>help find</code>. O <code>help</code> do shell não aceita assunto.</p>
+<pre class="file" data-file="errado2.js">help db</pre>
+<pre class="out">SyntaxError: Missing semicolon. (1:4)</pre>
+<p>"Faltou ponto e vírgula, na coluna 4". O shell leu <code>help</code> (um comando completo) e depois encontrou <code>db</code> na mesma linha, sem nada que ligue os dois. <strong>Como consertar:</strong> use o ponto para descer de nível — <code>db.help()</code> para o banco, <code>db.usuarios.help()</code> para a coleção.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — misturar <code>show</code> com <code>help</code></strong>
+<p><code>show</code> é um comando com uma lista fechada de assuntos: <code>dbs</code>, <code>collections</code>, <code>tables</code>, <code>users</code>, <code>roles</code>, <code>profile</code>, <code>log</code>, <code>logs</code>. <code>help</code> não está nessa lista.</p>
+<pre class="file" data-file="errado3.js">show help</pre>
+<pre class="out">Uncaught MongoshInvalidInputError: [COMMON-10001] 'help' is not a valid argument for "show".</pre>
+<p>"'help' não é um argumento válido para show". O código <code>[COMMON-10001]</code> é o identificador interno do erro — útil para procurar, inútil para decorar. <strong>Como consertar:</strong> a ajuda é <code>help</code> sozinho, sem <code>show</code> na frente.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que mostra</th></tr>
+<tr><td><code>help</code></td><td>a lista de comandos do <strong>shell</strong></td></tr>
+<tr><td><code>help()</code></td><td>o mesmo, com parênteses</td></tr>
+<tr><td><code>db.help()</code></td><td>o que se pode fazer com o <strong>banco atual</strong></td></tr>
+<tr><td><code>db.usuarios.help()</code></td><td>o que se pode fazer com a <strong>coleção</strong> <code>usuarios</code></td></tr>
+<tr><td><code>db.usuarios.find.help()</code></td><td>a assinatura do <strong>método</strong> <code>find</code></td></tr>
+<tr><td><code>.help</code></td><td>os comandos do <strong>editor de linhas</strong> (com ponto)</td></tr>
+<tr><td><code>Ctrl+C</code></td><td>aborta a expressão atual (lembrete do <code>.help</code>)</td></tr>
+<tr><td><code>Ctrl+D</code></td><td>sai do shell (lembrete do <code>.help</code>)</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:Shell Help[\s\S]*admin\s+\d+\.\d+ KiB;;semerro">
+<p class="try-task"><strong>Missão final:</strong> a Ana esqueceu o comando que lista os bancos. Faça as duas coisas na mesma sessão: peça a ajuda do shell (<code>help</code>) e, em seguida, rode o comando que lista os bancos. A tela tem de mostrar a lista de ajuda <strong>e</strong> a linha <code>admin</code> com um tamanho em KiB.</p>
+<pre class="script" data-file="mongosh">show collections</pre>
+<pre class="solucao" data-file="mongosh">help
+show dbs</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual comando mostra a ajuda dos métodos de uma <strong>coleção</strong>?</p><label><input type="radio" name="q1"> <code>help</code></label><label><input type="radio" name="q1"> <code>db.help()</code></label><label><input type="radio" name="q1"> <code>db.usuarios.help()</code></label><label><input type="radio" name="q1"> <code>show help</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. O que o <code>help</code> faz com os dados do banco?</p><label><input type="radio" name="q2"> nada: ele só devolve texto com os comandos</label><label><input type="radio" name="q2"> lista os documentos da coleção atual</label><label><input type="radio" name="q2"> apaga os índices antigos</label><label><input type="radio" name="q2"> cria uma coleção chamada <code>help</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. Você digitou <code>help db</code> e recebeu <code>SyntaxError: Missing semicolon. (1:4)</code>. O que aconteceu?</p><label><input type="radio" name="q3"> o banco <code>db</code> não existe</label><label><input type="radio" name="q3"> o <code>help</code> não aceita assunto: o certo é <code>db.help()</code></label><label><input type="radio" name="q3"> falta instalar o pacote de ajuda em português</label><label><input type="radio" name="q3"> o servidor está desligado</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">Para ver os argumentos que o método <code>insertOne</code> aceita: db.usuarios.<input data-answer="insertOne.help()|insertOne.help">()</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>help</code> mostra os comandos do <strong>shell</strong>; não toca em dado nenhum.</li>
+  <li><code>help</code> e <code>help()</code> dão a mesma saída no <code>mongosh</code>.</li>
+  <li><code>db.help()</code> lista o que se faz com o <strong>banco atual</strong>.</li>
+  <li><code>db.usuarios.help()</code> lista os métodos da <strong>coleção</strong> — é onde estão <code>find</code>, <code>insertOne</code>, <code>updateOne</code>.</li>
+  <li><code>db.usuarios.find.help()</code> mostra a <strong>assinatura</strong> do método e quantos argumentos ele aceita.</li>
+  <li><code>.help</code>, com ponto, é outra lista: a do <strong>editor de linhas</strong> (<code>.editor</code>, <code>.exit</code>, <code>.load</code>).</li>
+  <li>A ajuda é descritiva: ela mostra <code>dropDatabase</code> do mesmo jeito que <code>getName</code>. Leia antes de rodar.</li>
+  <li>Traduzir o comando dá <code>ReferenceError</code>; juntar <code>help</code> com um assunto dá <code>SyntaxError</code>; <code>show help</code> dá <code>MongoshInvalidInputError</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
