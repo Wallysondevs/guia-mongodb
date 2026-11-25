@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documentos × Tabelas — SQL, NoSQL e o pedido dentro da ficha | Guia MongoDB</title>
+<meta name="description" content="Documento e tabela lado a lado: linha e coluna do SQL, campos aninhados e listas no MongoDB, notação de ponto para filtrar dentro do pedido e o $lookup quando o JOIN é preciso.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Documentos <span class="hl">×</span> Tabelas</h1>
+
+<p class="intro">O pedido da cliente Ana tem um item só: uma camiseta. O pedido do Bruno tem dois itens, com preços diferentes. Na planilha da lojinha, isso vira duas linhas para o Bruno e uma para a Ana, e o número do pedido se repete em cada linha — a famosa "duplicação". Em um banco <strong>SQL</strong>, vira duas tabelas ligadas por uma chave: <code>pedidos</code> e <code>itens</code>. No MongoDB, vira <strong>um documento</strong> com uma lista dentro. Nesta aula você vai ver as duas formas, entender por que o MongoDB escolheu a ficha com envelope e aprender a consultar dentro dela. E vai ver também o preço dessa escolha.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é uma tabela (linha, coluna, chave) e o que é um documento.</li>
+  <li>Por que o pedido inteiro cabe num documento só, com <code>insertOne()</code>.</li>
+  <li>A anatomia do filtro com <strong>notação de ponto</strong>: <code>"itens.produto"</code>.</li>
+  <li>Por que o ponto precisa de aspas e o que acontece quando você as esquece.</li>
+  <li>Como filtrar quando o campo é uma <strong>lista</strong> (<code>tags</code>).</li>
+  <li>O que era <code>JOIN</code> e virou aninhamento — e quando ainda é preciso o <code>$lookup</code>.</li>
+  <li>A anatomia de um <code>aggregate()</code> que soma os itens de cada pedido.</li>
+  <li>A tabela de tradução: cada palavra do SQL no mundo dos documentos.</li>
+  <li>Os três erros reais: SQL no lugar errado, ponto fora das aspas e o tipo trocado que devolve nada.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), no banco <code>loja</code>. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no seu navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: a ficha com envelope dentro</h2>
+
+<p>Volte ao fichário da loja. Até agora, cada gaveta tinha fichas simples: nome, telefone, cidade. Agora a Ana precisa guardar <strong>pedidos</strong>, e um pedido tem itens. Como fazer isso no papel? Duas soluções.</p>
+
+<p>A primeira é a da <strong>tabela</strong>: uma ficha por item, e o número do pedido repetido em cada uma. O pedido 2 do Bruno vira duas fichas — "pedido 2, caneca, 2 unidades, 29,90" e "pedido 2, camiseta, 1 unidade, 49,90". Para saber o total do pedido, você junta as fichas que têm o mesmo número. Isso se chama <code>JOIN</code> (<em>join</em> é "juntar"), e é o coração do mundo SQL.</p>
+
+<p>A segunda é a do <strong>documento</strong>: uma ficha só para o pedido, com um envelope colado nela. Dentro do envelope, uma listinha de itens. O pedido do Bruno é uma ficha com um envelope de duas posições. Para saber o total, você abre o envelope daquela ficha. Não há nada para juntar, porque nunca foi separado. É assim que o MongoDB guarda: <strong>o que é consultado junto fica junto</strong>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>A ficha do pedido</td><td>Um documento da coleção <code>pedidos</code></td></tr>
+<tr><td>O envelope colado com a lista de itens</td><td>Um campo cujo valor é uma <strong>lista de documentos</strong></td></tr>
+<tr><td>O número do pedido escrito no canto</td><td>O campo <code>_id</code></td></tr>
+<tr><td>Um caderno separado só para os itens</td><td>A tabela <code>itens</code> do mundo SQL</td></tr>
+<tr><td>Juntar as fichas pelo número do pedido</td><td><code>JOIN</code> no SQL; aqui, quase sempre, nada</td></tr>
+</table>
+</div>
+
+<p>Nenhuma das duas formas é "a certa". A tabela é ótima quando o item existe por si — um produto tem preço, estoque e fornecedor, e aparece em mil pedidos. O documento é ótimo quando o item só faz sentido dentro do pedido. Guardar a lista de itens dentro do pedido evita uma junção a cada consulta; guardar o catálogo de produtos dentro de cada pedido seria um desastre, porque o preço mudaria em mil lugares.</p>
+
+<hr>
+
+<h2>2. A tabela: linha e coluna</h2>
+
+<p>Uma <strong>tabela</strong> é uma grade. Cada <strong>linha</strong> (<em>row</em>) é um registro completo; cada <strong>coluna</strong> (<em>column</em>) é um campo, com nome e tipo definidos uma vez para a tabela inteira. Nada entra fora da grade: se a tabela tem cinco colunas, toda linha tem cinco células, mesmo que algumas fiquem vazias (o <code>NULL</code>).</p>
+
+<p>As tabelas se ligam por <strong>chaves</strong>. A tabela <code>pedidos</code> tem uma coluna <code>id</code>; a tabela <code>itens</code> tem uma coluna <code>pedido_id</code> que aponta para o pedido a que o item pertence. Para responder "quanto custou o pedido do Bruno?", o banco SQL lê a linha do Bruno em <code>pedidos</code>, depois procura em <code>itens</code> todas as linhas com aquele <code>pedido_id</code>, e só então soma. Três passos, uma junção.</p>
+
+<pre class="file" data-file="sql.txt">-- como seria em SQL (não rode isto no mongosh)
+SELECT p.cliente, SUM(i.qtd * i.preco) AS total
+FROM pedidos p
+JOIN itens i ON i.pedido_id = p.id
+WHERE p.cliente = 'Bruno'
+GROUP BY p.cliente;</pre>
+
+<p>Funciona há décadas e é excelente quando as perguntas mudam muito: com as tabelas separadas, você pode perguntar "quais itens vendem mais?" sem duplicar nada. O preço é que <strong>toda pergunta que atravessa a fronteira precisa de junção</strong>, e junção custa leitura de duas tabelas e um plano de execução.</p>
+
+<div class="note">
+<strong>SQL e NoSQL não são inimigos</strong>
+<p>SQL (<em>Structured Query Language</em>) é a linguagem dos bancos relacionais, como PostgreSQL e MySQL. "NoSQL" quer dizer "não é só SQL": são famílias de bancos que trocaram a grade fixa por outra organização — documentos, chave-valor, grafos. O MongoDB é da família de <strong>documentos</strong>. Ele fala uma linguagem própria, em JavaScript, e não aceita <code>SELECT</code>.</p>
+</div>
+
+<hr>
+
+<h2>3. O documento: a ficha que se basta</h2>
+
+<p>Agora veja o mesmo pedido do Bruno no MongoDB. O campo <code>itens</code> guarda uma lista, e cada posição da lista é um documento pequeno, com seus próprios campos.</p>
+
+<pre class="file" data-file="pedido.js">db.pedidos.find()</pre>
+
+<pre class="term">loja> db.pedidos.find()
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+  }
+]</pre>
+
+<p>Duas fichas, dois pedidos. O do Bruno tem um item só nesta versão da loja — mas poderia ter vinte, e continuaria sendo um documento. Repare em como a saída é fácil de ler: o <code>mongosh</code> mantém cada documento aninhado numa linha só, quando ele é pequeno, para não virar uma escada de chaves.</p>
+
+<p>Leia em voz alta o que você vê: "o pedido 2 é do Bruno, está pendente, e tem uma lista com um item: produto Caneca, quantidade 2, preço 29.9". Essa frase é exatamente a estrutura do documento. Não há nada em outro lugar que você precise consultar para entendê-la — e é isso que "o documento se basta" quer dizer.</p>
+
+<hr>
+
+<h2>4. O pedido inteiro numa ficha só</h2>
+
+<p>Inserir um pedido com itens é inserir <em>um</em> documento. Você não cria o pedido numa chamada e os itens em outra: a lista vai junto, na mesma gravação.</p>
+
+<pre class="file" data-file="novo-pedido.js">db.pedidos.insertOne({
+  _id: 3,
+  cliente: "Carla",
+  status: "pendente",
+  itens: [
+    { produto: "Adesivo", qtd: 3, preco: 5 }
+  ]
+})</pre>
+
+<pre class="term">loja> db.pedidos.insertOne({
+...   _id: 3,
+...   cliente: "Carla",
+...   status: "pendente",
+...   itens: [
+...     { produto: "Adesivo", qtd: 3, preco: 5 }
+...   ]
+... })
+{ acknowledged: true, insertedId: 3 }</pre>
+
+<p>O <code>...</code> no começo de cada linha é o <strong>prompt de continuação</strong> do <code>mongosh</code>: ele percebeu que os parênteses ainda não fecharam e espera você terminar. Não é você que digita os pontinhos. Quando o último <code>})</code> chega, o comando é enviado e o servidor responde com o recibo: <code>acknowledged: true</code> ("confirmado") e <code>insertedId: 3</code>.</p>
+
+<p>Essa gravação é <strong>atômica</strong>: ou o pedido inteiro entra, ou nada entra. Não existe o estado "pedido sem itens" no meio do caminho. No mundo SQL, o mesmo efeito exige uma <strong>transação</strong> — <code>BEGIN</code>, inserir o pedido, inserir os itens, <code>COMMIT</code> — para que uma falha no meio não deixe lixo. O MongoDB também tem transações (aula "Transações"), mas no caso do documento elas são desnecessárias: o que precisa ser gravado junto já está junto.</p>
+
+<div class="tip">
+<strong>O limite prático</strong>
+<p>Um documento pode ter no máximo 16 MB. Para um pedido, sobra espaço: 16 MB é aproximadamente o texto de oito romances. Mas se você pensar em guardar <em>todas</em> as vendas de um cliente dentro do documento do cliente, vai bater nesse limite um dia — e é aí que a lista vira coleção separada. O limite existe justamente para impedir que o documento cresça sem fim.</p>
+</div>
+
+<hr>
+
+<h2>5. Como se aponta para dentro: a notação de ponto</h2>
+
+<p>Aqui começa a parte que confunde. Para filtrar por um campo que está <strong>dentro</strong> de um documento aninhado, você escreve o caminho com pontos: <code>"itens.produto"</code>. E o caminho inteiro vai entre aspas, porque o ponto tem outro significado em JavaScript (é o "dentro de" dos objetos, como em <code>db.pedidos</code>).</p>
+
+<pre class="file" data-file="dentro.js">db.pedidos.countDocuments({ "itens.produto": "Caneca" })</pre>
+
+<dl class="anatomy">
+  <dt>countDocuments</dt><dd>conta quantos documentos casam com o filtro, em vez de mostrá-los. Aqui, quantos pedidos têm caneca.</dd>
+  <dt>( )</dt><dd>executa o método. Dentro vai o filtro.</dd>
+  <dt>{ }</dt><dd>o filtro, um objeto comum.</dd>
+  <dt>"itens.produto"</dt><dd>o <strong>caminho</strong> até o campo: dentro de <code>itens</code> (a lista), o campo <code>produto</code> de cada item. As aspas são obrigatórias: sem elas, o JavaScript tenta ler <code>itens.produto</code> como "o campo <code>produto</code> do objeto <code>itens</code>", e o objeto nem existe fora do documento.</dd>
+  <dt>: "Caneca"</dt><dd>o valor procurado. O MongoDB percorre a lista inteira e considera que o documento casa se <strong>algum</strong> item tiver <code>produto</code> igual a <code>"Caneca"</code>.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.countDocuments({ "itens.produto": "Caneca" })
+1</pre>
+
+<p>Um pedido tem caneca: o do Bruno. Se a pergunta fosse "quais os pedidos que têm caneca ou camiseta", a resposta seria outra e precisaria de <code>$in</code> — mas o importante agora é que <strong>você não precisou abrir a lista na mão</strong>. O caminho com pontos disse ao servidor onde olhar, e ele olhou em cada posição da lista.</p>
+
+<p>O mesmo caminho serve para <strong>mostrar só um pedaço</strong> do documento, na projeção. Veja como trazer o cliente e só o nome do produto, sem quantidade nem preço:</p>
+
+<pre class="file" data-file="projecao-aninhada.js">db.pedidos.find({}, { cliente: 1, "itens.produto": 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.pedidos.find({}, { cliente: 1, "itens.produto": 1, _id: 0 })
+[
+  { cliente: 'Ana', itens: [ { produto: 'Camiseta' } ] },
+  { cliente: 'Bruno', itens: [ { produto: 'Caneca' } ] }
+]</pre>
+
+<p>A lista continua sendo uma lista; o que mudou é que cada item traz só o campo <code>produto</code>. Isso economiza tráfego quando o documento é grande e você só precisa de um pedaço — princípio importante em banco de dados: <strong>não peça o que não vai usar</strong>.</p>
+
+<div class="trymongosh" data-goal="cmd:itens\.produto;;outre:^1\s*$">
+<p class="try-task"><strong>Missão:</strong> abaixo o comando conta <em>todos</em> os pedidos. Ajuste o filtro para contar <strong>só os pedidos que têm Caneca</strong>, usando a notação de ponto, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.countDocuments({ "itens.produto": "Caneca" })</pre>
+</div>
+
+<hr>
+
+<h2>6. Quando o valor é uma lista de textos</h2>
+
+<p>Nem toda lista é de documentos. O campo <code>tags</code> dos usuários guarda uma lista de textos: <code>[ 'dev', 'leitura' ]</code>. Para filtrar por um valor dentro dessa lista, você não precisa de operador nenhum: escreve o valor do jeito que escreveria num campo comum.</p>
+
+<pre class="file" data-file="tags.js">db.usuarios.find({ tags: "dev" }, { nome: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: "dev" }, { nome: 1, _id: 0 })
+[ { nome: 'Ana' }, { nome: 'Bruno' } ]</pre>
+
+<p>A Ana e o Bruno têm a tag <code>dev</code>; a Carla só tem <code>design</code>, então ficou de fora. O MongoDB entende <code>{ tags: "dev" }</code> como "o campo <code>tags</code> contém <code>dev</code>" quando o valor do campo é uma lista. É uma conveniência grande: no SQL, tags em lista exigiriam outra tabela e uma junção só para responder isso.</p>
+
+<p>Cuidado com a leitura errada: <strong>não</strong> é "a lista é exatamente igual a <code>"dev"</code>". Para exigir a lista inteira, você escreveria <code>{ tags: ["dev", "leitura"] }</code> — e aí a ordem e todos os elementos contariam. Para "tem as duas tags", existe <code>$all</code>; para "tem exatamente duas", <code>$size</code>. São aulas do grupo Operadores.</p>
+
+<div class="trymongosh" data-goal="cmd:tags;;outre:\{ nome: 'Bruno' \}\s*\]">
+<p class="try-task"><strong>Missão:</strong> abaixo aparecem os três usuários. Filtre para trazer <strong>só quem tem a tag <code>dev</code></strong> e clique em Rodar: a resposta deve terminar no Bruno.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({}, { nome: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ tags: "dev" }, { nome: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>7. O que era JOIN virou aninhamento</h2>
+
+<p>Quando o dado que você precisa já está dentro do documento, não há junção. Mas há um caso em que a junção continua necessária: quando as duas coisas são <strong>independentes</strong>. O pedido guarda o nome do cliente, mas não guarda a cidade dele — a cidade fica na ficha do usuário, porque muda pouco e vale para todos os pedidos daquela pessoa. Para responder "quais cidades têm pedidos pendentes?", é preciso cruzar as duas coleções.</p>
+
+<p>O MongoDB faz isso com o estágio <code>$lookup</code> dentro de um <code>aggregate()</code> (agregar). Ele é o parente do <code>JOIN</code>:</p>
+
+<pre class="file" data-file="lookup.js">db.pedidos.aggregate([
+  { $lookup: {
+      from: "usuarios",
+      localField: "cliente",
+      foreignField: "nome",
+      as: "cliente_dados"
+  } },
+  { $project: { cliente: 1, cidade: "$cliente_dados.cidade", _id: 0 } }
+])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([ … ])
+[
+  { cliente: 'Ana', cidade: [ 'São Paulo' ] },
+  { cliente: 'Bruno', cidade: [ 'Rio de Janeiro' ] }
+]</pre>
+
+<p>Funciona, e repare num detalhe importante: <code>cidade</code> voltou como <strong>lista</strong> (<code>[ 'São Paulo' ]</code>), mesmo havendo um usuário só com aquele nome. O <code>$lookup</code> sempre devolve uma lista de correspondências; quando você tem certeza de que é uma só, usa <code>$unwind</code> para desmontar a lista, ou <code>$arrayElemAt</code> para pegar o primeiro item. Isso é o "custo" do <code>$lookup</code>: mais passos e mais cuidado do que um campo aninhado.</p>
+
+<div class="warning">
+<strong>A regra prática</strong>
+<p>Antes de fazer <code>$lookup</code>, pergunte: "esse dado muda sozinho?". O preço do produto muda e aparece em mil pedidos — deve ficar em <code>produtos</code>. O nome do cliente muda raramente, mas muda; por isso o pedido guarda o nome como <strong>fotografia</strong> do momento da compra, e não como cópia viva. Modelar bem é escolher o que fica junto e o que vira referência. Não existe resposta única, e é por isso que a aula de modelagem é uma das mais longas do guia.</p>
+</div>
+
+<hr>
+
+<h2>8. Somar o pedido: o primeiro <code>aggregate()</code></h2>
+
+<p>Para calcular o total de cada pedido, você precisa "abrir" a lista de itens em várias linhas e depois agrupar. No MongoDB isso são dois estágios: <code>$unwind</code> (desenrolar a lista) e <code>$group</code> (agrupar e somar).</p>
+
+<pre class="file" data-file="total.js">db.pedidos.aggregate([
+  { $unwind: "$itens" },
+  { $group: {
+      _id: "$cliente",
+      total: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } }
+  } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>aggregate</dt><dd>o método que roda um <strong>pipeline</strong> (uma esteira): cada estágio recebe os documentos do anterior e entrega o resultado ao próximo.</dd>
+  <dt>([ … ])</dt><dd>os parênteses executam; dentro vai a <strong>lista de estágios</strong>, na ordem em que rodam.</dd>
+  <dt>{ $unwind: "$itens" }</dt><dd>desenrola a lista: um pedido com dois itens vira dois documentos, um por item. O cifrão em <code>"$itens"</code> quer dizer "o valor deste campo", e não o texto "itens".</dd>
+  <dt>{ $group: … }</dt><dd>junta os documentos por um critério e calcula algo em cada grupo.</dd>
+  <dt>_id: "$cliente"</dt><dd>o critério do agrupamento: um grupo por cliente. Aqui o <code>_id</code> é o <strong>nome do grupo</strong>, e não o identificador da ficha.</dd>
+  <dt>total: { $sum: … }</dt><dd>o campo calculado: soma, em cada grupo, o resultado de <code>$multiply</code> (quantidade vezes preço).</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $unwind: "$itens" },
+...   { $group: {
+...       _id: "$cliente",
+...       total: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } }
+...   } }
+... ])
+[ { _id: 'Ana', total: 49.9 }, { _id: 'Bruno', total: 59.8 } ]</pre>
+
+<p>A Ana comprou 1 camiseta de 49.90: total 49.9. O Bruno comprou 2 canecas de 29.90: 59.8. O resultado é uma lista de documentos <strong>novos</strong>, criados pelo pipeline — as fichas originais não foram tocadas. Esse é o mesmo tipo de resposta que o SQL daria com <code>SUM</code> e <code>GROUP BY</code>, e é a prova de que documento não é "banco sem conta": a conta existe, só é escrita de outro jeito.</p>
+
+<hr>
+
+<h2>9. Documento ou tabela? Como escolher</h2>
+
+<p>Você não vai escolher o banco do projeto da escola, mas vai ler código dos outros. A tabela abaixo resume o critério honesto:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Se o seu caso é…</th><th>Tabela (SQL) tende a ganhar</th><th>Documento (MongoDB) tende a ganhar</th></tr>
+<tr><td>o dado é sempre consultado junto</td><td>—</td><td>sim: um documento, uma leitura</td></tr>
+<tr><td>o dado tem partes que mudam de forma</td><td>colunas fixas e <code>NULL</code></td><td>campos que existem só quando precisam</td></tr>
+<tr><td>muitas relações entre entidades</td><td>sim: junções maduras</td><td><code>$lookup</code>, que é mais trabalhoso</td></tr>
+<tr><td>relatórios com agregações complexas</td><td>sim: SQL é muito forte aqui</td><td>possível, com pipeline</td></tr>
+<tr><td>escrever rápido e mudar o formato</td><td>alteração de esquema é cerimônia</td><td>sim: cada documento se vira</td></tr>
+<tr><td>garantia rígida de que todo registro tem todos os campos</td><td>sim, o banco obriga</td><td>dá para validar, mas é opcional</td></tr>
+</table>
+</div>
+
+<p>A pergunta que decide quase sempre é: <strong>como eu leio esse dado?</strong> Se a resposta é "sempre o pedido com os itens", guarde junto. Se é "o catálogo de produtos, independente dos pedidos", separe. O MongoDB não proíbe junção nem transação; ele só não as coloca no caminho mais curto, porque aposta que a maioria das leituras de uma aplicação é "me dá a ficha inteira".</p>
+
+<hr>
+
+<h2>10. A tabela de tradução: SQL → MongoDB</h2>
+
+<p>Se você já ouviu falar de SQL, esta é a tabela para levar no bolso. Ela não é uma correspondência exata — é um mapa de vocabulário.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mundo SQL</th><th>Mundo MongoDB</th><th>Observação</th></tr>
+<tr><td>tabela (<em>table</em>)</td><td>coleção</td><td>a gaveta</td></tr>
+<tr><td>linha (<em>row</em>)</td><td>documento</td><td>a ficha</td></tr>
+<tr><td>coluna (<em>column</em>)</td><td>campo</td><td>definido por documento, não pela coleção</td></tr>
+<tr><td><code>PRIMARY KEY</code></td><td><code>_id</code></td><td>único por coleção, criado sozinho</td></tr>
+<tr><td><code>SELECT … WHERE</code></td><td><code>find({ … })</code></td><td>o filtro é um objeto</td></tr>
+<tr><td><code>INSERT INTO</code></td><td><code>insertOne()</code> / <code>insertMany()</code></td><td>sem <code>_id</code>, o servidor cria</td></tr>
+<tr><td><code>UPDATE … SET</code></td><td><code>updateOne()</code> com <code>$set</code></td><td>o operador é obrigatório</td></tr>
+<tr><td><code>DELETE FROM</code></td><td><code>deleteOne()</code> / <code>deleteMany()</code></td><td>sem filtro, apaga tudo</td></tr>
+<tr><td><code>JOIN</code></td><td>documento aninhado ou <code>$lookup</code></td><td>prefira aninhar o que é lido junto</td></tr>
+<tr><td><code>GROUP BY … SUM</code></td><td><code>$group</code> com <code>$sum</code></td><td>dentro de <code>aggregate()</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>As três mensagens abaixo saíram do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4. Duas são erros de escrita do JavaScript; a terceira é pior, porque não avisa.</p>
+
+<div class="cenario">
+<strong>Erro 1 — SQL dentro do mongosh</strong>
+<p>Quem vem de SQL digita SQL. O <code>mongosh</code> é um shell JavaScript: ele não conhece <code>SELECT</code>.</p>
+<pre class="file" data-file="errado.js">SELECT * FROM usuarios</pre>
+<pre class="out">Uncaught:
+SyntaxError: Missing semicolon. (1:13)
+
+&gt; 1 | SELECT * FROM usuarios
+    |              ^
+  2 |</pre>
+<p>A mensagem aponta a coluna 13, exatamente o <code>F</code> de <code>FROM</code>. Para o JavaScript, <code>SELECT * FROM</code> é uma multiplicação entre duas variáveis chamadas <code>SELECT</code> e <code>FROM</code>, e depois vem um nome solto — falta um ponto e vírgula. O shell nem tentou falar com o servidor. <strong>Como consertar:</strong> pense em ficha, não em tabela: <code>db.usuarios.find()</code>. O guia inteiro é essa tradução.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — esquecer as aspas no caminho com ponto</strong>
+<p>Este é o erro número um de quem começa a consultar dentro de listas:</p>
+<pre class="file" data-file="errado2.js">db.pedidos.find({ itens.produto: "Camiseta" })</pre>
+<pre class="out">Uncaught:
+SyntaxError: Unexpected token, expected "," (1:23)
+
+&gt; 1 | db.pedidos.find({ itens.produto: "Camiseta" })
+    |                        ^
+  2 |</pre>
+<p>"Token inesperado, esperava uma vírgula", na coluna 23 — o ponto. Dentro de um objeto JavaScript, o nome de um campo não pode ter ponto: o JavaScript leu <code>itens.produto</code> como uma expressão e parou no meio. <strong>Como consertar:</strong> ponha o caminho entre aspas, <code>{ "itens.produto": "Camiseta" }</code>. Regra: <em>caminho com ponto sempre entre aspas</em>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o tipo trocado devolve nada, sem erro</strong>
+<p>A Ana quis achar a cliente de 28 anos e escreveu o número entre aspas:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ idade: "28" })</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>Nenhum erro, nenhum resultado. Para o MongoDB, <code>"28"</code> é <strong>texto</strong> e <code>28</code> é <strong>número</strong>; são valores diferentes, e nenhum documento tem o texto "28" no campo <code>idade</code>. A mesma armadilha aparece com <code>true</code> escrito <code>"true"</code> e com data escrita como texto. <strong>Como consertar:</strong> tire as aspas do número. Na dúvida, veja o tipo com um <code>findOne()</code>: o formatador mostra texto entre aspas e número sem.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Comando</th><th>Detalhe</th></tr>
+<tr><td>ler um pedido com os itens</td><td><code>db.pedidos.findOne({ _id: 2 })</code></td><td>a lista vem junto, sem junção</td></tr>
+<tr><td>filtrar por campo de dentro da lista</td><td><code>find({ "itens.produto": "Caneca" })</code></td><td>caminho entre aspas</td></tr>
+<tr><td>comparar número dentro da lista</td><td><code>find({ "itens.qtd": { $gte: 2 } })</code></td><td>casa se <em>algum</em> item obedecer</td></tr>
+<tr><td>projetar só um pedaço do item</td><td><code>find({}, { "itens.produto": 1 })</code></td><td>a lista continua lista</td></tr>
+<tr><td>filtrar por valor dentro de uma lista de textos</td><td><code>find({ tags: "dev" })</code></td><td>não precisa de operador</td></tr>
+<tr><td>juntar duas coleções</td><td><code>aggregate([{ $lookup: … }])</code></td><td>devolve lista; use <code>$unwind</code></td></tr>
+<tr><td>somar itens por pedido</td><td><code>$unwind</code> + <code>$group</code> + <code>$sum</code></td><td>cria documentos novos</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. No MongoDB, o pedido e os seus itens ficam…</p><label><input type="radio" name="q1"> em duas coleções ligadas por uma chave</label><label><input type="radio" name="q1"> no mesmo documento, com os itens numa lista</label><label><input type="radio" name="q1"> em um arquivo <code>.csv</code> separado</label><label><input type="radio" name="q1"> sempre em coleções diferentes, uma por item</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Para filtrar pedidos que têm Caneca, qual filtro funciona?</p><label><input type="radio" name="q2"> <code>{ itens.produto: "Caneca" }</code></label><label><input type="radio" name="q2"> <code>{ "itens": "Caneca" }</code></label><label><input type="radio" name="q2"> <code>{ "itens.produto": "Caneca" }</code></label><label><input type="radio" name="q2"> <code>WHERE itens = "Caneca"</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que o estágio <code>$unwind</code> faz num <code>aggregate()</code>?</p><label><input type="radio" name="q3"> transforma um documento com lista em vários documentos, um por item</label><label><input type="radio" name="q3"> apaga a lista do documento original</label><label><input type="radio" name="q3"> ordena os documentos por nome</label><label><input type="radio" name="q3"> junta duas coleções pelo nome do cliente</label></div>
+
+<div class="exercise"><h2>Complete o código</h2>
+<p>Complete o caminho para filtrar pela quantidade dentro da lista de itens:</p>
+<div class="ex-code">db.pedidos.find({ "<input data-answer="itens.qtd" aria-label="caminho do campo">": { $gte: 2 } })</div>
+</div>
+
+<div class="trymongosh" data-goal="cmd:insertOne;;out:insertedId: 3">
+<p class="try-task"><strong>Missão final:</strong> a Carla fechou um pedido: 3 adesivos de 5 reais, status <code>pendente</code>, número <code>3</code>. Grave esse pedido <strong>inteiro</strong>, com a lista <code>itens</code> dentro, num único <code>insertOne()</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.insertOne({
+  _id: 3,
+  cliente: "Carla",
+  status: "pendente",
+  itens: [ { produto: "Adesivo", qtd: 3, preco: 5 } ]
+})</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>A <strong>tabela</strong> é uma grade de linhas e colunas; o <strong>documento</strong> é uma ficha com os campos que precisar.</li>
+  <li>O que é lido junto fica junto: pedido e itens no mesmo documento, sem <code>JOIN</code>.</li>
+  <li>A lista de itens é um campo cujo valor é uma lista de documentos; a gravação é atômica, o pedido inteiro entra ou nada entra.</li>
+  <li>Para consultar dentro da lista, use <strong>notação de ponto entre aspas</strong>: <code>"itens.produto"</code>.</li>
+  <li>Quando o campo é uma lista de textos, <code>{ tags: "dev" }</code> quer dizer "contém dev".</li>
+  <li><code>$lookup</code> é o parente do <code>JOIN</code> e devolve lista; use <code>$unwind</code> para desenrolar.</li>
+  <li><code>aggregate()</code> é uma esteira de estágios: <code>$unwind</code> desenrola, <code>$group</code> agrupa, <code>$sum</code> soma.</li>
+  <li><code>SELECT</code> não existe no <code>mongosh</code>; esquecer as aspas do caminho com ponto dá erro; tipo trocado (<code>"28"</code> em vez de <code>28</code>) devolve nada sem avisar.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banco × Planilha — quando a planilha trava e o banco resolve | Guia MongoDB</title>
+<meta name="description" content="Planilha e banco de dados lado a lado: colunas fixas, duas pessoas editando, filtro em vez de rolagem, atualização com $set e o que cada ferramenta faz melhor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Banco <span class="hl">×</span> Planilha</h1>
+
+<p class="intro">A <strong>Ana</strong> não é inimiga da planilha: foi nela que ela começou. Mas na semana em que a <code>pedidos.xlsx</code> passou de 600 linhas, três coisas aconteceram. A irmã dela salvou uma cópia por cima da outra versão. A coluna "telefone 2" ficou vazia em quase todas as linhas. E a Ana passou vinte minutos rolando a tela para achar o pedido da cliente Carla. Nesta aula você vai ver <strong>o que cada ferramenta faz bem</strong>, onde a planilha quebra e como o MongoDB resolve cada um desses problemas com comandos que você pode rodar hoje. Sem teoria solta: cada diferença vem com a saída real do servidor.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que a planilha faz melhor que qualquer banco (e por que a Ana continua usando uma).</li>
+  <li>Onde a planilha quebra: duas pessoas, coluna fixa, busca por rolagem.</li>
+  <li>Como o documento resolve a coluna fixa, com <code>insertMany()</code>.</li>
+  <li>A anatomia do <code>updateOne()</code>, campo por campo.</li>
+  <li>Como filtrar sem rolar a tela e mostrar só algumas "colunas" (projeção).</li>
+  <li>A diferença entre mudar <strong>um</strong> documento e mudar <strong>muitos</strong> com <code>updateMany()</code>.</li>
+  <li>Como ordenar e tirar valores repetidos sem mexer nos dados.</li>
+  <li>Os três erros reais: identificador repetido, atualização sem operador e o campo digitado errado que não avisa.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), no banco <code>loja</code>. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: a folha grande e o fichário</h2>
+
+<p>Imagine a mesa da cozinha da Ana num sábado. Sobre ela, uma folha de papel grande, dessas de embrulhar presente, com linhas desenhadas a régua e nomes escritos a caneta. É a planilha: <strong>tudo à vista ao mesmo tempo</strong>. Para somar uma coluna, você passa o dedo; para comparar duas linhas, os olhos vão e voltam. Enquanto é uma pessoa olhando, é imbatível.</p>
+
+<p>Agora imagine o mesmo conteúdo num fichário de balcão. Cada pedido é uma ficha, e as fichas ficam numa gaveta. Você <strong>não vê tudo</strong>: vê a ficha que pediu. Em troca, ganha três coisas que a folha grande não tem. A primeira é que cada ficha pode ter campos diferentes — a ficha da Carla tem telefone 2, a do Bruno não, e ninguém precisa deixar um buraco na folha. A segunda é que duas pessoas podem pedir fichas ao mesmo tempo sem rasgar o papel. A terceira é que o balconista <strong>conhece as regras</strong>: ele não aceita duas fichas com o mesmo número de pedido.</p>
+
+<p>O preço da troca é este: no fichário você precisa <strong>pedir</strong>. Não dá para "olhar e ver". Você diz "me traz os pedidos pendentes" e recebe só eles. É por isso que tanta gente acha banco de dados difícil: o esforço mudou de lugar. Na planilha, o esforço é rolar e procurar; no banco, é descrever o que você quer. Descrever em uma linha é mais rápido que rolar 600 linhas — mas só depois que você aprende as palavras.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na mesa da cozinha</th><th>No MongoDB</th></tr>
+<tr><td>A folha grande com linhas e colunas</td><td>A coleção <code>pedidos</code></td></tr>
+<tr><td>Uma linha da planilha</td><td>Um documento, com os campos que precisar</td></tr>
+<tr><td>O cabeçalho com os nomes das colunas</td><td>Não existe: cada documento diz os seus campos</td></tr>
+<tr><td>O filtro automático do "localizar"</td><td>O filtro <code>{ status: "pendente" }</code></td></tr>
+<tr><td>Arrastar a alça para copiar a fórmula</td><td><code>updateMany()</code> com <code>$inc</code> ou <code>$mul</code></td></tr>
+<tr><td>Salvar como <code>pedidos-v2-final.xlsx</code></td><td>Não existe: um banco só, para todos</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que a planilha faz melhor</h2>
+
+<p>Antes de comparar, um aviso honesto: <strong>a planilha ganha em várias tarefas</strong>, e a Ana não vai jogar a dela fora. Ela é melhor quando:</p>
+
+<ul>
+  <li>você quer <strong>ver o todo</strong> e descobrir um padrão com o olho — uma tabela de despesas do mês, por exemplo;</li>
+  <li>você precisa de <strong>fórmula e gráfico na mesma tela</strong>: soma, média, um gráfico de barras que se atualiza sozinho;</li>
+  <li>o dado é <strong>de uma pessoa só</strong>, num arquivo só, e ninguém mais vai editar;</li>
+  <li>você quer <strong>desenhar</strong> a estrutura antes de decidir: é mais fácil arrastar colunas numa planilha do que redigir documentos.</li>
+</ul>
+
+<p>O banco de dados ganha quando o dado é <strong>compartilhado, cresce e precisa de regra</strong>. Não é uma questão de gosto: é o número de pessoas e o número de linhas. Uma pessoa e 50 linhas? Planilha, sem culpa. Três pessoas e 6.000 linhas, com dinheiro envolvido? Banco.</p>
+
+<div class="tip">
+<strong>A dupla que funciona</strong>
+<p>Muita loja pequena usa os dois: o banco guarda os pedidos de verdade, e a planilha recebe uma <strong>exportação</strong> no fim do mês só para o gráfico e o imposto. O banco é a verdade; a planilha é a fotografia. O comando <code>mongoexport</code> faz essa fotografia (aula "Exportando e Importando").</p>
+</div>
+
+<hr>
+
+<h2>3. Onde a planilha quebra: três problemas concretos</h2>
+
+<p><strong>Problema 1 — duas cópias.</strong> A planilha é um arquivo. Duas pessoas com o arquivo aberto são duas cópias. Quem salvar por último vence, e o trabalho do outro desaparece sem aviso. No banco, as duas pessoas falam com o <em>mesmo</em> servidor: uma inserção não apaga a outra. Duas atualizações no mesmo documento são resolvidas uma de cada vez, e o servidor confirma cada uma.</p>
+
+<p><strong>Problema 2 — a coluna vale para todos.</strong> Na planilha, "Telefone 2" é uma coluna inteira. Se só 3 dos 600 clientes têm dois telefones, 597 células ficam vazias — e vazio é ambíguo: é "não tem" ou "ninguém preencheu"? No documento, o campo <code>telefone2</code> simplesmente não existe nas fichas que não precisam dele. Quem lê sabe a diferença entre "não tem o campo" e "tem o campo vazio".</p>
+
+<p><strong>Problema 3 — achar é varrer.</strong> A planilha acha com <kbd>Ctrl</kbd>+<kbd>L</kbd>, uma célula por vez, ou com filtro automático, que você precisa remontar a cada vez. O banco acha por critério, sempre, e pode usar um índice — um atalho que ele mantém atualizado para não varrer tudo (aula "Índices").</p>
+
+<pre class="file" data-file="planilha.txt">o que a Ana fazia na planilha          o que ela faz no MongoDB
+------------------------------------   ----------------------------------------
+Ctrl+L e rolar até achar               db.usuarios.find({ cidade: "São Paulo" })
+Filtrar, copiar, colar em outra aba    db.usuarios.distinct("cidade")
+Editar a célula e salvar               db.usuarios.updateOne({...}, { $set: {...} })
+Arrastar a fórmula para as 600 linhas  db.usuarios.updateMany({}, { $inc: {...} })
+Conferir se o número do pedido repetiu db recusa sozinho: erro E11000</pre>
+
+<p>Guarde essa tabela: ela é o resumo da aula. Cada linha da direita tem uma seção abaixo, com a saída real.</p>
+
+<hr>
+
+<h2>4. Primeira diferença: cada ficha tem os campos que precisa</h2>
+
+<p>Na planilha, inserir uma linha é preencher as mesmas colunas. No MongoDB, você entrega um documento com os campos que aquele caso pede. O método para inserir vários de uma vez é o <code>insertMany()</code> — <em>insert</em> é "inserir", <em>Many</em> é "muitos".</p>
+
+<pre class="file" data-file="clientes.js">db.usuarios.insertMany([
+  { nome: "Diego", idade: 41, cidade: "Recife" },
+  { nome: "Elisa", cidade: "Curitiba", email: "elisa@loja.com" }
+])</pre>
+
+<dl class="anatomy">
+  <dt>insertMany</dt><dd>o método que grava <strong>vários</strong> documentos numa ida só ao servidor. Existe também o <code>insertOne()</code>, para um.</dd>
+  <dt>( [ … ] )</dt><dd>os parênteses executam; dentro deles vai uma <strong>lista</strong> (colchetes) de documentos. A lista é o que diferencia o <em>Many</em>: cada item entre chaves é uma ficha nova.</dd>
+  <dt>{ nome: "Diego", idade: 41, cidade: "Recife" }</dt><dd>a primeira ficha: três campos. Note que não há <code>_id</code>; o servidor cria um sozinho para cada documento, porque ele não aceita ficha sem identificador.</dd>
+  <dt>{ nome: "Elisa", cidade: "Curitiba", email: "elisa@loja.com" }</dt><dd>a segunda ficha: <strong>outros campos</strong>. Não tem <code>idade</code>, tem <code>email</code>. Na planilha isso seria impossível sem deixar células vazias; aqui é o normal.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.insertMany([
+...   { nome: "Diego", idade: 41, cidade: "Recife" },
+...   { nome: "Elisa", cidade: "Curitiba", email: "elisa@loja.com" }
+... ])
+{
+  acknowledged: true,
+  insertedIds: {
+    '0': ObjectId('6b07676dc22f37f71189b03d'),
+    '1': ObjectId('6b07676dc22f37f71189b03e')
+  }
+}
+loja> db.usuarios.find({ nome: { $in: ["Diego", "Elisa"] } })
+[
+  {
+    _id: ObjectId('6b07676dc22f37f71189b03d'),
+    nome: 'Diego',
+    idade: 41,
+    cidade: 'Recife'
+  },
+  {
+    _id: ObjectId('6b07676dc22f37f71189b03e'),
+    nome: 'Elisa',
+    cidade: 'Curitiba',
+    email: 'elisa@loja.com'
+  }
+]</pre>
+
+<p>Repare em três detalhes que a planilha não tem. O <code>insertedIds</code> lista o identificador de cada documento novo, na ordem em que você mandou — é o recibo. O <code>_id</code> saiu como <code>ObjectId('…')</code>, um texto de 24 letras e números que o servidor gera sozinho e que ninguém repete. E a Elisa não tem <code>idade</code>: o campo não ficou "vazio", ele <strong>não existe</strong>. Isso muda o resultado de uma busca, como você vai ver na aula sobre <code>$exists</code>.</p>
+
+<p>O custo dessa liberdade é a disciplina: nada impede você de escrever <code>idade</code> numa ficha e <code>Idade</code> em outra. O servidor aceita, porque para ele são campos diferentes — e aí a sua busca passa a achar metade dos documentos. A convenção do guia é nome em minúsculas, sem acento e no singular do campo (<code>nome</code>, <code>cidade</code>, <code>preco</code>).</p>
+
+<hr>
+
+<h2>5. Segunda diferença: pedir em vez de rolar</h2>
+
+<p>O filtro é a resposta ao <kbd>Ctrl</kbd>+<kbd>L</kbd>. Você descreve a condição e o servidor devolve as fichas. Para comparar números (maior, menor), usa-se um <strong>operador</strong>: <code>$gt</code> é "maior que" (<em>greater than</em>), <code>$lt</code> é "menor que".</p>
+
+<pre class="file" data-file="maiores.js">db.usuarios.find({ idade: { $gt: 30 } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $gt: 30 } })
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]</pre>
+
+<p>Um documento, o do Bruno. O filtro não é um texto de busca: é uma <strong>condição sobre um campo</strong>. Repare em quem ficou de fora: a Ana (28) e a Carla (25) são menores que 30, então não entram. Se você trocar <code>$gt</code> por <code>$gte</code> ("maior ou igual"), um cliente de 30 anos exatos passaria a aparecer também.</p>
+
+<p>E se você quiser mostrar <strong>só algumas colunas</strong>? Na planilha, você esconde as colunas que não interessam. No MongoDB isso se chama <strong>projeção</strong>: o segundo objeto do <code>find()</code> diz quais campos trazer, com <code>1</code> para "mostre" e <code>0</code> para "esconda".</p>
+
+<pre class="file" data-file="projecao.js">db.usuarios.find({}, { nome: 1, idade: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, idade: 1, _id: 0 })
+[
+  { nome: 'Ana', idade: 28 },
+  { nome: 'Bruno', idade: 34 },
+  { nome: 'Carla', idade: 25 }
+]</pre>
+
+<p>O primeiro objeto <code>{}</code> é o filtro vazio: todos. O segundo é a lista de campos. O <code>_id: 0</code> é necessário porque ele vem sempre, a não ser que você o desligue — e é por isso que ele aparece em quase toda projeção deste guia. Note que o resultado ficou <strong>uma linha por documento</strong>: com poucos campos, o <code>mongosh</code> não precisa quebrar em várias linhas.</p>
+
+<div class="trymongosh" data-goal="cmd:\$gt;;outre:nome: 'Bruno'">
+<p class="try-task"><strong>Missão:</strong> abaixo a busca traz os paulistas. Troque o filtro para trazer <strong>só quem tem idade maior que 30</strong> (use <code>$gt</code>) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ idade: { $gt: 30 } })</pre>
+</div>
+
+<hr>
+
+<h2>6. Terceira diferença: mudar um campo sem tocar no resto</h2>
+
+<p>Na planilha, atualizar é clicar na célula e digitar por cima. No banco, atualizar é dizer <strong>qual documento</strong> e <strong>o que muda</strong> — e o "o que muda" precisa de um operador. O mais usado é o <code>$set</code>: "ponha este valor neste campo".</p>
+
+<pre class="file" data-file="atualizar.js">db.produtos.updateOne(
+  { nome: "Camiseta" },
+  { $set: { preco: 59.9 } }
+)</pre>
+
+<dl class="anatomy">
+  <dt>updateOne</dt><dd>o método que atualiza <strong>um</strong> documento: o primeiro que casar com o filtro. Com <code>updateMany()</code> seriam todos os que casarem.</dd>
+  <dt>( )</dt><dd>executam o método. Dentro vão <strong>dois</strong> objetos, separados por vírgula: o filtro e a mudança.</dd>
+  <dt>{ nome: "Camiseta" }</dt><dd>o <strong>filtro</strong>: qual documento. É o mesmo formato do <code>find()</code>. Se dois produtos tivessem o nome "Camiseta", só o primeiro seria alterado — por isso o <code>_id</code> é o filtro mais seguro.</dd>
+  <dt>{ $set: … }</dt><dd>o <strong>operador</strong>: o que fazer. <code>$set</code> quer dizer "defina o valor". Sem ele, o MongoDB recusa (seção 11): um objeto solto ali seria interpretado como "troque o documento inteiro", e isso apagaria campos por acidente.</dd>
+  <dt>preco: 59.9</dt><dd>o campo e o valor novo. Número sem aspas; se fosse <code>"59.9"</code>, viraria texto e a soma do faturamento quebraria depois.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.updateOne({ nome: "Camiseta" }, { $set: { preco: 59.9 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ nome: "Camiseta" })
+{
+  _id: 1,
+  nome: 'Camiseta',
+  preco: 59.9,
+  estoque: 10,
+  categoria: 'roupa'
+}</pre>
+
+<p>O recibo da atualização tem quatro números, e eles importam:</p>
+
+<ul>
+  <li><code>matchedCount: 1</code> — quantos documentos o filtro achou;</li>
+  <li><code>modifiedCount: 1</code> — quantos realmente mudaram. Se o preço já fosse 59.9, este número seria <strong>0</strong> e nenhum dos dois seria erro: o filtro achou, mas não havia o que mudar;</li>
+  <li><code>insertedId: null</code> e <code>upsertedCount: 0</code> — nada foi inserido. Esses campos existem para o caso de "atualizar ou inserir se não existir" (<code>upsert</code>), que tem aula própria;</li>
+  <li><code>acknowledged: true</code> — o servidor confirmou a operação. Só isso já é mais garantia do que "salvei a planilha e espero que tenha ido".</li>
+</ul>
+
+<p>O documento do produto continua com <code>estoque</code>, <code>categoria</code> e <code>nome</code> intactos. O <code>$set</code> mexeu em um campo só. É essa precisão que evita o acidente clássico da planilha: selecionar a coluna errada e sobrescrever 600 células.</p>
+
+<div class="trymongosh" data-goal="cmd:\$set;;out:modifiedCount: 1">
+<p class="try-task"><strong>Missão:</strong> abaixo você só <em>vê</em> o produto. Escreva a atualização que põe o preço da Camiseta em <code>59.9</code> usando <code>$set</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.findOne({ nome: "Camiseta" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateOne({ nome: "Camiseta" }, { $set: { preco: 59.9 } })</pre>
+</div>
+
+<hr>
+
+<h2>7. Quarta diferença: mudar muitos de uma vez, com conta</h2>
+
+<p>Na planilha, para aumentar 10% em todos os preços, você escreve <code>=B2*1,1</code> numa célula e arrasta a alça até o fim. No banco, o equivalente é o <code>updateMany()</code> com um operador de conta: <code>$mul</code> multiplica, <code>$inc</code> soma.</p>
+
+<pre class="file" data-file="reajuste.js">db.produtos.updateMany(
+  { categoria: "casa" },
+  { $mul: { preco: 1.1 } }
+)</pre>
+
+<pre class="term">loja> db.produtos.updateMany({ categoria: "casa" }, { $mul: { preco: 1.1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 2,
+  modifiedCount: 2,
+  upsertedCount: 0
+}
+loja> db.produtos.find({ categoria: "casa" }, { nome: 1, preco: 1, _id: 0 })
+[ { nome: 'Caneca', preco: 32.89 }, { nome: 'Adesivo', preco: 5.5 } ]</pre>
+
+<p>Duas fichas mudaram de uma vez: a Caneca foi de 29.9 para 32.89 e o Adesivo de 5.0 para 5.5. Nenhuma célula foi selecionada, nenhuma linha foi copiada. O filtro <code>{ categoria: "casa" }</code> fez o papel do "arrastar só nesta coluna".</p>
+
+<p>O mesmo vale para somar: <code>$inc</code> ("incrementar") soma um valor ao que já existe. É assim que a Ana repõe estoque depois de uma feira:</p>
+
+<pre class="term">loja> db.produtos.updateMany({}, { $inc: { estoque: 5 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 3,
+  upsertedCount: 0
+}
+loja> db.produtos.find({}, { nome: 1, estoque: 1, _id: 0 })
+[
+  { nome: 'Camiseta', estoque: 15 },
+  { nome: 'Caneca', estoque: 5 },
+  { nome: 'Adesivo', estoque: 105 }
+]</pre>
+
+<p>O filtro vazio <code>{}</code> quer dizer "todos os produtos". Cada estoque ganhou 5: 10 virou 15, 0 virou 5, 100 virou 105. Repare que a Caneca estava com estoque 0 — <code>$inc</code> soma a partir do zero e não reclama. Se o campo não existisse na ficha, o <code>$inc</code> o criaria valendo 5. Esse tipo de detalhe é o que separa "funcionou" de "funcionou por sorte", e por isso vale conferir com um <code>find()</code> depois de qualquer atualização em massa.</p>
+
+<div class="warning">
+<strong>Atualização em massa não tem "desfazer"</strong>
+<p>Na planilha, o <kbd>Ctrl</kbd>+<kbd>Z</kbd> salva. No banco, não existe: o comando roda e pronto. O hábito seguro é rodar o <strong>mesmo filtro</strong> com <code>find()</code> antes, para ver quem vai ser atingido, e só então trocar por <code>updateMany()</code>. Em produção, isso vale ouro.</p>
+</div>
+
+<hr>
+
+<h2>8. Quinta diferença: ordenar e tirar repetidos sem mexer nos dados</h2>
+
+<p>Ordenar na planilha é clicar em "Classificar A→Z", e isso <strong>muda a ordem das linhas</strong> no arquivo. No banco, ordenar é uma instrução de leitura: os documentos ficam como estão, e só a resposta vem na ordem pedida. O comando é o <code>sort()</code>, com <code>1</code> para crescente e <code>-1</code> para decrescente.</p>
+
+<pre class="file" data-file="ordenar.js">db.usuarios.find({}, { nome: 1, idade: 1, _id: 0 }).sort({ idade: -1 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, idade: 1, _id: 0 }).sort({ idade: -1 })
+[
+  { nome: 'Bruno', idade: 34 },
+  { nome: 'Ana', idade: 28 },
+  { nome: 'Carla', idade: 25 }
+]</pre>
+
+<p>Do mais velho para o mais novo. Nada foi gravado; se você rodar <code>find()</code> sem <code>sort()</code> na linha seguinte, a ordem volta a ser a de gravação. O <code>sort()</code> vem <strong>depois</strong> do <code>find()</code>, colado nele por um ponto, porque ele é um ajuste na leitura, não um comando separado.</p>
+
+<p>Para saber <strong>quais valores existem</strong> num campo, sem repetir, a planilha tem o filtro de "remover duplicatas" numa coluna copiada. O MongoDB tem o <code>distinct()</code>: <em>distinct</em> é "distinto", diferente.</p>
+
+<pre class="file" data-file="distinct.js">db.usuarios.distinct("cidade")</pre>
+
+<pre class="term">loja> db.usuarios.distinct("cidade")
+[ 'Rio de Janeiro', 'São Paulo' ]</pre>
+
+<p>Duas cidades, sem repetir São Paulo duas vezes. O argumento é o <strong>nome do campo entre aspas</strong>, e não um objeto — é uma exceção ao padrão do guia, e esquecer as aspas dá erro. A resposta vem em ordem alfabética pelo texto, não pela ordem em que as pessoas foram cadastradas.</p>
+
+<hr>
+
+<h2>9. O que a planilha tem e o banco não tem</h2>
+
+<p>Para não vender ilusão: há coisas que a planilha faz e o MongoDB <strong>não faz sozinho</strong>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Planilha</th><th>MongoDB</th></tr>
+<tr><td>somar uma coluna na tela</td><td>escreve <code>=SOMA()</code> e vê na hora</td><td><code>aggregate()</code> com <code>$sum</code> — mais verboso</td></tr>
+<tr><td>gráfico de barras</td><td>dois cliques</td><td>não tem: exporta e usa outra ferramenta</td></tr>
+<tr><td>formatar célula, cor, negrito</td><td>nativo</td><td>não existe: o banco guarda dado, não aparência</td></tr>
+<tr><td>arrastar para reorganizar</td><td>nativo</td><td>não existe: você escreve a consulta</td></tr>
+<tr><td>compartilhar com duas pessoas</td><td>conflito de cópias</td><td>um servidor para todos, com confirmação</td></tr>
+<tr><td>600 mil linhas</td><td>trava e perde</td><td>trabalha com índice</td></tr>
+</table>
+</div>
+
+<p>É por isso que a pergunta certa não é "qual é melhor", e sim "qual é o trabalho". Guardar e devolver com segurança: banco. Calcular e desenhar: planilha. Uma loja madura tem os dois, e o dado anda do banco para a planilha por exportação, nunca no sentido contrário.</p>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>Os três casos abaixo são os que mais aparecem em quem vem de planilha. As mensagens são as do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4, em inglês.</p>
+
+<div class="cenario">
+<strong>Erro 1 — duas fichas com o mesmo identificador</strong>
+<p>A Ana inseriu um cliente novo e reutilizou o <code>_id: 1</code>, que já era da Ana. A planilha aceitaria duas linhas com o mesmo número de pedido; o banco não.</p>
+<pre class="file" data-file="errado.js">db.usuarios.insertOne({ _id: 1, nome: "Zeca" })</pre>
+<pre class="out">Uncaught MongoServerError: E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 1 }</pre>
+<p>Lendo devagar: <code>E11000</code> é o código do erro de chave repetida; <code>duplicate key error</code> é "erro de chave duplicada"; <code>collection: loja.usuarios</code> diz onde; <code>index: _id_</code> diz qual regra foi violada; e <code>dup key: { _id: 1 }</code> mostra o valor repetido. <strong>Como consertar:</strong> não informe o <code>_id</code> e deixe o servidor criar um <code>ObjectId</code> para você. Foi o que fizemos no <code>insertMany()</code> da seção 4.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — atualizar sem operador</strong>
+<p>O reflexo da planilha é entregar o valor novo direto. Só que o segundo objeto do <code>updateOne()</code> precisa dizer <em>o que fazer</em> com o valor.</p>
+<pre class="file" data-file="errado2.js">db.usuarios.updateOne({ nome: "Ana" }, { idade: 30 })</pre>
+<pre class="out">Uncaught MongoInvalidArgumentError: Update document requires atomic operators</pre>
+<p>"O documento de atualização exige operadores atômicos". Operador atômico é o que começa com <code>$</code>: <code>$set</code>, <code>$inc</code>, <code>$unset</code>. O MongoDB exige o operador de propósito: um objeto solto seria lido como "substitua o documento inteiro por este", e os outros campos da Ana desapareceriam. <strong>Como consertar:</strong> <code>db.usuarios.updateOne({ nome: "Ana" }, { $set: { idade: 30 } })</code>. Se o objetivo for realmente trocar o documento todo, existe o <code>replaceOne()</code> — e é bom que seja um comando separado, com nome assustador.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o campo digitado errado não dá erro</strong>
+<p>Este é o pior, porque o comando "dá certo". A Ana quis atualizar a cidade e digitou <code>ciddade</code>, com dois "d":</p>
+<pre class="file" data-file="errado3.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { ciddade: "São Paulo" } })
+db.usuarios.findOne({ nome: "Ana" })</pre>
+<pre class="out">{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ],
+  vip: true,
+  ciddade: 'São Paulo'
+}</pre>
+<p>Veja: <code>modifiedCount: 1</code>, tudo "certo". Só que o documento agora tem <strong>duas</strong> cidades, <code>cidade</code> e <code>ciddade</code>. O MongoDB não sabe qual é a certa, e a busca por <code>{ ciddade: "Recife" }</code> passa a achar documentos que a busca por <code>cidade</code> não acha. Na planilha, isso seria criar uma coluna nova no meio das outras. <strong>Como consertar:</strong> apague o campo fantasma com <code>$unset</code> e refaça a atualização com o nome certo. O hábito que evita o problema é copiar o nome do campo de um <code>findOne()</code> em vez de digitá-lo.</p>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida: planilha × MongoDB</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>No MongoDB</th><th>Detalhe que engana</th></tr>
+<tr><td>inserir uma linha</td><td><code>db.usuarios.insertOne({...})</code></td><td>o <code>_id</code> é criado sozinho se você não der um</td></tr>
+<tr><td>inserir várias linhas</td><td><code>db.usuarios.insertMany([...])</code></td><td>precisa dos colchetes da lista</td></tr>
+<tr><td>ver tudo</td><td><code>db.usuarios.find()</code></td><td>imprime no máximo 20 e pede <code>it</code></td></tr>
+<tr><td>mostrar só algumas colunas</td><td><code>find({}, { nome: 1, _id: 0 })</code></td><td><code>_id</code> vem sempre, salvo se você puser 0</td></tr>
+<tr><td>filtrar por número</td><td><code>find({ idade: { $gt: 30 } })</code></td><td><code>$gt</code> com cifrão e aspas no texto</td></tr>
+<tr><td>ordenar</td><td><code>.sort({ idade: -1 })</code></td><td>não altera a ordem gravada</td></tr>
+<tr><td>valores únicos</td><td><code>db.usuarios.distinct("cidade")</code></td><td>o campo vai entre aspas, solto</td></tr>
+<tr><td>mudar uma célula</td><td><code>updateOne(filtro, { $set: {...} })</code></td><td>o segundo objeto precisa de operador</td></tr>
+<tr><td>mudar a coluna toda</td><td><code>updateMany(filtro, { $mul: {...} })</code></td><td>não tem desfazer: confira com <code>find()</code> antes</td></tr>
+<tr><td>contar</td><td><code>countDocuments(filtro)</code></td><td>sem filtro, conta todos</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual é a vantagem real do documento sobre a linha da planilha?</p><label><input type="radio" name="q1"> o documento é sempre menor</label><label><input type="radio" name="q1"> cada documento pode ter os campos que precisa, sem coluna fixa</label><label><input type="radio" name="q1"> o documento não precisa de identificador</label><label><input type="radio" name="q1"> o documento aceita fórmula</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que o <code>$set</code> faz num <code>updateOne()</code>?</p><label><input type="radio" name="q2"> apaga o campo indicado</label><label><input type="radio" name="q2"> soma um valor ao campo</label><label><input type="radio" name="q2"> define o valor do campo, mantendo os outros como estavam</label><label><input type="radio" name="q2"> substitui o documento inteiro</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. A Ana rodou <code>updateMany({ categoria: "casa" }, { $mul: { preco: 1.1 } })</code>. O que aconteceu?</p><label><input type="radio" name="q3"> os preços dos produtos da categoria "casa" foram multiplicados por 1,1</label><label><input type="radio" name="q3"> o campo <code>preco</code> foi apagado</label><label><input type="radio" name="q3"> todos os produtos da loja mudaram de categoria</label><label><input type="radio" name="q3"> deu erro, porque <code>$mul</code> só existe no <code>updateOne()</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2>
+<p>Complete para aumentar o estoque de <strong>todos</strong> os produtos em 5 unidades:</p>
+<div class="ex-code">db.produtos.<input data-answer="updateMany" aria-label="método de atualizar vários">({}, { $inc: { estoque: 5 } })</div>
+</div>
+
+<div class="trymongosh" data-goal="cmd:updateMany;;out:modifiedCount: 3">
+<p class="try-task"><strong>Missão final:</strong> a loja recebeu 5 unidades de cada produto. Escreva o comando que soma 5 ao campo <code>estoque</code> de <strong>todos</strong> os documentos da coleção <code>produtos</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({}, { nome: 1, estoque: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateMany({}, { $inc: { estoque: 5 } })</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>A planilha é melhor para <strong>ver, calcular e desenhar</strong>; o banco é melhor para <strong>guardar, achar e compartilhar com regra</strong>.</li>
+  <li>O documento dispensa coluna fixa: campo que não existe não fica "vazio", ele não está lá.</li>
+  <li><code>find({ campo: { $gt: 30 } })</code> compara números; <code>find({}, { nome: 1, _id: 0 })</code> escolhe os campos (projeção).</li>
+  <li><code>updateOne()</code> muda o primeiro que casar; <code>updateMany()</code> muda todos os que casarem. O segundo objeto <strong>sempre</strong> leva operador (<code>$set</code>, <code>$inc</code>, <code>$mul</code>).</li>
+  <li><code>modifiedCount</code> pode ser 0 mesmo com <code>matchedCount</code> 1: o filtro achou, mas o valor já era aquele.</li>
+  <li>Não existe desfazer: rode o mesmo filtro com <code>find()</code> antes de um <code>updateMany()</code>.</li>
+  <li>O <code>_id</code> é único; repetir dá <code>E11000 duplicate key error</code>.</li>
+  <li>Campo digitado errado <strong>não dá erro</strong>: cria um campo novo e divide a sua informação em duas.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

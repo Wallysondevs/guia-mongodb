@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O que é um Banco de Dados — a gaveta que guarda e devolve | Guia MongoDB</title>
+<meta name="description" content="Banco de dados para quem nunca usou: servidor, banco, coleção e documento, como ler a saída do mongosh, contar sem listar e por que o dado sobrevive ao desligar.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>O que é um <span class="hl">Banco de Dados</span></h1>
+
+<p class="intro">A <strong>Ana</strong> vende camisetas: três modelos, dois fornecedores e uma clientela que cresce. No começo, os pedidos cabiam numa planilha chamada <code>pedidos.xlsx</code>, aberta no notebook. Na terça-feira passada o notebook travou com a planilha aberta e ela perdeu a tarde de trabalho; na quarta, ela e a irmã editaram a mesma planilha em duas cópias e ninguém sabia qual estava certa. A pergunta que a Ana fez foi simples: "onde eu guardo isso de um jeito que não suma e que eu consiga achar?". A resposta é um <strong>banco de dados</strong>. Nesta aula você vai entender o que é, para que serve e como é por dentro — antes de digitar qualquer comando.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um banco de dados, em palavras do dia a dia.</li>
+  <li>Por que uma pasta cheia de arquivos (ou uma planilha) não resolve o problema da Ana.</li>
+  <li>Os três andares do MongoDB: <strong>servidor</strong>, <strong>banco</strong> e <strong>coleção</strong>.</li>
+  <li>O que é um <strong>documento</strong> (a ficha) e como ler a saída do <code>mongosh</code>.</li>
+  <li>A anatomia de <code>db.usuarios.findOne()</code>, parte por parte.</li>
+  <li>Contar documentos sem imprimir a lista inteira.</li>
+  <li>O teste decisivo: desligar o servidor, ligar de novo e ver o dado continuar lá.</li>
+  <li>Quem é quem: <code>mongod</code> (o servidor), <code>mongosh</code> (o balcão) e o driver (o do aplicativo).</li>
+  <li>Os três tropeços reais de quem começa, com a mensagem que o <code>mongosh</code> devolve.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code>, que tem as coleções <code>usuarios</code>, <code>produtos</code> e <code>pedidos</code>. As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador: ali você pode errar à vontade.</p>
+
+<hr>
+
+<h2>1. A ideia: o fichário da lojinha</h2>
+
+<p>Pense no fichário de metal que ficava no balcão da loja antiga do bairro. Cada <strong>gaveta</strong> tem uma etiqueta: "clientes", "fiado", "encomendas". Dentro de cada gaveta há <strong>fichas</strong> de papel, uma por pessoa ou por pedido. Numa ficha de cliente estão o nome, o telefone, o endereço e a data da última compra. Quando alguém pergunta "quem mora na rua das Acácias?", o balconista abre a gaveta certa, passa os olhos nas fichas e separa as três que interessam.</p>
+
+<p>Guarde bem essa imagem, porque o MongoDB usa as mesmas três ideias, só que com nomes em inglês. O fichário inteiro é o <strong>servidor</strong> (<code>mongod</code>). Cada gaveta etiquetada é uma <strong>coleção</strong> (<em>collection</em>) — no nosso caso, <code>usuarios</code>. Cada ficha de papel é um <strong>documento</strong> (<em>document</em>). E o balcão onde você faz o pedido é o <code>mongosh</code>, o programa em que você escreve os comandos.</p>
+
+<p>Repare no que o fichário tem de especial e que uma pilha de papéis não tem. Primeiro, <strong>a gaveta é organizada</strong>: quem procura sabe onde olhar. Segundo, <strong>a ficha é padronizada</strong>: todo cliente tem nome e telefone, então dá para comparar uma ficha com outra. Terceiro, <strong>ninguém leva a ficha embora</strong>: o balconista mostra, mas a ficha volta para a gaveta. É essa última regra que separa um banco de dados de uma pasta de arquivos — e é o assunto da seção 8.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja antiga</th><th>No MongoDB</th></tr>
+<tr><td>O fichário de metal, aberto no balcão</td><td>O servidor <code>mongod</code>, rodando</td></tr>
+<tr><td>A gaveta com a etiqueta "clientes"</td><td>A coleção <code>usuarios</code></td></tr>
+<tr><td>Uma ficha de papel com nome e telefone</td><td>Um documento, com campos e valores</td></tr>
+<tr><td>O balconista que anota o pedido e busca</td><td>O <code>mongosh</code>, que envia o comando ao servidor</td></tr>
+<tr><td>"Quem mora na rua das Acácias?"</td><td>O filtro <code>{ cidade: "São Paulo" }</code></td></tr>
+<tr><td>A etiqueta da gaveta, escrita à mão</td><td>O nome da coleção, escolhido por você</td></tr>
+</table>
+</div>
+
+<p>Uma diferença importante: no fichário, a etiqueta e a ficha são de papel, e o papel não discute. No banco de dados, o servidor <strong>confere</strong> o que você manda. Se você pedir uma gaveta que não existe, ele não inventa: devolve nada. Se você mandar uma ficha com o mesmo número de outra, ele recusa. Essa chatice é o que chamamos de <strong>integridade</strong>, e é o motivo de a Ana trocar a planilha por ele.</p>
+
+<hr>
+
+<h2>2. O problema da Ana, em detalhe</h2>
+
+<p>Antes de ver o banco funcionando, vale olhar o que a Ana tinha. A planilha dela era mais ou menos assim: uma linha por pedido, colunas fixas, e o nome do cliente repetido em cada linha.</p>
+
+<pre class="file" data-file="pedidos.csv">cliente,produto,qtd,preco,status
+Ana,Camiseta,1,49.90,entregue
+Bruno,Caneca,2,29.90,pendente
+Ana,Adesivo,3,5.00,entregue</pre>
+
+<p>Funciona para três linhas. O problema aparece quando a loja cresce, e ele aparece em quatro frentes:</p>
+
+<ul>
+  <li><strong>Duas pessoas, uma planilha.</strong> A Ana abre no notebook, a irmã abre no celular. Cada uma edita uma cópia. Na hora de juntar, ninguém sabe qual é a boa. Um banco de dados é um só, e todos falam com ele pelo servidor.</li>
+  <li><strong>Coluna fixa.</strong> Se a Ana quiser guardar dois telefones de um cliente, ou os três itens de um pedido com preços diferentes, a planilha não tem onde. Ela cria coluna nova, e aí as linhas antigas ficam com buracos.</li>
+  <li><strong>Achar é varrer.</strong> Com 3 linhas, o olho acha. Com 3.000, a Ana usa o "localizar" e torce. O banco de dados foi feito para achar, e guarda atalhos (os índices) para achar rápido.</li>
+  <li><strong>Nada é conferido.</strong> A planilha aceita preço com texto, data escrita de três jeitos e duas linhas com o mesmo número de pedido. O banco tem regras e recusa o que não faz sentido.</li>
+</ul>
+
+<p>Nada disso é culpa da planilha: ela é uma ferramenta de cálculo, ótima para somar e desenhar gráfico. O banco de dados é outra ferramenta, feita para <strong>guardar e devolver</strong> informação com segurança. Comparar as duas é o assunto da próxima aula deste nível.</p>
+
+<hr>
+
+<h2>3. Banco de dados é dado + um programa que cuida dele</h2>
+
+<p>Aqui está a confusão número um de quem começa. "Banco de dados" não é um arquivo que você abre com dois cliques. É um <strong>par</strong>: de um lado, os dados gravados no disco; do outro, um programa que fica rodando, recebe pedidos e responde. No MongoDB esse programa se chama <code>mongod</code> (aula "O Servidor (mongod)", mais adiante neste nível). Ninguém abre o dado por dentro: você conversa com o programa.</p>
+
+<p>Por isso existe a divisão de trabalho. O <code>mongod</code> fica ligado, cuidando dos arquivos. O <code>mongosh</code> é o console em que você digita comandos; ele traduz o que você escreve e manda para o servidor pela rede local. O servidor faz o trabalho e devolve a resposta, que o <code>mongosh</code> imprime na tela. Quando você vê uma resposta bonita no terminal, quem respondeu foi o servidor.</p>
+
+<pre class="file" data-file="mongosh">use loja
+db.usuarios.countDocuments()</pre>
+
+<dl class="anatomy">
+  <dt>use loja</dt><dd>troca o <strong>banco atual</strong> da sessão para <code>loja</code>. O nome do banco aparece no começo do prompt (<code>loja&gt;</code>), e é ele que o <code>db</code> dos próximos comandos representa. Sem esse comando, você estaria falando com o banco <code>test</code>, que é o padrão do <code>mongosh</code>.</dd>
+  <dt>db</dt><dd>o banco atual, já pronto na sessão. Não é uma variável que você criou: o shell entrega.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) dentro desse banco. O ponto quer dizer "dentro de". Se o nome estiver errado, o servidor não reclama: devolve nada (seção 12).</dd>
+  <dt>.countDocuments</dt><dd>o método que <strong>conta</strong> quantos documentos existem, em vez de mostrá-los. Existe em toda coleção.</dd>
+  <dt>()</dt><dd>os parênteses <strong>executam</strong> o método. Vazios, significam "sem filtro", ou seja, conte todos.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.countDocuments()
+3</pre>
+
+<p>Leia a saída em ordem: <code>switched to db loja</code> é o aviso de que a sessão mudou de banco, e o prompt mudou junto (<code>test&gt;</code> virou <code>loja&gt;</code>). Depois, <code>3</code> é a resposta do servidor: existem três documentos na coleção <code>usuarios</code>. Nada de cabeçalho, nada de "3 registros encontrados": o <code>mongosh</code> imprime o valor e pronto.</p>
+
+<div class="note">
+<strong>O que é o <code>test&gt;</code> do começo</strong>
+<p>Quando o <code>mongosh</code> abre sem você dizer o banco, ele entra no banco <code>test</code>, que serve para rascunho. É por isso que o primeiro comando do guia é sempre <code>use loja</code>: para você não criar as suas coleções no lugar errado sem perceber.</p>
+</div>
+
+<hr>
+
+<h2>4. Os três andares: servidor, banco e coleção</h2>
+
+<p>Um servidor MongoDB pode guardar vários <strong>bancos de dados</strong>, cada um com suas coleções. É como um prédio de fichários: o prédio é o servidor; cada sala é um banco; cada gaveta é uma coleção. Essa separação serve para organizar por assunto ou por cliente — a Ana usa um banco <code>loja</code> para a loja e poderia ter outro, <code>escola</code>, para o curso que ela faz à noite, sem que um atrapalhe o outro.</p>
+
+<pre class="file" data-file="mongosh">show dbs
+show collections</pre>
+
+<p>Os dois comandos acima são do <strong>shell</strong>, não do banco: eles nem levam <code>db.</code> na frente e não têm parênteses. O primeiro lista os bancos; o segundo lista as coleções do banco atual.</p>
+
+<pre class="term">loja> show dbs
+admin   40.00 KiB
+config  12.00 KiB
+local   40.00 KiB
+loja    24.00 KiB
+loja> show collections
+pedidos
+produtos
+usuarios</pre>
+
+<p>Três dos bancos listados não são da Ana: <code>admin</code>, <code>config</code> e <code>local</code> vêm com o servidor e guardam configuração interna. O banco dela é <code>loja</code>, com as três coleções. Repare que a lista saiu <strong>em ordem alfabética</strong>: o servidor ordena, não você. E repare no tamanho ao lado de cada banco: 24 KiB é o espaço que o <code>loja</code> ocupa no disco — um banco pequeno é barato, e isso vai importar quando você aprender índices.</p>
+
+<hr>
+
+<h2>5. A ficha: o documento</h2>
+
+<p>Um <strong>documento</strong> é um objeto com pares <code>campo: valor</code>, escrito entre chaves. É o mesmo formato que o JavaScript usa e quase o mesmo que o JSON usa (a diferença fica para a aula "JSON e BSON"). Para ver uma ficha só, existe o <code>findOne()</code>: <em>find</em> é "buscar", e <em>One</em> é "um".</p>
+
+<pre class="file" data-file="ficha.js">db.usuarios.findOne({ _id: 1 })</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual, <code>loja</code>.</dd>
+  <dt>.usuarios</dt><dd>a coleção onde procurar. Trocou o nome, muda a gaveta.</dd>
+  <dt>.findOne</dt><dd>o método que devolve <strong>um</strong> documento: o primeiro que casar com o filtro. Com <code>find()</code> (sem o <em>One</em>) viria uma lista.</dd>
+  <dt>( )</dt><dd>executa o método. Dentro vai o <strong>filtro</strong>.</dd>
+  <dt>{ _id: 1 }</dt><dd>o filtro: "o campo <code>_id</code> vale 1". O <code>_id</code> é o número de identificação da ficha, e o MongoDB garante que não existe outro igual na mesma coleção.</dd>
+  <dt>_id</dt><dd>o campo especial que todo documento tem. Ele é criado sozinho quando você insere e nunca muda. É a etiqueta única da ficha.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.findOne({ _id: 1 })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ],
+  vip: true
+}</pre>
+
+<p>Vamos ler a ficha com calma, porque a leitura da saída é metade do trabalho com banco de dados:</p>
+
+<ul>
+  <li>as <strong>chaves</strong> <code>{ }</code> marcam um documento. É <em>um</em> resultado, e não uma lista (a lista viria com colchetes <code>[ ]</code>);</li>
+  <li>cada campo tem nome e valor, separados por dois-pontos, e os pares são separados por vírgula. O <strong>último não tem vírgula</strong> — se você puser, o JavaScript aceita, mas o costume é não pôr;</li>
+  <li>os textos saem entre <strong>aspas simples</strong> (<code>'Ana'</code>), mesmo que você tenha digitado com duplas. Isso é o formatador do <code>mongosh</code> deixando claro o que é texto; números (<code>28</code>) e booleanos (<code>true</code>) saem sem aspas;</li>
+  <li><code>tags</code> é uma <strong>lista dentro do documento</strong> (um <em>array</em>), com dois textos. Um campo pode guardar uma lista, e isso é muito útil para telefones, endereços e itens de pedido;</li>
+  <li><code>vip</code> só existe na ficha da Ana. Um documento pode ter campos que os outros não têm — diferente de uma tabela, onde a coluna vale para todos.</li>
+</ul>
+
+<div class="trymongosh" data-goal="outre:^\{[\s\S]*nome: 'Ana'">
+<p class="try-task"><strong>Missão:</strong> o código abaixo devolve <strong>todos</strong> os usuários, dentro de colchetes. Mude para devolver <strong>um documento só</strong>, sem os colchetes, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.findOne()</pre>
+</div>
+
+<hr>
+
+<h2>6. A gaveta: a coleção</h2>
+
+<p>Uma coleção é um <strong>conjunto de documentos do mesmo assunto</strong>. Não é uma pasta com arquivos soltos: é uma estrutura que o servidor conhece pelo nome e sabe percorrer. O comando para ver todos os documentos é o <code>find()</code>, com os parênteses vazios.</p>
+
+<pre class="file" data-file="todos.js">db.usuarios.find()</pre>
+
+<pre class="term">loja> db.usuarios.find()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>A saída começa com <code>[</code> e termina com <code>]</code>: é uma <strong>lista</strong>. O <code>mongosh</code> quebra cada documento em várias linhas para facilitar a leitura, e alinha os campos. Note que o Bruno e a Carla não têm <code>vip</code>: o documento é livre para ter os campos que precisar. E note que os três têm <code>nome</code>, <code>idade</code>, <code>cidade</code> e <code>tags</code>: os campos que se repetem são o que dá sentido à coleção.</p>
+
+<div class="tip">
+<strong>Coleção é o plural do assunto</strong>
+<p>O nome da coleção costuma ser o plural do que ela guarda: <code>usuarios</code>, <code>produtos</code>, <code>pedidos</code>. Não é obrigatório — o MongoDB aceita qualquer nome —, mas seguir essa convenção evita meia hora de "onde foi que eu guardei?".</p>
+</div>
+
+<hr>
+
+<h2>7. Contar sem listar</h2>
+
+<p>Quando a coleção tem 3 documentos, listar é rápido. Com 30 mil, imprimir tudo trava o terminal e não responde à pergunta. Quase sempre a pergunta é "quantos?", e para isso existe o <code>countDocuments()</code>: <em>count</em> é "contar", e <em>Documents</em> é "documentos".</p>
+
+<pre class="file" data-file="contar.js">db.usuarios.countDocuments()
+db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+
+<pre class="term">loja> db.usuarios.countDocuments()
+3
+loja> db.usuarios.countDocuments({ cidade: "São Paulo" })
+2</pre>
+
+<p>O primeiro comando conta todos; o segundo conta só os que casam com o filtro <code>{ cidade: "São Paulo" }</code> — a Ana e a Carla. O filtro é o mesmo objeto que você viu no <code>findOne()</code>, com a diferença de que aqui ele não devolve as fichas, só o número delas. Para uma coleção grande, isso é a diferença entre uma linha de resposta e uma parede de texto.</p>
+
+<p>Existe também o <code>estimatedDocumentCount()</code>, que é mais rápido porque usa uma estimativa guardada pelo servidor, e o <code>count()</code>, que está obsoleto. Neste guia, use <code>countDocuments()</code>: ele conta de verdade, aceita filtro e nunca mente.</p>
+
+<div class="trymongosh" data-goal="outre:^3\s*$">
+<p class="try-task"><strong>Missão:</strong> abaixo o código <em>lista</em> os usuários. Faça ele <strong>contar</strong> quantos são e clique em Rodar: a resposta tem de ser só um número.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>8. O teste do desligar e ligar</h2>
+
+<p>Guardar de verdade significa <strong>sobreviver ao desligamento</strong>. Este é o teste que separa um banco de dados de um programa que só tem os dados na memória. A Ana inseriu um cliente novo, saiu do <code>mongosh</code>, parou o servidor, ligou de novo e foi conferir.</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.insertOne({ _id: 4, nome: "Diego", idade: 41, cidade: "Recife" })</pre>
+
+<p><code>insertOne()</code> (<em>insert</em> é "inserir") grava um documento novo. Se você não informar o <code>_id</code>, o servidor cria um sozinho; aqui informamos <code>4</code> para a ficha ficar fácil de achar.</p>
+
+<pre class="term">loja> db.usuarios.insertOne({ _id: 4, nome: "Diego", idade: 41, cidade: "Recife" })
+{ acknowledged: true, insertedId: 4 }
+loja> db.usuarios.countDocuments()
+4
+loja> exit
+$ mongod --dbpath /home/ana/mongodb/data --shutdown
+{"t":{"$date":"2026-11-25T22:56:22.370+00:00"},"s":"I", ...   « o resto é o log do servidor
+Killing process with pid: 105328
+$ mongod --dbpath /home/ana/mongodb/data --logpath /home/ana/mongodb/log/mongod.log --fork
+about to fork child process, waiting until server is ready for connections.
+forked process: 107970
+child process started successfully, parent exiting
+$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find({ nome: "Diego" })
+[ { _id: 4, nome: 'Diego', idade: 41, cidade: 'Recife' } ]</pre>
+
+<p>O Diego continuou lá. Repare no que o <code>insertOne()</code> devolveu: <code>acknowledged: true</code> quer dizer "o servidor confirmou que gravou"; <code>insertedId: 4</code> é o <code>_id</code> do documento novo. Se a gravação tivesse falhado, você saberia na hora — e não três dias depois, como acontece com um arquivo salvo no lugar errado.</p>
+
+<p>Repare também na ordem do desligamento. <code>exit</code> fecha só o <code>mongosh</code>; o servidor continua rodando. Quem para o servidor é o <code>mongod --shutdown</code>, que manda o processo terminar de gravar e sair — os arquivos do banco <strong>não</strong> devem ser apagados nem copiados com o servidor ligado. E o <code>--fork</code> na linha de ligar quer dizer "rode em segundo plano e me devolva o terminal"; sem ele, o servidor ocupa o terminal até você apertar <kbd>Ctrl</kbd>+<kbd>C</kbd> (aula "O Servidor (mongod)").</p>
+
+<div class="warning">
+<strong>Por que isso é a diferença</strong>
+<p>Um programa que guarda os dados só na memória perde tudo quando desliga. O <code>mongod</code> grava em arquivos próprios no disco (<code>--dbpath</code>) e, ao ligar, relê o que estava lá. É por isso que o mesmo banco pode ser aberto por várias pessoas e por vários programas: o dado não está na tela de ninguém, está no servidor.</p>
+</div>
+
+<hr>
+
+<h2>9. Quem é quem: servidor, shell e driver</h2>
+
+<p>Três programas aparecem na vida de quem usa MongoDB, e confundi-los é a origem de metade dos erros de instalação. Vale decorar esta tabela:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Programa</th><th>O que é</th><th>Quando você usa</th></tr>
+<tr><td><code>mongod</code></td><td>o <strong>servidor</strong>: fica rodando, guarda os arquivos, responde aos pedidos</td><td>uma vez, ao ligar a máquina ou o serviço</td></tr>
+<tr><td><code>mongosh</code></td><td>o <strong>shell</strong> (console): lê o que você digita e manda ao servidor</td><td>quando quer explorar ou testar à mão</td></tr>
+<tr><td>driver</td><td>a <strong>biblioteca</strong> que o seu programa (Node, Python, Java) usa para falar com o servidor</td><td>quando o site da Ana faz o pedido sozinho</td></tr>
+</table>
+</div>
+
+<p>O <code>mongod</code> precisa estar ligado para qualquer um dos outros dois funcionar. Se o servidor está parado, o <code>mongosh</code> abre e fecha com erro de conexão — não é problema do seu comando. E o driver não substitui o servidor: ele é o carteiro, não o fichário.</p>
+
+<div class="trymongosh" data-goal="cmd:show\s+collections">
+<p class="try-task"><strong>Missão final:</strong> o comando abaixo lista os <strong>bancos</strong>. Troque pelo comando que lista as <strong>coleções</strong> do banco <code>loja</code> e clique em Rodar: a resposta tem de mostrar <code>usuarios</code>.</p>
+<pre class="script" data-file="mongosh">show dbs</pre>
+<pre class="solucao" data-file="mongosh">show collections</pre>
+</div>
+
+<hr>
+
+<h2>10. O que o banco faz que a pasta de arquivos não faz</h2>
+
+<p>Se banco de dados fosse só "guardar arquivo", uma pasta com um <code>.zip</code> resolveria. O que a Ana compra ao usar um banco são quatro serviços, e todos eles custam alguma coisa:</p>
+
+<ol>
+  <li><strong>Guardar sem corromper.</strong> O servidor escreve de um jeito que sobrevive a queda de energia. O custo é que o disco trabalha mais do que ao salvar uma planilha.</li>
+  <li><strong>Achar rápido.</strong> Você pede por um critério e o servidor usa atalhos (índices). O custo é espaço em disco e um pouco de trabalho a mais em cada gravação.</li>
+  <li><strong>Não deixar dois iguais.</strong> O <code>_id</code> é único por coleção; o servidor recusa gravar duas fichas com o mesmo. O custo é que você precisa pensar no identificador antes de inserir.</li>
+  <li><strong>Atender vários ao mesmo tempo.</strong> Duas pessoas, dois programas, o mesmo dado, sem um sobrescrever o outro. O custo é que o servidor precisa de memória e de um plano para lidar com escritas simultâneas.</li>
+</ol>
+
+<p>É por isso que existe uma aula inteira só para instalar e outra só para o servidor: um banco de dados é uma peça de infraestrutura. Mas o dia a dia é simples como o fichário — <code>use</code> para escolher a sala, o nome da coleção para escolher a gaveta e um método para pedir a ficha.</p>
+
+<hr>
+
+<h2>11. Formas diferentes de olhar o mesmo banco</h2>
+
+<p>Há mais de um caminho para a mesma informação. Os três abaixo mostram os bancos do servidor, cada um com um nível de detalhe diferente:</p>
+
+<pre class="file" data-file="formas.js">show dbs
+db.adminCommand({ listDatabases: 1 }).databases
+db.stats()</pre>
+
+<p>O primeiro é o atalho do shell, feito para o olho humano. O segundo é o comando cru que o shell executa por baixo — repare que os tamanhos aparecem como <code>Long('24576')</code>, em bytes, e não como <code>24.00 KiB</code>. O terceiro olha para o banco atual e resume coleções, documentos e índices.</p>
+
+<pre class="term">loja> db.adminCommand({ listDatabases: 1 }).databases
+[
+  { name: 'admin', sizeOnDisk: Long('40960'), empty: false },
+  { name: 'config', sizeOnDisk: Long('192512'), empty: false },
+  { name: 'local', sizeOnDisk: Long('40960'), empty: false },
+  { name: 'loja', sizeOnDisk: Long('24576'), empty: false }
+]
+loja> db.stats()
+{
+  db: 'loja',
+  collections: Long('3'),
+  views: Long('0'),
+  objects: Long('9'),
+  avgObjSize: 89.7,
+  dataSize: 807,
+  storageSize: 12288,
+  indexes: Long('9'),
+  ...
+}</pre>
+
+<p>No <code>db.stats()</code>, <code>collections: Long('3')</code> são as três coleções, <code>objects: Long('9')</code> são os nove documentos somados (3 usuários + 3 produtos + 2 pedidos + o Diego que ficou da seção 8) e <code>indexes: Long('9')</code> são os índices — um por coleção, mais os que o servidor cria por conta própria. O <code>...</code> no fim é nosso: a saída real continua com mais campos.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Use</th><th>Por quê</th></tr>
+<tr><td>ver os bancos, rapidamente</td><td><code>show dbs</code></td><td>formata tamanho em KiB e ordena por nome</td></tr>
+<tr><td>o dado cru, para um script</td><td><code>db.adminCommand({ listDatabases: 1 })</code></td><td>devolve um objeto que o programa pode ler</td></tr>
+<tr><td>saber o tamanho do banco atual</td><td><code>db.stats()</code></td><td>traz coleções, documentos, índices e bytes</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>12. Quando dá errado</h2>
+
+<p>As três mensagens abaixo saíram do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4 e estão em inglês, como o MongoDB fala. A tradução e a causa são suas.</p>
+
+<div class="cenario">
+<strong>Erro 1 — nome de método com letra trocada</strong>
+<p>A Ana quis buscar e digitou <code>fnd</code>, sem o "i". O shell não tem como adivinhar que ela queria <code>find</code>:</p>
+<pre class="file" data-file="errado.js">db.usuarios.fnd()</pre>
+<pre class="out">Uncaught TypeError: db.usuarios.fnd is not a function</pre>
+<p>"db.usuarios.fnd não é uma função". O objeto coleção existe; o que não existe é o método com aquele nome. A mensagem não sugere o certo, então vale decorar: <code>find</code>, <code>findOne</code>, <code>insertOne</code>, <code>countDocuments</code>. <strong>Como consertar:</strong> escreva <code>db.usuarios.find()</code>. O prefixo <code>Uncaught</code> ("não capturado") é o shell avisando que o erro não foi tratado por ninguém; para você, é só ruído.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — texto sem aspas no filtro</strong>
+<p>Sem aspas, <code>Ana</code> não é texto: é o nome de uma variável. E ninguém criou variável com esse nome.</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ nome: Ana })</pre>
+<pre class="out">Uncaught ReferenceError: Ana is not defined</pre>
+<p>"Ana não está definida". O filtro é JavaScript, e no JavaScript um nome solto é uma variável. O servidor nem recebeu o pedido: o erro aconteceu no seu terminal. <strong>Como consertar:</strong> ponha o valor entre aspas, <code>{ nome: "Ana" }</code>. Vale para todo texto: cidade, status, e-mail, categoria.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o banco errado não dá erro, dá vazio</strong>
+<p>Este é o mais cruel, porque a tela não acusa nada. A Ana digitou <code>use lojaa</code>, com um "a" a mais, e pediu a contagem:</p>
+<pre class="file" data-file="errado3.js">use lojaa
+db.usuarios.countDocuments()</pre>
+<pre class="out">switched to db lojaa
+0</pre>
+<p>Zero. Não é que os dados sumiram: você está em outro banco, vazio, que o MongoDB criou na hora só para você falar com ele. O prompt mostra <code>lojaa&gt;</code>, e é a única pista. <strong>Como consertar:</strong> confira o prompt e o resultado de <code>show dbs</code>; o banco da Ana é <code>loja</code>, sem o "a" final. Enquanto você não inserir nada, esse banco fantasma não ocupa disco — mas ele aparece no <code>show dbs</code> e confunde.</p>
+</div>
+
+<hr>
+
+<h2>13. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th><th>Onde roda</th></tr>
+<tr><td><code>mongosh</code></td><td>abre o console e conecta ao servidor local</td><td>terminal</td></tr>
+<tr><td><code>use loja</code></td><td>troca o banco atual da sessão</td><td>shell</td></tr>
+<tr><td><code>show dbs</code></td><td>lista os bancos do servidor</td><td>shell</td></tr>
+<tr><td><code>show collections</code></td><td>lista as coleções do banco atual</td><td>shell</td></tr>
+<tr><td><code>db</code></td><td>mostra o nome do banco atual</td><td>shell</td></tr>
+<tr><td><code>db.usuarios.find()</code></td><td>lista todos os documentos da coleção</td><td>banco</td></tr>
+<tr><td><code>db.usuarios.findOne({ _id: 1 })</code></td><td>devolve um documento só</td><td>banco</td></tr>
+<tr><td><code>db.usuarios.countDocuments()</code></td><td>conta os documentos</td><td>banco</td></tr>
+<tr><td><code>db.usuarios.insertOne({...})</code></td><td>grava um documento novo</td><td>banco</td></tr>
+<tr><td><code>db.stats()</code></td><td>resume o banco atual (coleções, documentos, bytes)</td><td>banco</td></tr>
+<tr><td><code>exit</code></td><td>fecha o <code>mongosh</code> (o servidor continua)</td><td>shell</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que é uma <strong>coleção</strong> no MongoDB?</p><label><input type="radio" name="q1"> um arquivo <code>.xlsx</code> com os dados</label><label><input type="radio" name="q1"> o conjunto de documentos do mesmo assunto, como uma gaveta do fichário</label><label><input type="radio" name="q1"> o programa que fica ligado no servidor</label><label><input type="radio" name="q1"> uma linha da planilha</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. A Ana parou o <code>mongod</code>, ligou de novo e abriu o <code>mongosh</code>. O que aconteceu com os documentos?</p><label><input type="radio" name="q2"> sumiram, porque estavam na memória</label><label><input type="radio" name="q2"> viraram arquivos <code>.json</code> na pasta pessoal</label><label><input type="radio" name="q2"> continuam lá: o servidor grava no disco e relê ao ligar</label><label><input type="radio" name="q2"> só voltam se você rodar <code>find()</code> duas vezes</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Você digitou <code>db.usuarios.find({ nome: Ana })</code>, sem aspas. O que acontece?</p><label><input type="radio" name="q3"> erro <code>ReferenceError: Ana is not defined</code>, antes de o servidor receber o pedido</label><label><input type="radio" name="q3"> o servidor busca por "Ana" mesmo assim</label><label><input type="radio" name="q3"> devolve lista vazia, em silêncio</label><label><input type="radio" name="q3"> apaga os documentos da coleção</label></div>
+
+<div class="exercise"><h2>Complete o código</h2>
+<p>Complete para contar quantos documentos existem na coleção <code>usuarios</code>:</p>
+<div class="ex-code">db.usuarios.<input data-answer="countDocuments" aria-label="método que conta">()</div>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Banco de dados é <strong>dado guardado em disco + um programa</strong> que recebe pedidos e responde; no MongoDB o programa é o <code>mongod</code>.</li>
+  <li>A hierarquia é <strong>servidor → banco → coleção → documento</strong>: o prédio, a sala, a gaveta e a ficha.</li>
+  <li>Um <strong>documento</strong> é um objeto de pares <code>campo: valor</code>; documentos da mesma coleção podem ter campos diferentes.</li>
+  <li><code>use loja</code> escolhe o banco; o prompt (<code>loja&gt;</code>) mostra onde você está. Banco com nome errado <strong>não dá erro</strong>: devolve zero.</li>
+  <li><code>find()</code> devolve lista (<code>[ ]</code>); <code>findOne()</code> devolve um documento (<code>{ }</code>) ou <code>null</code>.</li>
+  <li><code>countDocuments()</code> conta; <code>estimatedDocumentCount()</code> estima; <code>count()</code> está obsoleto.</li>
+  <li>O dado sobrevive a desligar e ligar; <code>exit</code> fecha só o console, <code>mongod --shutdown</code> para o servidor.</li>
+  <li>Texto sem aspas vira variável e dá <code>ReferenceError</code>; método com nome errado dá <code>TypeError: ... is not a function</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
