@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transações no MongoDB — tudo ou nada | Guia MongoDB</title>
+<meta name="description" content="Transações no MongoDB explicadas do zero: sessão, startTransaction, commit e abort, com saídas reais, conflito de escrita e o que não pode entrar numa transação.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Transações</span></h1>
+
+<p class="intro">A <strong>Ana</strong> vendeu a última Caneca pelo site. A aplicação, por baixo, fez duas coisas: baixou o estoque em 1 e criou o pedido. Deu certo. Na terça seguinte, a luz caiu entre a primeira e a segunda — e o estoque ficou baixado <em>sem</em> pedido nenhum. Foi aí que ela descobriu que "duas escritas" não são "uma operação". Uma <strong>transação</strong> é o recurso que faz um grupo de escritas valer como uma só: ou todas entram, ou nenhuma entra. Nesta aula você vê a sintaxe completa no <code>mongosh</code>, o que acontece antes e depois do <em>commit</em>, o que fazer quando dá conflito e por que transação não é a resposta para tudo.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que uma operação de um documento só já é atômica — e quando isso não basta.</li>
+  <li>O que é uma <strong>sessão</strong> e por que a transação mora dentro dela.</li>
+  <li>A anatomia do código: <code>startSession()</code>, <code>startTransaction()</code>, <code>commitTransaction()</code> e <code>abortTransaction()</code>.</li>
+  <li>O que significa <strong>isolamento</strong>: por que ninguém vê a escrita antes do commit.</li>
+  <li>Como desistir de uma transação sem deixar rastro (<code>abortTransaction</code>).</li>
+  <li>O atalho recomendado, <code>withTransaction()</code>, que repete sozinho em caso de conflito.</li>
+  <li>O que <strong>não</strong> pode entrar numa transação, com a mensagem real do servidor.</li>
+  <li>Os três erros reais: servidor sem replica set, índice dentro da transação e conflito de escrita.</li>
+  <li>O custo de uma transação e o limite de 60 segundos.</li>
+  <li>Quando resolver com um documento embutido em vez de transação.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong>, num replica set de um nó, na máquina fictícia da Ana (<code>ana@notebook</code>, fuso <code>America/Sao_Paulo</code>). O banco é o <code>loja</code>, com 3 usuários, 3 produtos e 2 pedidos. Toda vez que um exemplo altera dados, o banco foi semeado de novo antes do exemplo seguinte — por isso os números sempre voltam ao mesmo ponto de partida.</p>
+
+<hr>
+
+<h2>1. A ideia: a venda é uma frase só</h2>
+
+<p>Quando a Ana vende uma camiseta, o que aconteceu de verdade no mundo foi <strong>uma coisa</strong>: a camiseta saiu da prateleira e virou um pedido. No banco, essa coisa única está escrita em dois lugares diferentes — o campo <code>estoque</code> em <code>produtos</code> e um documento novo em <code>pedidos</code>. Duas escritas, duas coleções, uma única realidade.</p>
+
+<p>O problema aparece quando o mundo se desencontra: estoque baixado e nenhum pedido (venda fantasma), ou pedido criado e estoque intacto (venda que não existe fisicamente). A transação obriga o banco a tratar as duas escritas como uma frase só: se a segunda metade não puder ser dita, a primeira é esquecida. Isso tem um nome técnico, <strong>atomicidade</strong>: ou tudo, ou nada.</p>
+
+<p>Existe um jeito mais barato de conseguir isso, e você já o conhece: <strong>guardar as duas informações no mesmo documento</strong>. Se o pedido tivesse o item dentro dele (um array) e o estoque fosse controlado de outra forma, ou se o documento do pedido já nascesse completo, uma única escrita resolveria. O MongoDB garante que a escrita de <em>um</em> documento é sempre atômica — não existe meio documento gravado. Transação é para quando a informação precisa estar em lugares separados.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No MongoDB</th></tr>
+<tr><td>"Levei a camiseta e anotei o pedido no caderno"</td><td>Duas escritas que precisam valer juntas</td></tr>
+<tr><td>Anotar tudo numa folha só</td><td>Um único documento com dados embutidos (atômico por natureza)</td></tr>
+<tr><td>Duas folhas que só valem se assinadas juntas</td><td>Transação com <code>commit</code></td></tr>
+<tr><td>Rasgar as duas folhas antes de assinar</td><td><code>abortTransaction()</code></td></tr>
+<tr><td>O caderno trancado até a assinatura</td><td>Isolamento: ninguém vê antes do commit</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>A ordem de pensamento que economiza muita dor</strong>
+<p>Antes de escrever uma transação, pergunte: "esses dados poderiam morar no mesmo documento?". Se sim, faça isso — é mais simples, mais rápido e não tem conflito. Só use transação quando as coleções precisarem ser separadas de verdade (aula <a href="embed-vs-ref.html">Embutir × Referenciar</a>).</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:^\[\s*\{ nome: 'Caneca' \}\s*\]\s*$">
+<p class="try-task"><strong>Missão:</strong> a Ana quer achar o produto que está <strong>sem estoque</strong> — é ele que vai provocar a venda impossível. O código abaixo lista todos os produtos: filtre os que têm <code>estoque: 0</code> e mostre só o nome.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({}, { nome: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({ estoque: 0 }, { nome: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>2. O que já é atômico sem transação</h2>
+
+<p>Uma operação que mexe em <strong>um documento</strong> é sempre atômica. O <code>updateOne()</code> abaixo soma <code>-1</code> ao estoque; ninguém, em nenhum momento, vê o valor "no meio" da conta. O servidor grava o documento inteiro ou não grava nada.</p>
+
+<pre class="file" data-file="mongosh">db.produtos.updateOne({ _id: 1 }, { $inc: { estoque: -1 } })
+db.produtos.findOne({ _id: 1 }, { estoque: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.produtos.findOne({ _id: 1 }, { estoque: 1, _id: 0 })
+{ estoque: 10 }
+loja> db.produtos.updateOne({ _id: 1 }, { $inc: { estoque: -1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ _id: 1 }, { estoque: 1, _id: 0 })
+{ estoque: 9 }
+</pre>
+
+<p>A resposta do <code>updateOne</code> tem cinco campos, e vale saber ler cada um: <code>acknowledged</code> (o servidor confirmou), <code>insertedId</code> (só em <em>upsert</em>), <code>matchedCount</code> (quantos documentos casaram com o filtro), <code>modifiedCount</code> (quantos realmente mudaram de valor) e <code>upsertedCount</code> (quantos foram criados do zero). Aqui: casou 1, mudou 1.</p>
+
+<p>Isso basta para muita coisa, inclusive o <code>$inc</code> — que é atômico <em>no servidor</em>, sem ler e reescrever o valor: mesmo que duas vendas cheguem ao mesmo tempo, cada uma soma sua parte e o total fica certo. O que essa atomicidade <strong>não</strong> cobre é a segunda escrita, em outra coleção. É aí que entra a transação.</p>
+
+<div class="trymongosh" data-goal="out:estoque: 9">
+<p class="try-task"><strong>Missão:</strong> a venda baixou uma camiseta. O código abaixo só mostra o estoque (10); acrescente o <code>updateOne()</code> com <code>$inc</code> de <code>-1</code> e mostre o resultado (9) — sem transação, porque é um documento só.</p>
+<pre class="script" data-file="mongosh">db.produtos.findOne({ _id: 1 }, { estoque: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateOne({ _id: 1 }, { $inc: { estoque: -1 } })
+db.produtos.findOne({ _id: 1 }, { estoque: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>3. A anatomia de uma transação</h2>
+
+<p>No <code>mongosh</code>, uma transação se escreve em cinco passos. O primeiro é abrir uma <strong>sessão</strong>: um contexto de conversa com o servidor, que guarda o estado da transação. Sem sessão não existe transação — é ela que "segura" as escritas até a assinatura final.</p>
+
+<pre class="file" data-file="venda.js">const session = db.getMongo().startSession();
+const produtos = session.getDatabase("loja").produtos;
+const pedidos = session.getDatabase("loja").pedidos;
+
+session.startTransaction();
+produtos.updateOne({ _id: 2 }, { $inc: { estoque: -2 } });
+pedidos.insertOne({ _id: 3, cliente: "Carla", status: "pendente", itens: [ { produto: "Caneca", qtd: 2, preco: 29.9 } ] });
+session.commitTransaction();</pre>
+
+<dl class="anatomy">
+  <dt>db.getMongo()</dt><dd>o <strong>cliente</strong> conectado ao servidor — "a conexão", não o banco. É dele que saem as sessões. <code>db</code> sozinho é o banco atual; <code>db.getMongo()</code> é a conversa inteira.</dd>
+  <dt>.startSession()</dt><dd>abre a <strong>sessão</strong>. Ela tem um identificador e um estado: "nenhuma transação aberta", "transação em andamento", "concluída". Você pode usar a mesma sessão para várias transações, uma de cada vez.</dd>
+  <dt>session.getDatabase("loja")</dt><dd>diz <strong>de qual banco</strong> são as coleções daquela sessão. Repare: <code>session.getDatabase("loja").produtos</code>, e não <code>db.produtos</code>. Usar <code>db.</code> dentro da transação é o erro mais comum — as escritas saem da sessão e viram escritas normais.</dd>
+  <dt>.startTransaction()</dt><dd>marca o <strong>começo</strong>. A partir daqui, tudo o que for feito por essas coleções fica pendente, invisível para os outros e reversível.</dd>
+  <dt>updateOne / insertOne</dt><dd>as <strong>escritas</strong> propriamente ditas, nas coleções da sessão. Podem ser várias, em coleções diferentes — é isso que a transação está resolvendo.</dd>
+  <dt>.commitTransaction()</dt><dd>a <strong>assinatura</strong>: "pode gravar tudo". Só agora as escritas ficam visíveis para o resto do mundo. Se algo falhar antes daqui, nada é gravado.</dd>
+  <dt>.abortTransaction()</dt><dd>o <strong>cancelamento</strong>: "esquece tudo o que fiz". Todas as escritas da transação são descartadas, como se nunca tivessem existido.</dd>
+</dl>
+
+<p>Os dois últimos são mutuamente exclusivos: uma transação termina em <code>commit</code> ou em <code>abort</code>, nunca nos dois.</p>
+
+<hr>
+
+<h2>4. A primeira transação de verdade</h2>
+
+<p>Vamos rodar o roteiro da Ana, olhando o banco <strong>por fora</strong> no meio do caminho. O arquivo abaixo é o que foi executado; repare no <code>printjson</code> antes do commit, feito pelo <code>db</code> comum (fora da sessão), de propósito.</p>
+
+<pre class="file" data-file="venda.js">const session = db.getMongo().startSession();
+const produtos = session.getDatabase("loja").produtos;
+const pedidos = session.getDatabase("loja").pedidos;
+
+session.startTransaction();
+produtos.updateOne({ _id: 2 }, { $inc: { estoque: -2 } });
+pedidos.insertOne({ _id: 3, cliente: "Carla", status: "pendente", itens: [ { produto: "Caneca", qtd: 2, preco: 29.9 } ] });
+print("--- antes do commit, fora da sessao ---");
+printjson(db.produtos.findOne({ _id: 2 }));
+session.commitTransaction();
+print("--- depois do commit ---");
+printjson(db.produtos.findOne({ _id: 2 }));
+printjson(db.pedidos.countDocuments());</pre>
+
+<pre class="term">$ mongosh --quiet loja venda.js
+--- antes do commit, fora da sessao ---
+{
+  _id: 2,
+  nome: 'Caneca',
+  preco: 29.9,
+  estoque: 0,
+  categoria: 'casa'
+}
+--- depois do commit ---
+{
+  _id: 2,
+  nome: 'Caneca',
+  preco: 29.9,
+  estoque: -2,
+  categoria: 'casa'
+}
+3
+</pre>
+
+<p>Este é o resultado mais importante da aula. <strong>Antes do commit</strong>, o documento lido de fora do banco ainda mostra <code>estoque: 0</code> — o valor original. A escrita da transação existe, mas está isolada. <strong>Depois do commit</strong>, o valor aparece como <code>-2</code> e a coleção de pedidos passa de 2 para 3 documentos.</p>
+
+<p>Isso tem nome: <strong>isolamento</strong>. Uma transação em andamento é como um rascunho numa folha separada: quem olha o caderno oficial não vê nada até a folha ser assinada e copiada. O preço é que as escritas ficam "segurando" recursos no servidor enquanto a transação dura — e é por isso que existe um limite de tempo (seção 8).</p>
+
+<p>Detalhe que assusta: <code>estoque: -2</code>. A transação <strong>não valida regra de negócio</strong> por você. Ela garante que as duas escritas entram juntas; impedir estoque negativo é papel do seu código (ler o saldo, checar e abortar) ou de uma validação no servidor (aula <a href="json-schema.html">Validação com JSON Schema</a>). Transação não é mágica: é garantia de <em>atomicidade</em>, não de <em>bom senso</em>.</p>
+
+<hr>
+
+<h2>5. Desistir: <code>abortTransaction()</code></h2>
+
+<p>Se a regra de negócio não fecha, você cancela. O código abaixo tenta vender 5 canecas (só havia 0 no estoque) e desiste no meio do caminho:</p>
+
+<pre class="file" data-file="venda-cancelada.js">const session = db.getMongo().startSession();
+const produtos = session.getDatabase("loja").produtos;
+const pedidos = session.getDatabase("loja").pedidos;
+
+session.startTransaction();
+produtos.updateOne({ _id: 2 }, { $inc: { estoque: -5 } });
+pedidos.insertOne({ _id: 4, cliente: "Bruno", status: "pendente", itens: [] });
+session.abortTransaction();
+print("--- depois do abort ---");
+printjson(db.produtos.findOne({ _id: 2 }));
+printjson(db.pedidos.countDocuments());</pre>
+
+<pre class="term">$ mongosh --quiet loja venda-cancelada.js
+--- depois do abort ---
+{
+  _id: 2,
+  nome: 'Caneca',
+  preco: 29.9,
+  estoque: 0,
+  categoria: 'casa'
+}
+2
+</pre>
+
+<p>Nada mudou: o estoque continua <code>0</code>, o pedido 4 não existe e a contagem continua <code>2</code>. O <code>abort</code> desfez as duas escritas — sem lixo, sem "documento órfão", sem precisar de um script de limpeza depois.</p>
+
+<p>Na prática, o <code>abort</code> aparece de duas formas: explícito (como aqui, quando o seu código percebe que a venda não pode acontecer) e automático (quando o servidor desiste por tempo, por conflito ou por queda de conexão). Nos dois casos o efeito é o mesmo: nada fica gravado. É por isso que a transação é o único jeito de dizer "tudo ou nada" com segurança quando as escritas estão em coleções diferentes.</p>
+
+<hr>
+
+<h2>6. O atalho recomendado: <code>withTransaction()</code></h2>
+
+<p>Escrever <code>start</code>, <code>commit</code> e <code>abort</code> à mão funciona, mas é fácil esquecer o <code>catch</code> — e uma transação sem tratamento de erro pode ficar aberta até o servidor matá-la. O MongoDB oferece um envelope que cuida disso: <code>withTransaction()</code> executa a sua função e, se houver um erro temporário (conflito de escrita, por exemplo), <strong>repete</strong> a transação inteira automaticamente.</p>
+
+<pre class="file" data-file="venda-com-helper.js">const session = db.getMongo().startSession();
+const loja = session.getDatabase("loja");
+const ok = session.withTransaction(() =&gt; {
+  loja.produtos.updateOne({ _id: 1 }, { $inc: { estoque: -1 } });
+  loja.pedidos.insertOne({ _id: 5, cliente: "Ana", status: "pendente", itens: [ { produto: "Camiseta", qtd: 1, preco: 49.9 } ] });
+});
+print("resultado: " + ok);
+printjson(db.produtos.findOne({ _id: 1 }));
+printjson(db.pedidos.countDocuments());</pre>
+
+<pre class="term">$ mongosh --quiet loja venda-com-helper.js
+resultado: undefined
+{
+  _id: 1,
+  nome: 'Camiseta',
+  preco: 49.9,
+  estoque: 9,
+  categoria: 'roupa'
+}
+3
+</pre>
+
+<p>Funcionou: estoque 10 → 9 e a coleção de pedidos foi de 2 para 3. O <code>resultado: undefined</code> não é erro — é o valor que a função devolveu (ela não tem <code>return</code>). Se você escrever <code>return "ok"</code> no fim da função, o <code>ok</code> vira essa string.</p>
+
+<p>O que o <code>withTransaction()</code> faz por você, e que é chato de escrever à mão:</p>
+
+<ul>
+  <li>chama <code>startTransaction()</code>, executa, chama <code>commitTransaction()</code>;</li>
+  <li>se o erro tiver o rótulo <code>TransientTransactionError</code> (conflito passageiro), repete a função inteira — e a sua função precisa ser <strong>idempotente</strong> para isso ser seguro;</li>
+  <li>se o <code>commit</code> falhar com <code>UnknownTransactionCommitResult</code>, tenta o commit de novo;</li>
+  <li>em qualquer outro erro, aborta e propaga a exceção.</li>
+</ul>
+
+<p>O custo é que a sua função pode rodar mais de uma vez. Se ela manda e-mail, cobra cartão ou escreve arquivo, cuidado: a repetição duplica o efeito externo. A regra é deixar dentro da transação <strong>só</strong> o que é banco de dados — e o efeito externo depois do commit.</p>
+
+<div class="trymongosh" data-goal="outre:cliente: 'Carla'">
+<p class="try-task"><strong>Missão:</strong> refaça as duas escritas de uma venda, como a transação faria: baixe 1 do estoque da Camiseta, crie o pedido 3 da Carla e mostre esse pedido. O código abaixo só baixa o estoque.</p>
+<pre class="script" data-file="mongosh">db.produtos.updateOne({ _id: 1 }, { $inc: { estoque: -1 } })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateOne({ _id: 1 }, { $inc: { estoque: -1 } })
+db.pedidos.insertOne({ _id: 3, cliente: "Carla", status: "pendente", itens: [ { produto: "Camiseta", qtd: 1, preco: 49.9 } ] })
+db.pedidos.find({ _id: 3 })</pre>
+</div>
+
+<hr>
+
+<h2>7. O que <strong>não</strong> pode entrar numa transação</h2>
+
+<p>Transação serve para <strong>documentos</strong>. Não serve para mudar a estrutura do banco: criar índice, criar coleção, apagar coleção, alterar validação. Essas operações são de "catálogo", não de dados, e o servidor recusa com uma mensagem bem específica:</p>
+
+<pre class="file" data-file="indice-na-transacao.js">const session = db.getMongo().startSession();
+const produtos = session.getDatabase("loja").produtos;
+session.startTransaction();
+produtos.createIndex({ nome: 1 });
+session.commitTransaction();</pre>
+
+<pre class="term">$ mongosh --quiet loja indice-na-transacao.js
+MongoServerError: Cannot create new indexes on existing collection loja.produtos in a multi-document transaction.
+</pre>
+
+<p>"Cannot create new indexes on existing collection … in a multi-document transaction" = "não é possível criar índices novos numa coleção existente dentro de uma transação de vários documentos". A saída é simples: crie o índice <strong>fora</strong> da transação, antes. Vale a mesma ideia para <code>createCollection</code>, <code>drop</code> e <code>collMod</code>.</p>
+
+<p>Há também limites numéricos que você vai encontrar em produção: cada transação pode durar no máximo <strong>60 segundos</strong> por padrão, e o conjunto de operações não pode passar de 16 MB (o tamanho de uma entrada do oplog). O tempo é configurável no servidor:</p>
+
+<pre class="term">loja> db.adminCommand({ getParameter: 1, transactionLifetimeLimitSeconds: 1 })
+{
+  transactionLifetimeLimitSeconds: 60,
+  ok: 1,
+  '$clusterTime': {
+    clusterTime: Timestamp({ t: 1795648722, i: 1 }),
+    signature: {
+      hash: Binary.createFromBase64('AAAAAAAAAAAAAAAAAAAAAAAAAAA=', 0),
+      keyId: Long('0')
+    }
+  },
+  operationTime: Timestamp({ t: 1795648722, i: 1 })
+}
+</pre>
+
+<p>Se a sua transação precisa de mais de 60 segundos, o problema provavelmente não é o limite: é o desenho. Transação longa segura recursos, atrapalha outras escritas e é o tipo de coisa que vira lentidão geral às 3 da tarde.</p>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — servidor sem replica set</strong>
+<p>Você aprendeu transação e roda o exemplo no <code>mongod</code> que está sozinho na sua máquina, sem replica set. O <code>startTransaction()</code> passa, mas a primeira escrita falha:</p>
+<pre class="file" data-file="mongosh">const session = db.getMongo().startSession()
+const produtos = session.getDatabase("loja").produtos
+session.startTransaction()
+produtos.updateOne({ _id: 2 }, { $inc: { estoque: -1 } })
+session.commitTransaction()</pre>
+<pre class="out">MongoServerError: Transaction numbers are only allowed on a replica set member or mongos</pre>
+<p>"Transaction numbers are only allowed on a replica set member or mongos" = "números de transação só são permitidos num membro de replica set ou num mongos". O mecanismo interno que ordena as operações de uma transação depende do diário do replica set (o oplog). Conserto: subir o <code>mongod</code> com <code>--replSet rs0</code> e rodar <code>rs.initiate()</code> (aula <a href="replica-set.html">Replica Set</a>), ou usar um Atlas, que já nasce assim.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — duas transações na mesma ficha</strong>
+<p>Duas sessões tentam alterar o mesmo documento ao mesmo tempo. A primeira trava; a segunda recebe um conflito e precisa tentar de novo:</p>
+<pre class="file" data-file="conflito.js">const a = db.getMongo().startSession();
+const b = db.getMongo().startSession();
+a.startTransaction();
+b.startTransaction();
+a.getDatabase("loja").produtos.updateOne({ _id: 2 }, { $inc: { estoque: -1 } });
+b.getDatabase("loja").produtos.updateOne({ _id: 2 }, { $inc: { estoque: -1 } });
+a.abortTransaction();
+b.abortTransaction();</pre>
+<pre class="out">MongoServerError: Caused by :: Write conflict during plan execution and yielding is disabled. :: Please retry your operation or multi-document transaction.</pre>
+<p>"Write conflict" = conflito de escrita; "Please retry your operation" = repita a operação. Não é corrupção nem bug: é o banco protegendo a ficha que a primeira transação está usando. A solução é justamente o <code>withTransaction()</code>, que repete a transação inteira quando vê esse erro — desde que a função seja segura para rodar duas vezes.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o index fora do lugar (e a transação esquecida)</strong>
+<p>Dois erros que andam juntos na cabeça de quem começa. O primeiro é tentar criar índice dentro da transação (seção 7): <code>Cannot create new indexes on existing collection loja.produtos in a multi-document transaction.</code></p>
+<p>O segundo não dá mensagem nenhuma: você esquece o <code>session.getDatabase("loja")</code> e escreve <code>db.produtos.updateOne(...)</code> dentro da transação. Essa escrita <strong>não</strong> faz parte da transação — ela é aplicada na hora, e o <code>abort</code> depois não a desfaz. O sintoma é o pior possível: "abortei, mas o estoque mudou". Sempre confira se as coleções usadas dentro do bloco vieram da <em>sessão</em>.</p>
+</div>
+
+<hr>
+
+<h2>9. O custo de uma transação (e quando não usar)</h2>
+
+<p>Transação não é grátis. Cada uma mantém um snapshot dos dados, guarda locks dos documentos tocados e grava cada operação duas vezes (dados + oplog). Em troca, você ganha a garantia de que duas escritas viram uma. O quadro abaixo é o que decide na prática:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Custo</th><th>O que significa no dia a dia</th></tr>
+<tr><td>Locks</td><td>documentos tocados ficam reservados; outras escritas neles esperam ou falham com conflito</td></tr>
+<tr><td>Espaço no oplog</td><td>cada operação da transação ocupa uma entrada; volume alto de transações grandes incha o diário</td></tr>
+<tr><td>Tempo</td><td>mais ida e volta ao servidor que uma escrita simples; limite padrão de 60 s</td></tr>
+<tr><td>Complexidade</td><td>sessão, commit/abort, tratamento de erro e repetição — código que precisa ser testado</td></tr>
+</table>
+</div>
+
+<p>Por isso, a ordem de preferência é sempre esta: <strong>(1)</strong> um documento só, com <code>$inc</code>/<code>$push</code> — atômico e barato; <strong>(2)</strong> repensar a modelagem para que os dados relacionados fiquem juntos; <strong>(3)</strong> transação. E há casos em que transação não é a ferramenta certa de jeito nenhum: carga em massa de milhões de documentos (o custo explode), operação que depende de serviço externo (e-mail, pagamento) e relatório que só lê (uma <em>read concern</em> consistente resolve).</p>
+
+<hr>
+
+<h2>10. Formas diferentes de garantir "tudo ou nada"</h2>
+
+<pre class="file" data-file="formas.js">// 1) um documento só: atômico por natureza, sem sessão
+db.pedidos.updateOne({ _id: 1 }, { $inc: { "itens.0.qtd": 1 } })
+
+// 2) transação explícita: controle total, você fecha
+const session = db.getMongo().startSession();
+session.startTransaction();
+session.getDatabase("loja").produtos.updateOne({ _id: 2 }, { $inc: { estoque: -1 } });
+session.getDatabase("loja").pedidos.insertOne({ cliente: "Ana", status: "pendente", itens: [] });
+session.commitTransaction();
+
+// 3) withTransaction: repetição automática em conflito (o recomendado)
+const s2 = db.getMongo().startSession();
+s2.withTransaction(() =&gt; {
+  s2.getDatabase("loja").produtos.updateOne({ _id: 2 }, { $inc: { estoque: -1 } });
+});</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Caminho</th><th>Por quê</th></tr>
+<tr><td>uma ficha, vários campos</td><td>operação atômica simples</td><td>o MongoDB já garante tudo ou nada</td></tr>
+<tr><td>duas coleções, nada de especial</td><td><code>withTransaction()</code></td><td>repete sozinho em conflito</td></tr>
+<tr><td>lógica condicional (checar estoque)</td><td>transação explícita + <code>abort</code></td><td>você decide desistir</td></tr>
+<tr><td>carga de 1 milhão de documentos</td><td>lotes com <code>insertMany</code></td><td>transação não escala para volume</td></tr>
+<tr><td>pagamento com cartão</td><td>banco + <em>outbox</em>, efeito fora</td><td>serviço externo não volta atrás</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th></tr>
+<tr><td><code>db.getMongo().startSession()</code></td><td>abre uma sessão</td></tr>
+<tr><td><code>session.getDatabase("loja")</code></td><td>o banco usado pelas coleções da sessão</td></tr>
+<tr><td><code>session.startTransaction()</code></td><td>começa a transação</td></tr>
+<tr><td><code>session.commitTransaction()</code></td><td>confirma e torna tudo visível</td></tr>
+<tr><td><code>session.abortTransaction()</code></td><td>cancela e descarta tudo</td></tr>
+<tr><td><code>session.withTransaction(fn)</code></td><td>executa <code>fn</code> numa transação, repetindo em conflito</td></tr>
+<tr><td><code>session.endSession()</code></td><td>fecha a sessão (libera recursos)</td></tr>
+<tr><td><code>db.adminCommand({ getParameter: 1, transactionLifetimeLimitSeconds: 1 })</code></td><td>mostra o limite de duração (padrão 60 s)</td></tr>
+<tr><td><code>startSession().getDatabase(...).produtos</code></td><td>a forma correta de usar as coleções dentro da transação</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Uma transação serve para quê?</p><label><input type="radio" name="q1"> deixar o banco mais rápido</label><label><input type="radio" name="q1"> criar índices em várias coleções ao mesmo tempo</label><label><input type="radio" name="q1"> garantir que várias escritas entrem juntas ou nenhuma entre</label><label><input type="radio" name="q1"> fazer backup sem parar o servidor</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que o <code>abortTransaction()</code> faz?</p><label><input type="radio" name="q2"> grava só as escritas que deram certo</label><label><input type="radio" name="q2"> descarta todas as escritas da transação</label><label><input type="radio" name="q2"> apaga a coleção</label><label><input type="radio" name="q2"> repete a transação automaticamente</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. O que é preciso para usar transações?</p><label><input type="radio" name="q3"> um índice único em cada coleção</label><label><input type="radio" name="q3"> o servidor desligado durante a escrita</label><label><input type="radio" name="q3"> nada, funciona em qualquer <code>mongod</code></label><label><input type="radio" name="q3"> um replica set (ou um mongos/Atlas)</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">session.startTransaction()<br>produtos.updateOne({ _id: 2 }, { $inc: { estoque: -1 } })<br>session.<input data-answer="commitTransaction">()</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Uma escrita em <strong>um documento</strong> já é atômica; transação é para quando as escritas precisam estar em lugares diferentes.</li>
+  <li>A transação mora numa <strong>sessão</strong>: <code>startSession()</code>, <code>getDatabase()</code>, <code>startTransaction()</code>, e no fim <code>commit</code> ou <code>abort</code>.</li>
+  <li>Antes do commit nada é visível por fora — é o <strong>isolamento</strong>; depois do commit tudo aparece junto.</li>
+  <li><code>withTransaction()</code> é o caminho recomendado: repete a transação em conflito e trata o commit incerto.</li>
+  <li>Criar índice, coleção ou validação <strong>não</strong> entra em transação; o servidor recusa com <code>Cannot create new indexes…</code>.</li>
+  <li>Transação exige <strong>replica set</strong> ou mongos; sem isso, o erro é <code>Transaction numbers are only allowed on a replica set member or mongos</code>.</li>
+  <li>Conflito entre duas transações aparece como <code>WriteConflict</code> e pede repetição — não é corrupção.</li>
+  <li>Limite padrão de 60 segundos e 16 MB por transação; o custo é lock, oplog e complexidade.</li>
+  <li>Antes de transacionar, pergunte se os dados não poderiam morar no mesmo documento.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

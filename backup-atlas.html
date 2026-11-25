@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backup no MongoDB Atlas — snapshots e restauração | Guia MongoDB</title>
+<meta name="description" content="Como funciona o backup no MongoDB Atlas: snapshot agendado, restauração pontual (PITR), string de conexão, o que o plano grátis não tem e o backup com mongodump como plano B.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Backup no <span class="hl">Atlas</span></h1>
+
+<p class="intro">Até agora a <strong>Ana</strong> fazia backup como quem guarda dinheiro na caixa de sapato: rodava o <code>mongodump</code> à mão, numa pasta do próprio notebook, e torcia para lembrar. O MongoDB <strong>Atlas</strong> é o MongoDB hospedado pela MongoDB — o servidor fica na nuvem e alguém cuida do disco, do ar-condicionado e da réplica. Lá, o backup deixa de ser uma pasta e vira um <strong>serviço</strong>: uma foto tirada de tempos em tempos ou um diário que permite voltar a um segundo exato de ontem. Esta aula mostra o que o Atlas faz sozinho, o que ele <em>não</em> faz no plano grátis e como montar o plano B quando o plano A não existe.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que muda quando o banco não está na sua máquina.</li>
+  <li>Por que todo cluster do Atlas é, por dentro, um <em>replica set</em>.</li>
+  <li>A diferença entre snapshot agendado e backup contínuo com restauração pontual (PITR).</li>
+  <li>O que o plano gratuito <strong>não</strong> inclui — e o que fazer em vez disso.</li>
+  <li>Como restaurar: no mesmo cluster ou num cluster novo, e por que o novo é quase sempre melhor.</li>
+  <li>A anatomia da string de conexão <code>mongodb+srv://…</code>, pedaço por pedaço.</li>
+  <li>Por que a lista de IPs permitidos é a causa número 1 de "não conecta".</li>
+  <li>Fazer o seu próprio backup com <code>mongodump</code> apontando para o Atlas.</li>
+  <li>Os erros reais: autenticação recusada, endereço que não existe e restauração em cima de dados vivos.</li>
+  <li>Um roteiro de conferência para depois de qualquer restauração.</li>
+</ul>
+</div>
+
+<div class="note">
+<strong>Como ler as saídas desta aula</strong>
+<p>O Atlas é um serviço web e depende de internet: as telas dele não são reproduzíveis aqui e <strong>mudam com o tempo</strong>. Onde o texto descreve menus e botões, leia como <em>roteiro</em>, não como captura de tela. Já as saídas em <code>pre.term</code> são reais, colhidas num MongoDB 8.0.4 na máquina fictícia da Ana (<code>ana@notebook</code>, fuso <code>America/Sao_Paulo</code>): um servidor em replica set, um servidor com autenticação ligada e as ferramentas 100.12.0 — a mesma configuração que o Atlas usa por dentro.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: o cofre do banco e a caixa de sapato</h2>
+
+<p>Guardar dinheiro em casa tem duas virtudes: é barato e você decide tudo. Tem um defeito: se a casa pegar fogo, o dinheiro vai junto. O cofre do banco custa uma mensalidade, mas tem horário, tem procedimento e tem uma segunda agência que guarda a cópia. Backup de banco de dados é a mesma escolha.</p>
+
+<p>Na máquina da Ana, o backup é a caixa de sapato: ela roda o <code>mongodump</code>, a pasta fica no mesmo disco do banco, e a rotina depende de ela lembrar. No Atlas, o backup é o cofre: o provedor tira fotos automáticas, guarda por um tempo definido e deixa você voltar a um momento específico com alguns cliques. O que <strong>não</strong> muda é a responsabilidade: quem decide se o backup existe, de quanto em quanto tempo e se ele já foi testado continua sendo você.</p>
+
+<p>E tem um terceiro caminho, que muita gente esquece: o Atlas também aceita <code>mongodump</code>. Ou seja, dá para ter o cofre <em>e</em> a caixa de sapato, com uma cópia sua fora da nuvem. Guarde essa ideia — ela vale ouro no plano gratuito.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No cofre do banco</th><th>No Atlas</th></tr>
+<tr><td>O cofre trancado e vigiado</td><td>O cluster gerenciado, com disco replicado</td></tr>
+<tr><td>O extrato do que entrou e saiu</td><td>O <strong>oplog</strong>, que permite voltar a um instante</td></tr>
+<tr><td>A foto do saldo no fim do dia</td><td>O <strong>snapshot</strong> agendado</td></tr>
+<tr><td>O gerente que abre a porta no domingo</td><td>O botão "Restore" no painel, a qualquer hora</td></tr>
+<tr><td>A segunda agência com a cópia</td><td>Restaurar num <strong>cluster novo</strong>, sem tocar no que está no ar</td></tr>
+<tr><td>Você conferindo o extrato</td><td>Você contando os documentos depois do restore</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Por dentro, o Atlas é um replica set</h2>
+
+<p>Quando você cria um cluster no Atlas, não recebe "um servidor": recebe um grupo de três servidores que mantêm a mesma cópia dos dados e elegem um deles como <strong>primário</strong> — quem aceita escrita. Os outros dois são <strong>secundários</strong>; se o primário cair, um deles assume em segundos. Esse arranjo se chama <em>replica set</em> (aula <a href="replica-set.html">Replica Set</a>) e é o motivo de o backup do Atlas ser tão poderoso: com réplicas, dá para tirar uma foto <strong>sem parar</strong> o banco.</p>
+
+<p>Você pode confirmar isso do seu lado, no <code>mongosh</code>, com o comando <code>rs.status()</code>. A saída abaixo é de um replica set de um nó só (o do notebook da Ana), reduzida aos campos que importam com um pequeno script — no Atlas você veria três membros, mas a ideia é idêntica:</p>
+
+<pre class="file" data-file="mongosh">var s = rs.status()
+({ set: s.set, myState: s.myState, members: s.members.map(m =&gt; ({ name: m.name, stateStr: m.stateStr })) })</pre>
+
+<pre class="term">loja> db.hello().setName
+'rs0'
+loja> var s = rs.status()
+loja> ({ set: s.set, myState: s.myState, members: s.members.map(m =&gt; ({ name: m.name, stateStr: m.stateStr })) })
+{
+  set: 'rs0',
+  myState: 1,
+  members: [ { name: '127.0.0.1:27018', stateStr: 'PRIMARY' } ]
+}
+</pre>
+
+<p><code>setName: 'rs0'</code> é o nome do conjunto; <code>myState: 1</code> significa "sou o primário" (2 seria secundário); <code>stateStr</code> traduz esse número em palavra. No Atlas, o nome do conjunto é gerado pelo serviço e o endereço não é um IP, e sim um nome de DNS — é por isso que a string de conexão de lá começa com <code>mongodb+srv://</code>.</p>
+
+<div class="tip">
+<strong>Sem replica set, sem PITR</strong>
+<p>O backup contínuo do Atlas só existe porque o servidor mantém o <strong>oplog</strong> (o diário de todas as escritas). Um <code>mongod</code> rodando sozinho, sem replica set, não tem esse diário — e é por isso que a aula de <a href="transacoes.html">Transações</a> também exige um replica set. Uma configuração serve para as duas coisas.</p>
+</div>
+
+<hr>
+
+<h2>3. Os dois tipos de backup do Atlas</h2>
+
+<p>O Atlas oferece dois serviços que costumam ser confundidos. Entender a diferença é o que permite escolher (e responder à pergunta "de quanto em quanto tempo eu posso perder dado?").</p>
+
+<p><strong>Snapshot agendado</strong> é a foto. De tempos em tempos, o serviço tira uma cópia consistente do cluster inteiro e guarda. Se algo der errado, você restaura <em>a foto</em> — ou seja, volta ao momento em que a foto foi tirada. O que aconteceu entre a última foto e o desastre se perde.</p>
+
+<p><strong>Backup contínuo com PITR</strong> é o filme. Além das fotos, o serviço guarda o diário de escritas. Na hora de restaurar, você escolhe não só o dia, mas o <em>segundo</em> — 14h32min07s, por exemplo, imediatamente antes do <code>deleteMany()</code> errado. PITR quer dizer <em>point-in-time recovery</em>, "recuperação em um ponto no tempo".</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Snapshot agendado</th><th>Contínuo com PITR</th></tr>
+<tr><td>O que guarda</td><td>fotos do cluster, de tempos em tempos</td><td>fotos + diário de escritas (oplog)</td></tr>
+<tr><td>Volta para</td><td>o instante de uma foto</td><td>qualquer segundo dentro da janela</td></tr>
+<tr><td>Perda máxima típica</td><td>o intervalo entre fotos</td><td>segundos</td></tr>
+<tr><td>Custo</td><td>armazenamento das fotos</td><td>armazenamento + retenção do diário (mais caro)</td></tr>
+<tr><td>Disponível em</td><td>clusters dedicados</td><td>clusters dedicados, com a opção ligada</td></tr>
+<tr><td>Bom para</td><td>"o disco corrompeu", "sumiu uma coleção"</td><td>"apaguei a linha errada às 14h31"</td></tr>
+</table>
+</div>
+
+<p>Os dois são <strong>serviços pagos</strong> e ficam nos clusters dedicados (as faixas M10 em diante). No plano gratuito (M0) e nos compartilhados, o backup em nuvem <strong>não existe</strong> — a própria documentação do Atlas diz isso. Isso não é crueldade: é o motivo pelo qual a seção 7 desta aula existe.</p>
+
+<div class="note">
+<strong>O que a tela mostra (roteiro, não captura)</strong>
+<p>No painel do Atlas, dentro do cluster, existe uma aba de <em>Backup</em>. Nela ficam a agenda de snapshots (frequência e retenção), o botão de restaurar e, quando ligado, o backup contínuo. Os nomes exatos dos menus mudam de tempos em tempos; a lógica não: <em>agenda</em>, <em>retenção</em>, <em>restaurar</em>.</p>
+</div>
+
+<hr>
+
+<h2>4. Restaurar: no mesmo cluster ou num cluster novo?</h2>
+
+<p>Quando você manda restaurar um snapshot, o Atlas oferece dois destinos. A escolha parece técnica e é, na verdade, a decisão mais importante do processo.</p>
+
+<p><strong>No mesmo cluster</strong> é o caminho do desespero: o cluster é derrubado, os dados atuais são substituídos pelos da foto e tudo volta como estava naquele momento. É rápido, é simples e é <strong>destrutivo</strong>: o que não estava na foto não existe mais — inclusive a coleção que você criou depois.</p>
+
+<p><strong>Num cluster novo</strong> é o caminho adulto: o Atlas cria outro cluster, restaura a foto lá e deixa você olhar com calma. Você compara, copia o que precisa (<code>mongodump</code> de um lado, <code>mongorestore</code> do outro) e só então decide o que fazer com o banco de produção. Custa mais (dois clusters rodando ao mesmo tempo) e demora mais — e é o que você deve fazer sempre que houver dúvida.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>No mesmo cluster</th><th>Num cluster novo</th></tr>
+<tr><td>O banco atual</td><td>substituído</td><td>intacto</td></tr>
+<tr><td>Dá para comparar antes</td><td>não</td><td>sim</td></tr>
+<tr><td>Tempo até voltar ao ar</td><td>menor</td><td>maior (cria o cluster, restaura, ajusta a conexão)</td></tr>
+<tr><td>Custo extra</td><td>nenhum</td><td>um cluster a mais, por algumas horas</td></tr>
+<tr><td>Risco de piorar</td><td>alto</td><td>baixo</td></tr>
+<tr><td>Use quando</td><td>não há dúvida e não há o que salvar</td><td>sempre que houver dúvida</td></tr>
+</table>
+</div>
+
+<p>Depois de restaurar num cluster novo, a aplicação continua apontando para o cluster antigo. Para "voltar", você troca a string de conexão da aplicação (ou faz o caminho inverso, com <code>mongodump</code> do cluster novo e <code>mongorestore</code> no antigo). Esse cuidado parece burocracia até o dia em que o restore "bom" estava errado e o banco antigo já foi sobrescrito.</p>
+
+<hr>
+
+<h2>5. A anatomia da string de conexão</h2>
+
+<p>Tudo o que você faz com o Atlas — <code>mongosh</code>, <code>mongodump</code>, a aplicação em Node — começa com uma <strong>string de conexão</strong>. Ela tem sempre o mesmo desenho, e cada pedaço tem um papel.</p>
+
+<pre class="file" data-file="terminal">mongosh "mongodb+srv://ana:camiseta123@loja.x1y2z.mongodb.net/loja?retryWrites=true&amp;w=majority"</pre>
+
+<dl class="anatomy">
+  <dt>mongodb+srv://</dt><dd>o <strong>protocolo com descoberta automática</strong>. Com <code>+srv</code>, o driver consulta um registro DNS do cluster e descobre sozinho os três servidores. É por isso que você não vê IP nem porta na string do Atlas. Sem <code>+srv</code>, você teria de escrever <code>host1:27017,host2:27017,host3:27017</code>.</dd>
+  <dt>ana:camiseta123</dt><dd><strong>usuário e senha</strong> do banco (não são os da sua conta do site do Atlas; são os de um usuário de banco criado no painel). A senha vai na URL: se tiver <code>@</code>, <code>:</code> ou <code>/</code>, precisa ser codificada (<code>@</code> vira <code>%40</code>).</dd>
+  <dt>@loja.x1y2z.mongodb.net</dt><dd>o <strong>endereço do cluster</strong>. O pedaço antes do ponto é o nome que você deu; o resto é do serviço.</dd>
+  <dt>/loja</dt><dd>o <strong>banco padrão</strong> da conexão: é nele que o <code>mongosh</code> cai e é o banco que o <code>mongodump</code> usa quando você não diz outro.</dd>
+  <dt>?retryWrites=true</dt><dd>uma <strong>opção</strong>. Esta manda o driver repetir uma escrita que falhou por problema de rede. Vem ligada por padrão nas strings do Atlas.</dd>
+  <dt>&amp;w=majority</dt><dd>outra opção, separada por <code>&amp;</code>: só considera a escrita concluída quando a <strong>maioria</strong> das réplicas gravou (assunto da aula <a href="write-concern.html">Write Concern</a>). É o que evita perder dado numa troca de primário.</dd>
+</dl>
+
+<pre class="term">$ mongosh "mongodb://ana:camiseta123@127.0.0.1:27019/loja?authSource=admin" --eval 'db.usuarios.countDocuments()'
+3
+$ mongosh "mongodb://ana:errada@127.0.0.1:27019/loja?authSource=admin" --eval 'db.usuarios.countDocuments()'
+MongoServerError: Authentication failed.
+</pre>
+
+<p>A segunda linha é o erro mais comum de quem está começando no Atlas: <code>MongoServerError: Authentication failed.</code> — "falha de autenticação", e nada mais. Ele <strong>não</strong> diz se o usuário não existe ou se a senha está errada (de propósito: contar isso ajudaria quem está tentando invadir). Confira três coisas: o usuário foi criado no <em>cluster certo</em>? a senha está codificada na URL? o banco de autenticação (<code>authSource</code>) é o correto?</p>
+
+<div class="note">
+<strong>A lista de IPs permitidos: o erro que não parece erro</strong>
+<p>O Atlas só aceita conexões de endereços cadastrados na <em>IP Access List</em> do projeto. Se o seu IP não está lá, a conexão não é recusada com uma mensagem clara: ela fica tentando até estourar o tempo, e você vê um <code>server selection timeout</code> parecido com o da aula de <code>mongodump</code>. Antes de suspeitar da senha, confira a lista — e nunca use <code>0.0.0.0/0</code> ("qualquer um") em produção.</p>
+</div>
+
+<hr>
+
+<h2>6. O backup contínuo e o diário de escritas</h2>
+
+<p>Para entender o PITR, vale olhar o diário por dentro. O <strong>oplog</strong> é uma coleção especial, <code>local.oplog.rs</code>, onde cada escrita é anotada com um carimbo de tempo. É dele que as réplicas se alimentam e é dele que o backup contínuo tira a possibilidade de voltar a um segundo.</p>
+
+<pre class="file" data-file="mongosh">db.getSiblingDB("local").oplog.rs.countDocuments()</pre>
+
+<pre class="term">loja> db.getSiblingDB("local").oplog.rs.countDocuments()
+237
+loja> var o = db.getSiblingDB("local").oplog.rs
+loja> ({ primeiro: o.find().sort({ $natural: 1 }).limit(1).next().ts,
+...      ultimo:   o.find().sort({ $natural: -1 }).limit(1).next().ts })
+{
+  primeiro: Timestamp({ t: 1795647924, i: 1 }),
+  ultimo: Timestamp({ t: 1795648595, i: 1 })
+}
+</pre>
+
+<p>Duzentas e trinta e sete operações num servidor quase parado, desde a primeira anotação (<code>1795647924</code>) até a última (<code>1795648595</code>). Esses números são <em>segundos desde 1970</em>: a diferença entre eles é a janela do diário — aqui, pouco mais de 11 minutos. No Atlas, essa janela é mantida pelo tempo que você contratou (a padrão costuma ser de 24 horas) e é ela que define "até onde eu consigo voltar".</p>
+
+<p>O custo é direto: quanto maior a janela, mais disco o diário ocupa e mais caro o backup fica. Uma janela de 24 horas cobre "o deploy de ontem à noite"; uma de 7 dias cobre "o problema que ninguém percebeu na sexta". Você escolhe o tamanho do arrependimento que quer poder desfazer.</p>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\s*\{\s*vip out:1">
+<p class="try-task"><strong>Missão:</strong> o snapshot voltou e a Ana quer conferir um número que ela conhece: só <strong>um</strong> usuário é <code>vip</code>. O código abaixo conta todos: acrescente o filtro e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments({ vip: true })</pre>
+</div>
+
+<hr>
+
+<h2>7. O plano B: <code>mongodump</code> apontando para o Atlas</h2>
+
+<p>No plano gratuito não há backup em nuvem, e mesmo nos planos pagos existe uma boa razão para ter uma cópia sua: independência. Se a conta do Atlas for suspensa, se o cartão falhar, se você quiser os dados na sua máquina — o <code>mongodump</code> funciona igual, só muda o endereço.</p>
+
+<pre class="file" data-file="terminal">mongodump --uri="mongodb+srv://ana:camiseta123@loja.x1y2z.mongodb.net/loja" --gzip --archive=atlas-2026-11-25.archive</pre>
+
+<dl class="anatomy">
+  <dt>--uri="mongodb+srv://…"</dt><dd>a <strong>mesma string</strong> que você usa no <code>mongosh</code>, com usuário, senha e o banco no fim. O <code>mongodump</code> aceita <code>+srv</code> e descobre o cluster sozinho.</dd>
+  <dt>--gzip</dt><dd>comprime: a nuvem cobra por tráfego de saída em alguns casos, e o arquivo menor viaja mais rápido.</dd>
+  <dt>--archive</dt><dd>um arquivo só, pronto para ir para outro disco ou outro serviço de armazenamento. Sem ele, sairia uma pasta com um <code>.bson</code> por coleção.</dd>
+</dl>
+
+<p>Aqui está a mesma operação, rodada contra um servidor com autenticação ligada — a forma é idêntica à do Atlas, só o endereço é local:</p>
+
+<pre class="term">$ mongodump --uri="mongodb://ana:camiseta123@127.0.0.1:27019/loja?authSource=admin" --out=bk-auth
+2026-11-25T20:15:50.834-0300	writing loja.usuarios to bk-auth/loja/usuarios.bson
+2026-11-25T20:15:50.837-0300	writing loja.pedidos to bk-auth/loja/pedidos.bson
+2026-11-25T20:15:50.847-0300	writing loja.produtos to bk-auth/loja/produtos.bson
+2026-11-25T20:15:50.856-0300	done dumping loja.usuarios (3 documents)
+2026-11-25T20:15:50.863-0300	done dumping loja.produtos (3 documents)
+2026-11-25T20:15:50.863-0300	done dumping loja.pedidos (2 documents)
+</pre>
+
+<p>Repare que o log <strong>não</strong> mostra usuário nem senha. Ele mostra o caminho dos arquivos e a contagem. Guarde isso: o backup em si não é sigiloso por si só, mas a <strong>string de conexão é</strong> — quem tem usuário e senha entra no seu banco. Nunca deixe a string num script versionado no Git; use variável de ambiente (assunto do nível 3).</p>
+
+<p>Para conferir que o arquivo presta, restaure num banco local com outro nome — o ensaio da aula <a href="mongorestore.html">mongorestore</a>:</p>
+
+<pre class="term">$ mongorestore --uri="mongodb://127.0.0.1:27017" --nsFrom='loja.*' --nsTo='loja_teste.*' bk-auth
+2026-11-25T20:06:36.438-0300	preparing collections to restore from
+… (as linhas de metadados e restauração) …
+2026-11-25T20:06:36.539-0300	8 document(s) restored successfully. 0 document(s) failed to restore.
+</pre>
+
+<div class="trymongosh" data-goal="outre:unique: true">
+<p class="try-task"><strong>Missão:</strong> depois de restaurar, a Ana quer garantir que ninguém cadastre o mesmo nome duas vezes. Crie um índice <strong>único</strong> no campo <code>nome</code> e liste os índices para ver a marca <code>unique: true</code>. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.getIndexes()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ nome: 1 }, { unique: true })
+db.usuarios.getIndexes()</pre>
+</div>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — a senha errada (e a mensagem que não ajuda)</strong>
+<p>Você colou a string do painel e trocou uma letra da senha. O <code>mongosh</code> responde com uma linha seca:</p>
+<pre class="file" data-file="terminal">mongosh "mongodb://ana:errada@127.0.0.1:27019/loja?authSource=admin" --eval 'db.usuarios.countDocuments()'</pre>
+<pre class="out">MongoServerError: Authentication failed.</pre>
+<p>Com o <code>mongodump</code>, a mesma falha vem com mais detalhe:</p>
+<pre class="out">2026-11-25T20:15:50.753-0300	Failed: can't create session: failed to connect to mongodb://ana:errada@127.0.0.1:27019/loja?authSource=admin: connection() error occurred during connection handshake: auth error: unable to authenticate using mechanism "SCRAM-SHA-256": (AuthenticationFailed) Authentication failed.</pre>
+<p>"during connection handshake" = "durante o aperto de mão da conexão"; "unable to authenticate using mechanism SCRAM-SHA-256" = "não consegui autenticar com o mecanismo SCRAM-SHA-256" (o método de senha do MongoDB). Não é rede, não é firewall: é usuário/senha. Confira também se o usuário foi criado no projeto certo do Atlas — quem tem dois projetos costuma criar o usuário em um e conectar no outro.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o cluster que não existe (ou o DNS que não responde)</strong>
+<p>Um caractere a mais no nome do cluster e o endereço deixa de existir. O cliente reclama antes mesmo de tentar:</p>
+<pre class="file" data-file="terminal">mongosh "mongodb://cluster-inexistente.mongodb.net:27017/loja" --eval '1'</pre>
+<pre class="out">MongoNetworkError: getaddrinfo ENOTFOUND cluster-inexistente.mongodb.net</pre>
+<p><code>ENOTFOUND</code> é o código do sistema para "não achei esse nome". Pode ser nome errado, pode ser que o cluster esteja pausado (no plano gratuito ele pausa sozinho depois de um tempo sem uso) ou pode ser a rede do lugar onde você está bloqueando DNS. Teste o mesmo nome com <code>ping</code> — se nem o sistema acha, o problema não é o MongoDB.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — restaurar por cima do banco que está no ar</strong>
+<p>Você restaurou o backup "no mesmo cluster" e depois rodou o restore de novo, sem apagar. O resultado é aquele festival de chaves duplicadas:</p>
+<pre class="out">2026-11-25T20:06:39.322-0300	restoring to existing collection loja_restauro.usuarios without dropping
+2026-11-25T20:06:39.335-0300	continuing through error: E11000 duplicate key error collection: loja_restauro.usuarios index: _id_ dup key: { _id: 1 }
+2026-11-25T20:06:39.346-0300	0 document(s) restored successfully. 8 document(s) failed to restore.</pre>
+<p>O mesmo vale para o caminho Atlas → máquina: se a coleção local já tem os documentos, insira com <code>--drop</code> (apaga antes) ou num banco separado com <code>--nsTo</code>. Nunca "restaure por cima" sem saber exatamente o que está apagando.</p>
+</div>
+
+<hr>
+
+<h2>9. O roteiro de conferência depois do restore</h2>
+
+<p>Restaurar é metade do trabalho. A outra metade é provar que deu certo — e isso não é olhar a tela e achar bonito. É contar.</p>
+
+<ol>
+  <li><strong>Conte as coleções</strong>: <code>db.getCollectionNames()</code> tem de listar o mesmo conjunto de antes.</li>
+  <li><strong>Conte os documentos</strong> das coleções principais: <code>db.usuarios.countDocuments()</code>, <code>db.produtos.countDocuments()</code>. Compare com o número que você anotou (ou com o log do restore).</li>
+  <li><strong>Abra um documento conhecido</strong>: <code>db.usuarios.findOne({ _id: 1 })</code>. Os campos e valores têm de ser os de antes.</li>
+  <li><strong>Confira os índices</strong>: <code>db.usuarios.getIndexes()</code> precisa mostrar os índices únicos, que são regra de negócio disfarçada de detalhe técnico.</li>
+  <li><strong>Rode a consulta do negócio</strong>: o relatório do contador, a lista de pedidos pendentes. Se o número bate, o dado está bom.</li>
+  <li><strong>Apague o cluster ou banco de teste</strong> no fim, para não pagar por ele.</li>
+</ol>
+
+<pre class="file" data-file="mongosh">db.getCollectionNames()
+db.usuarios.countDocuments()
+db.usuarios.findOne({ _id: 1 })
+db.usuarios.getIndexes()</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Depois do restore, confira</th><th>Comando</th><th>Sinal de problema</th></tr>
+<tr><td>as coleções</td><td><code>db.getCollectionNames()</code></td><td>falta alguma que existia</td></tr>
+<tr><td>a quantidade de documentos</td><td><code>countDocuments()</code></td><td>número menor do que o esperado</td></tr>
+<tr><td>um documento específico</td><td><code>findOne({ _id: … })</code></td><td>campos faltando ou valores estranhos</td></tr>
+<tr><td>os índices</td><td><code>getIndexes()</code></td><td>índice único ausente</td></tr>
+<tr><td>o horário</td><td>log do restore / painel</td><td>restaurou a foto errada</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de proteger os dados no Atlas</h2>
+
+<p>Não existe uma única resposta certa: existe a combinação que cabe no seu bolso e no seu risco. As cinco opções abaixo são as que aparecem na prática.</p>
+
+<pre class="file" data-file="formas.sh"># 1) backup em nuvem do próprio Atlas (snapshot + PITR) — clusters dedicados
+#    ligado no painel: Backup → agendamento e retenção
+
+# 2) cópia sua, com as ferramentas do MongoDB (funciona em qualquer plano)
+mongodump --uri="mongodb+srv://ana:senha@loja.x1y2z.mongodb.net/loja" --gzip --archive=atlas-2026-11-25.archive
+
+# 3) exportar só o essencial, em texto, para o contador
+mongoexport --uri="mongodb+srv://ana:senha@loja.x1y2z.mongodb.net/loja" --collection=produtos --type=csv --fields=nome,preco --out=produtos.csv
+
+# 4) restaurar num banco separado para conferir antes
+mongorestore --uri="mongodb://127.0.0.1:27017" --nsFrom='loja.*' --nsTo='loja_teste.*' atlas-2026-11-25.archive --gzip --archive</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção</th><th>Protege de</th><th>Não protege de</th></tr>
+<tr><td>Snapshot + PITR do Atlas</td><td>erro humano, corrupção, queda do cluster</td><td>conta suspensa, cancelamento, saída do provedor</td></tr>
+<tr><td><code>mongodump</code> seu, fora da nuvem</td><td>perda da conta, migração, auditoria</td><td>esquecimento (se for manual)</td></tr>
+<tr><td><code>mongoexport</code> em CSV</td><td>entrega de dados a pessoas</td><td>restauração (não tem índices nem tipos)</td></tr>
+<tr><td>Cluster novo restaurado</td><td>restaurar a foto errada em produção</td><td>custo de dois clusters por algumas horas</td></tr>
+<tr><td>Snapshot do provedor de VPS</td><td>máquina inteira</td><td>consistência do banco em execução</td></tr>
+</table>
+</div>
+
+<p>O custo escondido de qualquer opção é o <strong>teste</strong>. Um snapshot no Atlas que nunca foi restaurado é tão incerto quanto a pasta no notebook da Ana. A diferença é que o do Atlas você testa em minutos, num cluster novo, sem risco — e apaga depois.</p>
+
+<div class="trymongosh" data-goal="outre:\[\s*'Rio de Janeiro', 'São Paulo'\s*\]">
+<p class="try-task"><strong>Missão:</strong> antes de exportar o backup, a Ana quer a lista das cidades atendidas, sem repetição. O código abaixo lista os <em>nomes</em>: troque para as cidades e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.distinct("nome")</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.distinct("cidade")</pre>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Termo ou opção</th><th>O que é</th></tr>
+<tr><td>cluster</td><td>o grupo de servidores gerenciado que hospeda o seu banco</td></tr>
+<tr><td>snapshot</td><td>foto consistente do cluster, guardada por um período</td></tr>
+<tr><td>PITR</td><td>restauração a qualquer segundo dentro da janela do diário</td></tr>
+<tr><td>janela de retenção</td><td>por quanto tempo as fotos e o diário ficam disponíveis</td></tr>
+<tr><td><code>mongodb+srv://</code></td><td>protocolo com descoberta automática dos servidores por DNS</td></tr>
+<tr><td><code>authSource</code></td><td>o banco onde o usuário foi criado (no Atlas, normalmente <code>admin</code>)</td></tr>
+<tr><td>IP Access List</td><td>lista de endereços autorizados a conectar; fora dela, a conexão expira</td></tr>
+<tr><td><code>--gzip --archive</code></td><td>backup comprimido num arquivo único, para levar para fora</td></tr>
+<tr><td><code>--nsFrom/--nsTo</code></td><td>restaurar trocando o nome do banco (ensaio sem risco)</td></tr>
+<tr><td><code>rs.status()</code></td><td>mostra o replica set: quem é primário, quem é secundário</td></tr>
+<tr><td>M0</td><td>faixa gratuita: sem backup em nuvem; use <code>mongodump</code></td></tr>
+<tr><td>M10+</td><td>faixas dedicadas: snapshot e PITR disponíveis (pagos)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual é a vantagem do backup contínuo com PITR sobre o snapshot agendado?</p><label><input type="radio" name="q1"> é mais barato</label><label><input type="radio" name="q1"> permite voltar a um segundo exato, e não só ao momento de uma foto</label><label><input type="radio" name="q1"> dispensa a lista de IPs</label><label><input type="radio" name="q1"> funciona em qualquer plano, inclusive no M0</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que a mensagem <code>MongoServerError: Authentication failed.</code> costuma indicar?</p><label><input type="radio" name="q2"> o cluster está pausado</label><label><input type="radio" name="q2"> o DNS não resolve o nome</label><label><input type="radio" name="q2"> usuário ou senha errados na string de conexão</label><label><input type="radio" name="q2"> o banco não existe</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Por que restaurar num cluster novo é mais seguro do que restaurar no mesmo cluster?</p><label><input type="radio" name="q3"> porque o cluster atual fica intacto e dá para comparar antes de decidir</label><label><input type="radio" name="q3"> porque o restore no mesmo cluster não funciona</label><label><input type="radio" name="q3"> porque o cluster novo é sempre mais barato</label><label><input type="radio" name="q3"> porque dispensa conferir os dados</label></div>
+
+<div class="exercise"><h2>Complete o comando</h2><div class="ex-code">mongodump --uri="mongodb+srv://ana:senha@loja.x1y2z.mongodb.net/loja" --<input data-answer="gzip"> --archive=atlas-2026-11-25.archive</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Todo cluster do Atlas é um <strong>replica set</strong> gerenciado: é isso que permite tirar fotos sem parar o banco.</li>
+  <li><strong>Snapshot agendado</strong> volta ao instante da foto; <strong>PITR</strong> volta a qualquer segundo dentro da janela do diário (oplog).</li>
+  <li>Backup em nuvem é recurso de cluster <strong>dedicado</strong>; no M0 (grátis) não existe — o plano B é <code>mongodump</code> apontando para o Atlas.</li>
+  <li>Restaurar no mesmo cluster é destrutivo; restaurar num cluster novo deixa o banco no ar e permite comparar.</li>
+  <li>A string <code>mongodb+srv://usuário:senha@cluster/banco?opções</code> é o endereço, a identidade e o comportamento da conexão numa linha só.</li>
+  <li>Fora da <strong>IP Access List</strong>, a conexão expira com <code>server selection timeout</code> — não com "acesso negado".</li>
+  <li>Senha errada dá <code>Authentication failed</code>; nome errado dá <code>ENOTFOUND</code>; restore sobre dado vivo dá <code>E11000</code>.</li>
+  <li>Backup só conta depois de um ensaio: contar coleções, contar documentos, abrir um <code>_id</code> conhecido e conferir os índices.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
