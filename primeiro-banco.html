@@ -213,6 +213,11 @@ Loja> use loja
 switched to db loja
 loja> </pre>
 
+<p>O ponto e a barra também não entram. Se você tentar <code>use loja.2024</code>, o shell recusa na hora:</p>
+
+<pre class="term">loja> use loja.2024
+Uncaught MongoshInvalidInputError: [COMMON-10001] Invalid database name: loja.2024</pre>
+
 <p>Duas linhas acima, dois bancos. O <code>Loja</code> que a Ana criou sem querer é um banco separado, vazio, com a mesma ideia no nome. Se ela guardar fichas nos dois, vai ter dois arquivos pela metade. É por isso que a maioria dos projetos usa nomes minúsculos, curtos e sem acento: <code>loja</code>, <code>estoque</code>, <code>blog</code>, <code>api_producao</code>.</p>
 
 <div class="table-wrap">
@@ -222,7 +227,7 @@ loja> </pre>
 <tr><td><code>Loja</code></td><td>sim, mas é outro banco</td><td>maiúscula cria um banco diferente de <code>loja</code></td></tr>
 <tr><td><code>minha loja</code></td><td>não</td><td>o espaço corta o nome: o shell usa <code>minha</code></td></tr>
 <tr><td><code>"loja"</code></td><td>não</td><td>aspas fazem parte do nome e o shell recusa</td></tr>
-<tr><td><code>loja.2024</code></td><td>evite</td><td>o ponto é separador interno do MongoDB</td></tr>
+<tr><td><code>loja.2024</code></td><td>não</td><td>ponto e barra são recusados: <code>Invalid database name</code></td></tr>
 <tr><td><code>loja_producao</code></td><td>sim</td><td>sublinhado é aceito e ajuda a separar palavras</td></tr>
 </table>
 </div>
