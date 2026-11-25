@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agregação rápida no MongoDB — ordem dos estágios e memória | Guia MongoDB</title>
-<meta name="description" content="Agregação rápida no MongoDB: $match na frente, $limit antes do $sort, índice no primeiro estágio, o teto de 100 MB e allowDiskUse, e o $lookup que precisa de índice — com tempos reais.">
+<meta name="description" content="Agregação rápida no MongoDB: $match na frente, $limit antes do $sort, índice no primeiro estágio, o teto de 100 MB, allowDiskUse e o $lookup que precisa de índice.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="assets/style.css">
 <script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
@@ -207,6 +207,15 @@ group sem project     : 36 ms, 1000 documento(s)</pre>
         stage: 'IXSCAN',
         ...</pre>
 
+<dl class="anatomy">
+  <dt>db.pedidos</dt><dd>a coleção onde o pipeline começa. Todos os <code>$match</code>, <code>$sort</code> e <code>$group</code> leem dela até que um estágio mude a forma do documento.</dd>
+  <dt>.explain</dt><dd>o exame do pipeline, e não do resultado: você recebe o plano em vez das linhas.</dd>
+  <dt>(&quot;executionStats&quot;)</dt><dd>o nível de detalhe que traz os números de leitura. Sem ele, só o plano — e aí <code>executionStats</code> seria <code>undefined</code>.</dd>
+  <dt>.aggregate</dt><dd>o pipeline em si. O <code>.explain()</code> vem <strong>antes</strong> do <code>.aggregate()</code>, ao contrário do <code>find()</code>, em que ele vem depois.</dd>
+  <dt>([ … ])</dt><dd>a lista ordenada de estágios. Cada objeto tem um <code>$estágio</code> como chave; a ordem é a ordem de execução.</dd>
+  <dt>.executionStats</dt><dd>o pedaço da resposta com <code>nReturned</code>, <code>totalKeysExamined</code>, <code>totalDocsExamined</code> e a árvore real.</dd>
+</dl>
+
 <p><strong>5 chaves e 5 documentos</strong> para devolver 5 linhas. O índice <code>status_1_data_-1_total_1</code> resolveu o <code>$match</code> e a ordenação ao mesmo tempo, e o <code>$limit</code> interrompeu a leitura. Nenhum <code>SORT</code>, nenhum <code>COLLSCAN</code>: três estágios (LIMIT, FETCH, IXSCAN) e trabalho proporcional ao resultado.</p>
 
 <p>Agora o mesmo tipo de consulta sem esse índice, ordenando por um campo que não está na frente de nenhum índice:</p>
@@ -243,6 +252,12 @@ group sem project     : 36 ms, 1000 documento(s)</pre>
 <p class="try-task"><strong>Missão:</strong> a consulta abaixo devolve os três usuários. Use <code>aggregate()</code> com <code>$sort</code> por <code>idade</code> (decrescente) e <code>$limit: 1</code> para devolver <strong>só o mais velho</strong>.</p>
 <pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
 <pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $sort: { idade: -1 } }, { $limit: 1 } ])</pre>
+</div>
+
+<div class="trymongosh" data-goal="outre:^\s*\[\s*\{\s*nome: 'Ana',\s*idade: 28">
+<p class="try-task"><strong>Missão:</strong> use <code>aggregate()</code> com <code>$project</code> para devolver os três usuários com <strong>só</strong> <code>nome</code> e <code>idade</code>, sem o <code>_id</code> e sem os outros campos.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $project: { _id: 0, nome: 1, idade: 1 } } ])</pre>
 </div>
 
 <hr>
