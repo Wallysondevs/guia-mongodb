@@ -459,7 +459,7 @@ loja> db.artigos.find({ titulo: { $regex: "ca", $options: "i" } }, { titulo: 1, 
 <pre class="solucao" data-file="mongosh">db.produtos.aggregate([
   { $addFields: { peso: { $cond: [{ $eq: ["$categoria", "casa"] }, 2, 1] } } },
   { $sort: { peso: -1 } },
-  { $project: { nome: 1, peso: 1 } }
+  { $project: { _id: 0, nome: 1, peso: 1 } }
 ])</pre>
 </div>
 
