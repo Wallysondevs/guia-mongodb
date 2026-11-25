@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Validação no Mongoose — required, min, enum e validate | Guia MongoDB</title>
+<meta name="description" content="Validação com Mongoose do zero: required, min, max, minlength, enum, match, mensagens próprias, validateSync, validador próprio e runValidators no update, com erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Mongoose <span class="hl">Validação</span></h1>
+
+<p class="intro">A <strong>Ana</strong> recebeu um cliente com idade <code>15</code>, cidade <code>Recife</code> e e-mail <code>sem-arroba</code>. O site gravou tudo, sem reclamar: o banco não confere nada. Quem confere é o <strong>Mongoose</strong>, no seu programa, antes de enviar. As regras ficam no Schema (<a href="schema.html">aula anterior</a>) e valem no <code>save()</code> e no <code>create()</code> — mas <strong>não</strong> valem, por padrão, quando você atualiza com <code>updateOne()</code>. Essa assimetria é a origem de metade dos dados errados que aparecem em banco por aí. Nesta aula você vê cada validador, a estrutura do erro e onde a validação não acontece.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é validar e por que o banco sozinho não faz isso.</li>
+  <li>Os validadores embutidos: <code>required</code>, <code>min</code>, <code>max</code>, <code>minlength</code>, <code>maxlength</code>, <code>enum</code> e <code>match</code>.</li>
+  <li>Como trocar a mensagem padrão por uma em português, com <code>[true, 'texto']</code>.</li>
+  <li>A anatomia do <code>ValidationError</code>: <code>errors</code>, <code>path</code>, <code>kind</code> e <code>message</code>.</li>
+  <li>Validar sem gravar: <code>validateSync()</code> e <code>doc.validate()</code>.</li>
+  <li>Como escrever um validador seu com <code>validate</code>.</li>
+  <li>Onde a validação <strong>não</strong> roda: <code>updateOne()</code> sem <code>runValidators</code>.</li>
+  <li>A diferença entre validação do Mongoose e índice único do banco.</li>
+  <li>Os três erros reais desta aula, com a mensagem completa.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas com o <strong>Mongoose 8.24.11</strong> sobre o <strong>MongoDB 8.0</strong>, banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>, projeto em <code>/home/ana/loja</code>). O Schema de exemplo é o do cliente da lojinha: nome com 2 a 40 caracteres, e-mail com formato conferido, idade entre 18 e 120 e cidade numa lista fechada.</p>
+
+<hr>
+
+<h2>1. A ideia: o conferente na porta</h2>
+
+<p>Imagine que a lojinha contratou um conferente. Ele fica na porta do arquivo e recebe cada ficha antes de ela entrar. Se faltar o nome, ele devolve: "não posso arquivar sem nome". Se a idade for 15, devolve: "a loja só aceita cliente a partir de 18". Se a cidade não estiver na lista de cidades atendidas, devolve outra vez. O fichário nunca vê ficha errada.</p>
+
+<p>O conferente tem uma limitação importante: ele só confere o que passa <strong>pela porta</strong>. Se alguém entrar pela janela — no nosso caso, um <code>updateOne()</code> que muda a idade direto no banco — ele nem fica sabendo. E se alguém desativar a portaria (a opção <code>validateBeforeSave: false</code>), tudo passa. É exatamente assim que funciona no Mongoose: a validação é uma etapa do caminho <code>save()</code>/<code>create()</code>, não uma propriedade do banco.</p>
+
+<p>Por isso a validação resolve o problema da Ana só em parte. Ela impede que o formulário do site grave lixo. Não impede que um script de correção, um <code>updateOne()</code> ou outro programa grave qualquer coisa. Para ter o banco conferindo de verdade existem os <em>validators</em> de coleção, em JSON Schema (aula <a href="json-schema.html">Validação com JSON Schema</a>) — outro assunto, e bem mais restrito. O caminho normal, e o que você vai usar, é validar no Mongoose e confiar no índice único para o que precisa ser único de verdade.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na portaria da loja</th><th>No Mongoose</th></tr>
+<tr><td>"não pode faltar nome"</td><td><code>required: true</code></td></tr>
+<tr><td>"idade a partir de 18"</td><td><code>min: 18</code></td></tr>
+<tr><td>"cidade tem de estar na lista"</td><td><code>enum: ['São Paulo', …]</code></td></tr>
+<tr><td>"e-mail tem de ter arroba e ponto"</td><td><code>match: /…/</code></td></tr>
+<tr><td>"a regra é minha, não do formulário"</td><td><code>validate: { validator, message }</code></td></tr>
+<tr><td>O conferente devolvendo a ficha</td><td><code>ValidationError</code></td></tr>
+<tr><td>A lista de motivos na mão do conferente</td><td><code>erro.errors</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Os validadores embutidos</h2>
+
+<p>Tudo o que você precisa para 90% dos casos já vem no Schema. Cada validador é uma opção do campo, e todos podem conviver:</p>
+
+<pre class="file" data-file="clienteSchema.js">const clienteSchema = new mongoose.Schema({
+  nome: { type: String, required: true, minlength: 2, maxlength: 40 },
+  email: { type: String, required: true, match: /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/ },
+  idade: { type: Number, min: 18, max: 120 },
+  cidade: { type: String, enum: ['São Paulo', 'Rio de Janeiro', 'Curitiba'] },
+  vip: { type: Boolean, default: false }
+});</pre>
+
+<dl class="anatomy">
+  <dt>required: true</dt><dd>o campo tem de existir e não pode ser vazio. Vale para <code>undefined</code>, <code>null</code> e texto vazio <code>''</code>. Cuidado: <code>0</code> e <code>false</code> <strong>não</strong> são vazios, então um campo <code>Number</code> com <code>0</code> passa.</dd>
+  <dt>minlength / maxlength</dt><dd>contam <strong>caracteres</strong> de texto. <code>minlength: 2</code> recusa <code>'A'</code>; <code>maxlength: 40</code> recusa o nome gigante colado de uma planilha.</dd>
+  <dt>min / max</dt><dd>comparam <strong>valor</strong> de número (ou data). <code>min: 18</code> recusa <code>15</code>. Não confunda com <code>minlength</code>: um é grandeza, o outro é contagem de letras.</dd>
+  <dt>enum</dt><dd>a lista fechada de valores aceitos. Qualquer coisa fora da lista é recusada — inclusive a mesma cidade escrita com outra acentuação ou caixa.</dd>
+  <dt>match</dt><dd>uma expressão regular que o texto tem de casar. Aqui, "tem arroba e um ponto seguido de pelo menos duas letras". Validação de formato, não de existência: o e-mail pode não existir e passar do mesmo jeito.</dd>
+  <dt>default: false</dt><dd>não é validador, mas entra na conversa: o valor padrão é aplicado antes da validação, então um <code>required</code> com <code>default</code> nunca falha por ausência.</dd>
+</dl>
+
+<p>Um aviso de custo, porque isto pega muita gente: cada validador é uma função JavaScript rodando no seu processo, a cada <code>save()</code>. Em um formulário de loja, irrelevante. Em uma importação de 500 mil linhas, a validação do Mongoose pode dobrar o tempo total — e aí a decisão certa é importar pelo driver e validar em lote, ou desligar a validação só naquele script. Desligar é fácil; lembrar de religar é o problema.</p>
+
+<hr>
+
+<h2>3. Mensagem própria, em português</h2>
+
+<p>As mensagens padrão são úteis para você e ruins para o cliente do site: <code>Path `email` is invalid (sem-arroba).</code> não é texto para aparecer numa tela. Todo validador embutido aceita um array <code>[regra, mensagem]</code>:</p>
+
+<pre class="file" data-file="clienteSchema.js">const clienteSchema = new mongoose.Schema({
+  nome: { type: String, required: [true, 'o nome é obrigatório'] },
+  idade: { type: Number, min: [18, 'a idade mínima é 18'], max: 120 },
+  email: {
+    type: String,
+    required: true,
+    match: [/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/, 'e-mail inválido']
+  }
+});</pre>
+
+<pre class="term">$ node mensagens.js
+message: ClienteV validation failed: nome: o nome é obrigatório, idade: a idade mínima é 18, email: e-mail inválido
+keys: [ 'nome', 'idade', 'email' ]
+nome: o nome é obrigatório
+idade: a idade mínima é 18
+email: e-mail inválido
+errors.idade.kind: min
+errors.email.kind: regexp
+é instância de Error? true
+status? ValidationError</pre>
+
+<p>Repare que o <code>message</code> do erro continua começando por <code>ClienteV validation failed:</code> — isso é o resumo, com todos os campos problemáticos separados por vírgula. As mensagens que você escreveu aparecem depois dos dois-pontos de cada campo, e são as mesmas que você lê em <code>erro.errors.campo.message</code> para mostrar no formulário.</p>
+
+<div class="trymongosh" data-goal="outre:idade: 'trinta'">
+<p class="try-task"><strong>Missão:</strong> o banco não confere tipo nem regra: quem confere é o Mongoose, no Node. O código abaixo procura um cliente chamado Zeca e não acha nada. Insira o Zeca com <code>idade: "trinta"</code> e mostre que o banco aceitou esse valor sem reclamar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: "Zeca" }, { _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ nome: "Zeca", idade: "trinta" })
+db.usuarios.find({ nome: "Zeca" }, { _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>4. O <code>ValidationError</code> por dentro</h2>
+
+<p>Quando a validação falha, o erro não é uma string: é um objeto com uma lista de problemas, um por campo. Saber navegar nessa lista é o que permite devolver ao formulário exatamente o que está errado, em vez de "dados inválidos".</p>
+
+<pre class="file" data-file="detalhe.js">const ruim = new Cliente({ nome: 'A', email: 'sem-arroba', idade: 15, cidade: 'Recife' });
+
+try {
+  await ruim.save();
+} catch (e) {
+  console.log('name:', e.name);
+  console.log('message:', e.message);
+  console.log('chaves de errors:', Object.keys(e.errors));
+  console.log('errors.idade.kind:', e.errors.idade.kind);
+  console.log('errors.idade.path:', e.errors.idade.path);
+  console.log('errors.idade.message:', e.errors.idade.message);
+}</pre>
+
+<pre class="term">$ node detalhe.js
+name: ValidationError
+message: Cliente validation failed: nome: Path `nome` (`A`, length 1) is shorter than the minimum allowed length (2)., email: Path `email` is invalid (sem-arroba)., idade: Path `idade` (15) is less than minimum allowed value (18)., cidade: `Recife` is not a valid enum value for path `cidade`.
+chaves de errors: [ 'nome', 'email', 'idade', 'cidade' ]
+errors.idade.kind: min
+errors.idade.path: idade
+errors.idade.message: Path `idade` (15) is less than minimum allowed value (18).</pre>
+
+<p>Vale destrinchar a mensagem, que é longa mas tem quatro pedaços do mesmo formato. <code>Path `nome` (`A`, length 1) is shorter than the minimum allowed length (2)</code> é "o caminho <code>nome</code>, com o valor <code>A</code> de 1 caractere, é menor que o mínimo de 2". <code>Path `email` is invalid (sem-arroba)</code> é o <code>match</code> recusando. <code>Path `idade` (15) is less than minimum allowed value (18)</code> é o <code>min</code>. E <code>`Recife` is not a valid enum value for path `cidade`</code> é a lista fechada.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Propriedade</th><th>O que traz</th><th>Exemplo</th></tr>
+<tr><td><code>e.name</code></td><td>o tipo do erro</td><td><code>'ValidationError'</code></td></tr>
+<tr><td><code>e.message</code></td><td>o resumo com todos os campos</td><td><code>'Cliente validation failed: …'</code></td></tr>
+<tr><td><code>e.errors</code></td><td>um objeto, uma entrada por campo com problema</td><td><code>{ nome: …, email: … }</code></td></tr>
+<tr><td><code>e.errors.idade.kind</code></td><td>qual regra falhou</td><td><code>'min'</code>, <code>'required'</code>, <code>'enum'</code>, <code>'regexp'</code></td></tr>
+<tr><td><code>e.errors.idade.path</code></td><td>o campo</td><td><code>'idade'</code></td></tr>
+<tr><td><code>e.errors.idade.value</code></td><td>o valor recusado</td><td><code>15</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. Validar sem gravar</h2>
+
+<p>Nem sempre você quer gravar para descobrir se o dado está bom. Num formulário, você quer validar antes de mostrar a mensagem — e às vezes nem vai gravar. Para isso existem <code>validateSync()</code> e <code>validate()</code>:</p>
+
+<pre class="file" data-file="validar-sem-gravar.js">const ok = new Cliente({ nome: 'Ana', email: 'ana@lojinha.com', idade: 30 });
+console.log('campo a campo:', ok.$isValid('nome'), ok.$isValid('email'));
+console.log('validateSync de doc valido:', ok.validateSync());
+
+const ruim = new Cliente({ nome: '', email: 'x', idade: 10 }).validateSync();
+console.log('validateSync de doc invalido -&gt;', ruim.name + ': ' + ruim.message);</pre>
+
+<pre class="term">$ node validar-sem-gravar.js
+campo a campo: true true
+validateSync de doc valido: undefined
+validateSync de doc invalido -&gt; ValidationError: Cliente validation failed: nome: Path `nome` is required., email: Path `email` is invalid (x)., idade: Path `idade` (10) is less than minimum allowed value (18).</pre>
+
+<p>Duas assinaturas que confundem. <code>validateSync()</code> devolve <code>undefined</code> quando está tudo certo e o erro quando não está — é síncrono, e por isso não roda validadores assíncronos (aqueles que consultam o banco, por exemplo). <code>validate()</code> devolve promessa: ou resolve sem valor, ou rejeita com o <code>ValidationError</code>. E <code>$isValid('campo')</code> responde campo a campo, o que é útil para pintar de vermelho só o campo errado no formulário.</p>
+
+<pre class="file" data-file="validar-um-campo.js">const d = new Cliente({ nome: 'Bia', email: 'bia@lojinha.com', idade: 30, cidade: 'Curitiba' });
+await d.validate();
+d.idade = 17;
+await d.validate();</pre>
+
+<pre class="term">$ node validar-um-campo.js
+passou
+Cliente validation failed: idade: Path `idade` (17) is less than minimum allowed value (18).</pre>
+
+<hr>
+
+<h2>6. Um validador só seu</h2>
+
+<p>Quando a regra não cabe em nenhum validador embutido, você escreve a função. Ela recebe o valor e devolve <code>true</code> ou <code>false</code>; para mensagem própria, use o objeto com <code>validator</code> e <code>message</code>:</p>
+
+<pre class="file" data-file="par.js">const schema = new mongoose.Schema({
+  nome: String,
+  idade: {
+    type: Number,
+    validate: {
+      validator: (v) =&gt; v % 2 === 0,
+      message: 'a idade tem de ser par'
+    }
+  }
+});</pre>
+
+<pre class="term">$ node par.js
+ValidationError: ClientePar validation failed: idade: a idade tem de ser par</pre>
+
+<p>Dois cuidados. Primeiro: a função roda <strong>a cada validação</strong>, e não pode ter efeito colateral (não grave nada dentro dela). Segundo: se você precisar de uma validação que consulta o banco (por exemplo, "e-mail já cadastrado?"), a função pode ser <code>async</code> e usar <code>await</code> — mas aí ela só funciona em <code>save()</code>/<code>validate()</code>, nunca em <code>validateSync()</code>. E lembre que e-mail único de verdade é trabalho de índice único, não de validador: dois pedidos simultâneos passariam pela sua consulta antes de qualquer gravação.</p>
+
+<hr>
+
+<h2>7. O buraco: <code>updateOne()</code> não valida</h2>
+
+<p>Esta é a parte que mais causa dado errado em produção. A validação do Mongoose é do <strong>documento</strong>; o <code>updateOne()</code> não carrega documento nenhum, manda um comando de atualização direto. Sem pedir, ele não valida:</p>
+
+<pre class="file" data-file="update-sem.js">const r = await Cliente.updateOne({ nome: 'Ana' }, { $set: { idade: 5 } });
+console.log(r);
+console.log('idade gravada:', (await Cliente.findOne({ nome: 'Ana' })).idade);</pre>
+
+<pre class="term">$ node update-sem.js
+{
+  acknowledged: true,
+  modifiedCount: 1,
+  upsertedId: null,
+  upsertedCount: 0,
+  matchedCount: 1
+}
+idade gravada: 5</pre>
+
+<p>A idade 5 entrou, apesar do <code>min: 18</code>. Para validar na atualização, passe <code>runValidators: true</code> nas opções:</p>
+
+<pre class="file" data-file="update-com.js">await Cliente.updateOne({ nome: 'Ana' }, { $set: { idade: 3 } }, { runValidators: true });</pre>
+
+<pre class="term">$ node update-com.js
+ValidationError: Validation failed: idade: Path `idade` (3) is less than minimum allowed value (18).</pre>
+
+<p>Note que a mensagem começa por <code>Validation failed:</code>, sem o nome do Model — é a validação rodando dentro do comando de update, não num documento. E há uma pegadinha: com <code>runValidators</code>, os validadores <code>required</code> só olham os campos que você está alterando. Um <code>$set</code> que não toca no <code>nome</code> não falha por falta de nome, o que é o comportamento desejado: o documento já tem nome no banco.</p>
+
+<p>Existe ainda a opção de Schema <code>validateModifiedOnly: true</code>, que manda o <code>save()</code> validar apenas os campos alterados. Ela economiza tempo em documento grande e é útil quando o banco já tem dado antigo fora do formato: você altera um campo e não é obrigado a consertar todos os outros para conseguir salvar. O preço é que o documento pode continuar inválido em outros campos — e você só descobre isso quando alguém tenta salvar de novo.</p>
+
+<div class="trymongosh" data-goal="outre:idade: 5">
+<p class="try-task"><strong>Missão:</strong> no banco, um <code>$set</code> grava qualquer valor — quem barra é o Mongoose, e só com <code>runValidators: true</code>. O código abaixo mostra a idade do Bruno (34). Force a idade dele para <code>5</code> e mostre o resultado.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: "Bruno" }, { _id: 0, nome: 1, idade: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Bruno" }, { $set: { idade: 5 } })
+db.usuarios.find({ nome: "Bruno" }, { _id: 0, nome: 1, idade: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>8. Validação do Mongoose × índice único do banco</h2>
+
+<p>São duas camadas diferentes, e confundir as duas custa tempo de depuração. A validação roda no seu processo, antes do envio; o índice único roda no servidor, na hora da gravação. O primeiro erro é <code>ValidationError</code>; o segundo é <code>MongoServerError</code> com código <code>E11000</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Validação do Schema</th><th>Índice único</th></tr>
+<tr><td>Onde roda</td><td>no seu programa (Node)</td><td>no servidor MongoDB</td></tr>
+<tr><td>Nome do erro</td><td><code>ValidationError</code></td><td><code>MongoServerError</code> / <code>E11000</code></td></tr>
+<tr><td>Pega dado gravado por outro programa</td><td>não</td><td>sim</td></tr>
+<tr><td>Pega dois pedidos simultâneos</td><td>não</td><td>sim</td></tr>
+<tr><td>Mensagem</td><td>a sua, em português</td><td><code>dup key: { email: "…" }</code></td></tr>
+<tr><td>Custo</td><td>cada validação é código no seu processo</td><td>ocupa espaço e desacelera a escrita</td></tr>
+</table>
+</div>
+
+<p>A regra prática: formato e obrigatoriedade no Schema (mensagem boa, execução barata); unicidade e integridade no índice (garantia real). O formulário mostra a mensagem bonita do Schema e, se o índice reclamar, você traduz o <code>E11000</code> numa mensagem de "e-mail já cadastrado".</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três cenários, todos com a mensagem real. O terceiro é o mais perigoso porque <strong>não</strong> dá erro nenhum.</p>
+
+<div class="cenario">
+<strong>Erro 1 — o <code>ValidationError</code> de campo obrigatório</strong>
+<p>É o erro mais comum de todos, e o mais fácil de tratar:</p>
+<pre class="file" data-file="errado.js">await new Cliente({ nome: 'Zeca' }).save();</pre>
+<pre class="out">ValidationError: Cliente validation failed: email: Path `email` is required.</pre>
+<p>O nome do erro diz o que aconteceu; a parte depois dos dois-pontos lista o campo e a regra. Para o formulário, use <code>e.errors.email.message</code> e mostre ao lado do campo. Nunca mostre <code>e.message</code> inteiro para o cliente final: ele fala inglês e cita o nome do Model.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — valor fora do <code>enum</code></strong>
+<p>A lista fechada é rigorosa com acento e caixa, e a mensagem mostra o valor recusado:</p>
+<pre class="file" data-file="errado2.js">await Cliente.create({ nome: 'Ana', email: 'ana@x.com', cidade: 'Recife' });</pre>
+<pre class="out">ValidationError: Cliente validation failed: cidade: `Recife` is not a valid enum value for path `cidade`.</pre>
+<p><code>`Recife` is not a valid enum value</code> é literal: "Recife não é um valor válido para a lista do caminho cidade". A correção é acrescentar a cidade à lista ou aceitar texto livre. Repare que <code>'recife'</code> e <code>'Recife '</code> (com espaço) também seriam recusados: o <code>enum</code> compara o texto exato.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o update que passa por fora da validação</strong>
+<p>Este não aparece na tela e é o que estraga o banco. O comando roda, devolve <code>modifiedCount: 1</code> e grava um valor que o Schema recusaria num <code>save()</code>:</p>
+<pre class="file" data-file="errado3.js">await Cliente.updateOne({ nome: 'Ana' }, { $set: { idade: 5 } });</pre>
+<pre class="out">{ acknowledged: true, modifiedCount: 1, upsertedId: null, upsertedCount: 0, matchedCount: 1 }</pre>
+<p>O sinal de sucesso é justamente o problema: <code>modifiedCount: 1</code> quer dizer "modifiquei um documento", não "validei um documento". Se você usa <code>updateOne</code>, <code>updateMany</code> ou <code>findOneAndUpdate</code>, escreva <code>{ runValidators: true }</code> — sempre. É a única forma de o Schema valer também nesse caminho.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida: validação</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Validador ou método</th><th>O que faz</th><th>Exemplo</th></tr>
+<tr><td><code>required</code></td><td>campo tem de existir e não ser vazio</td><td><code>required: [true, 'obrigatório']</code></td></tr>
+<tr><td><code>min</code> / <code>max</code></td><td>limite de valor numérico ou data</td><td><code>min: [18, 'mínimo 18']</code></td></tr>
+<tr><td><code>minlength</code> / <code>maxlength</code></td><td>limite de caracteres</td><td><code>minlength: 2</code></td></tr>
+<tr><td><code>enum</code></td><td>lista fechada de valores</td><td><code>enum: ['São Paulo']</code></td></tr>
+<tr><td><code>match</code></td><td>expressão regular</td><td><code>match: [/@/, 'sem arroba']</code></td></tr>
+<tr><td><code>validate</code></td><td>função sua</td><td><code>validate: { validator, message }</code></td></tr>
+<tr><td><code>doc.validate()</code></td><td>valida e devolve promessa</td><td><code>await doc.validate()</code></td></tr>
+<tr><td><code>doc.validateSync()</code></td><td>valida na hora, sem promessa</td><td><code>doc.validateSync()</code></td></tr>
+<tr><td><code>doc.$isValid(campo)</code></td><td>verdadeiro/falso por campo</td><td><code>doc.$isValid('email')</code></td></tr>
+<tr><td><code>{ runValidators: true }</code></td><td>valida no update</td><td><code>updateOne(f, u, { runValidators: true })</code></td></tr>
+<tr><td><code>{ validateBeforeSave: false }</code></td><td>pula a validação no <code>save()</code></td><td>use só para consertar dado antigo</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:idade: 200">
+<p class="try-task"><strong>Missão final:</strong> o Schema diz <code>max: 120</code>, mas o banco não conhece essa regra. O código abaixo procura quem tem mais de 120 anos e não acha ninguém. Insira o Zeca com <code>idade: 200</code> e mostre que o banco aceitou.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ idade: { $gt: 120 } }, { _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ nome: "Zeca", idade: 200 })
+db.usuarios.find({ idade: { $gt: 120 } }, { _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual é a diferença entre <code>min: 18</code> e <code>minlength: 2</code>?</p><label><input type="radio" name="q1"> nada, os dois contam caracteres</label><label><input type="radio" name="q1"> <code>min</code> conta caracteres e <code>minlength</code> compara valores</label><label><input type="radio" name="q1"> <code>min</code> é o menor valor numérico; <code>minlength</code> é o menor número de caracteres de um texto</label><label><input type="radio" name="q1"> <code>maxlength</code> é obrigatório sempre que há <code>min</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que <code>validateSync()</code> devolve quando o documento está válido?</p><label><input type="radio" name="q2"> <code>true</code></label><label><input type="radio" name="q2"> <code>undefined</code></label><label><input type="radio" name="q2"> <code>null</code></label><label><input type="radio" name="q2"> o próprio documento</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Você rodou <code>Cliente.updateOne({ nome: 'Ana' }, { $set: { idade: 5 } })</code> e o Schema tem <code>min: 18</code>. O que acontece?</p><label><input type="radio" name="q3"> o update é recusado com <code>ValidationError</code></label><label><input type="radio" name="q3"> o Mongoose arredonda para 18</label><label><input type="radio" name="q3"> o campo <code>idade</code> é ignorado</label><label><input type="radio" name="q3"> a idade 5 é gravada: <code>updateOne</code> só valida com <code>runValidators: true</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">await Cliente.updateOne({ nome: "Ana" }, { $set: { idade: 3 } }, { <input data-answer="runValidators">: true });</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>A validação roda no seu programa, no <code>save()</code> e no <code>create()</code> — o banco sozinho não confere nada.</li>
+  <li>Validadores embutidos: <code>required</code>, <code>min</code>/<code>max</code>, <code>minlength</code>/<code>maxlength</code>, <code>enum</code> e <code>match</code>.</li>
+  <li><code>[regra, 'mensagem']</code> troca a mensagem padrão por uma em português.</li>
+  <li>O erro é um <code>ValidationError</code> com <code>errors</code> por campo: <code>kind</code>, <code>path</code>, <code>value</code> e <code>message</code>.</li>
+  <li><code>validateSync()</code> devolve <code>undefined</code> quando está tudo certo; <code>validate()</code> devolve promessa.</li>
+  <li><code>validate</code> aceita função própria, com <code>message</code>; validadores assíncronos não funcionam no <code>validateSync()</code>.</li>
+  <li><code>updateOne</code> e <code>updateMany</code> <strong>não validam</strong> sem <code>{ runValidators: true }</code>.</li>
+  <li>Unicidade é índice do banco (<code>E11000</code>), não validação do Schema.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

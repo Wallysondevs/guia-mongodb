@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Criando documentos com Mongoose — new, save, create e insertMany | Guia MongoDB</title>
+<meta name="description" content="Como criar documentos com Mongoose do zero: new Model + save, Model.create, insertMany, o _id gerado, timestamps, o que vai para o banco e os erros reais explicados.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Mongoose <span class="hl">Criando Documentos</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já tem o Schema e o Model do cliente. Agora vem a parte que ela mais vai usar no site: <strong>gravar</strong>. No MongoDB puro isso é o <code>insertOne()</code> (aula <a href="insertOne.html">insertOne()</a>); no Mongoose há dois caminhos, e a diferença entre eles não é estilo — é <em>quando</em> a validação e a gravação acontecem. Nesta aula você cria documentos das três formas (<code>new</code> + <code>save()</code>, <code>create()</code> e <code>insertMany()</code>), vê o <code>_id</code> nascer antes de o banco ser tocado e entende por que esquecer um <code>await</code> faz o programa "não gravar nada".</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O caminho longo: <code>new Cliente({…})</code> e <code>documento.save()</code>.</li>
+  <li>O caminho curto: <code>Cliente.create({…})</code>, que cria e salva numa chamada.</li>
+  <li>Como gravar vários documentos com <code>create([…])</code> e <code>insertMany([…])</code>.</li>
+  <li>Quando o <code>_id</code> é gerado e por que ele já existe antes do banco.</li>
+  <li>O que o <code>isNew</code> significa e como o <code>save()</code> decide entre inserir e atualizar.</li>
+  <li>O que os <code>defaults</code>, o <code>timestamps</code> e o <code>__v</code> acrescentam ao documento.</li>
+  <li>O que o <em>strict mode</em> descarta na hora de gravar.</li>
+  <li>Os três erros reais: campo obrigatório vazio, e-mail repetido e o <code>await</code> esquecido.</li>
+  <li>Qual dos quatro caminhos usar em cada situação.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas com o <strong>Mongoose 8.24.11</strong> e o <strong>MongoDB 8.0</strong>, no banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>, projeto em <code>/home/ana/loja</code>). O Schema tem <code>nome</code> e <code>email</code> obrigatórios, <code>email</code> único, <code>vip</code> com padrão <code>false</code> e <code>timestamps: true</code>. A coleção <code>clientes</code> começa com os três clientes de sempre (Ana, Bruno e Carla).</p>
+
+<hr>
+
+<h2>1. A ideia: a ficha em branco e o carimbo</h2>
+
+<p>Na lojinha, gravar um cliente tem dois momentos. Primeiro a Ana pega uma ficha em branco e preenche à mão: nome, e-mail, idade, cidade. Depois ela leva a ficha ao fichário e arquiva. Se, no meio do caminho, ela perceber que esqueceu o e-mail, corrige na ficha antes de arquivar — não precisa tirar a ficha do fichário.</p>
+
+<p>O Mongoose funciona igual, e é essa separação que explica a existência de dois passos. <code>new Cliente({…})</code> é pegar a ficha e preencher: o documento existe <strong>na memória</strong>, com <code>_id</code> e valores padrão já aplicados, mas nada foi para o banco. <code>save()</code> é levar ao fichário: aqui sim o Mongoose valida tudo e manda o comando de gravação. Quem quer os dois passos de uma vez usa <code>Cliente.create({…})</code>, que internamente faz exatamente <code>new</code> + <code>save</code>.</p>
+
+<p>Por que não usar sempre o caminho curto? Porque às vezes você precisa <em>mexer</em> na ficha antes de arquivar: calcular um campo a partir de outro, juntar um dado que veio de outra consulta, mostrar um formulário de confirmação. Para isso o documento precisa existir antes do <code>save()</code>. E há o custo do caminho longo: dois passos, duas linhas, mais chance de esquecer o <code>await</code> no meio. A regra prática é: dado pronto, use <code>create()</code>; dado que precisa de preparo, use <code>new</code> + <code>save()</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No balcão da lojinha</th><th>No Mongoose</th></tr>
+<tr><td>Pegar uma ficha em branco e preencher</td><td><code>const doc = new Cliente({…})</code></td></tr>
+<tr><td>A ficha preenchida, ainda na mão</td><td>O documento em memória (<code>isNew: true</code>)</td></tr>
+<tr><td>Levar a ficha ao fichário e arquivar</td><td><code>await doc.save()</code></td></tr>
+<tr><td>Pedir ao atendente "preenche e arquiva"</td><td><code>await Cliente.create({…})</code></td></tr>
+<tr><td>Arquivar um maço de fichas de uma vez</td><td><code>await Cliente.insertMany([…])</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O caminho longo: <code>new</code> + <code>save()</code></h2>
+
+<p>Duas linhas, dois momentos. O documento nasce com <code>_id</code> e valores padrão; o <code>save()</code> valida e grava.</p>
+
+<pre class="file" data-file="criar.js">const dora = new Cliente({
+  nome: 'Dora',
+  email: 'dora@lojinha.com',
+  idade: 31,
+  cidade: 'Curitiba'
+});
+
+console.log('isNew antes:', dora.isNew);
+console.log('_id antes:', dora._id);
+
+const salvo = await dora.save();
+
+console.log('isNew depois:', dora.isNew);
+console.log('mesmo objeto?', salvo === dora);
+console.log(salvo);</pre>
+
+<dl class="anatomy">
+  <dt>new Cliente({…})</dt><dd>cria o documento em memória. O <code>new</code> é obrigatório: o Model é uma classe. Aqui o Mongoose aplica os valores padrão (<code>vip: false</code>) e o casting dos tipos, mas <strong>não</strong> conversa com o banco.</dd>
+  <dt>.isNew</dt><dd>a propriedade que diz se o documento já foi gravado. Nasce <code>true</code>; depois do primeiro <code>save()</code> vira <code>false</code>. É ela que o Mongoose usa para escolher entre <code>insert</code> e <code>update</code>.</dd>
+  <dt>.save()</dt><dd>valida o documento contra o Schema e envia o comando ao banco. Devolve uma promessa que resolve para <strong>o próprio documento</strong>, agora com <code>_id</code> e as datas do <code>timestamps</code> preenchidas.</dd>
+  <dt>await</dt><dd>espera a gravação terminar. Sem <code>await</code>, o <code>save()</code> continua em segundo plano e a próxima linha roda antes de o dado existir — a origem do erro 3, mais adiante.</dd>
+</dl>
+
+<pre class="term">$ node criar.js
+isNew antes: true
+_id antes: new ObjectId('6b0769d2aad9f9926b636e94')
+isNew depois: false
+mesmo objeto? true
+{
+  nome: 'Dora',
+  email: 'dora@lojinha.com',
+  idade: 31,
+  cidade: 'Curitiba',
+  vip: false,
+  _id: new ObjectId('6b0769d2aad9f9926b636e94'),
+  createdAt: 2026-11-25T23:05:54.261Z,
+  updatedAt: 2026-11-25T23:05:54.261Z,
+  __v: 0
+}</pre>
+
+<p>Repare em três detalhes. O <code>_id</code> já existia <strong>antes</strong> do <code>save()</code>: o ObjectId é gerado pelo driver no seu processo, não pelo servidor. O <code>vip</code> apareceu com <code>false</code> sem você ter mandado, por causa do <code>default</code>. E <code>save()</code> devolveu o mesmo objeto (<code>mesmo objeto? true</code>), não uma cópia — por isso você continua usando <code>dora</code> depois.</p>
+
+<p>O <code>save()</code> também aceita opções. A mais usada no dia a dia é <code>{ validateBeforeSave: false }</code>, que pula a validação do Schema e manda o documento como está — útil para corrigir um dado antigo que já está fora do formato, e perigoso em qualquer outra situação, porque o banco não confere nada. Já o <code>doc.toObject()</code> antes de salvar devolve exatamente o que seria enviado, e é a forma mais rápida de descobrir por que um campo "sumiu": se ele não está no <code>toObject()</code>, o strict já o descartou.</p>
+
+<div class="trymongosh" data-goal="out:4">
+<p class="try-task"><strong>Missão:</strong> no Mongoose, <code>Cliente.create()</code> termina num <code>insertOne()</code> no banco. O código abaixo conta os usuários e imprime 3. Insira a <code>Dora</code> na coleção <code>usuarios</code> e mostre a contagem com <strong>4</strong>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ nome: "Dora", idade: 31, cidade: "Curitiba" })
+db.usuarios.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>3. Salvar de novo não duplica: o <code>save()</code> vira <em>update</em></h2>
+
+<p>Uma dúvida comum de quem começa: se eu chamar <code>save()</code> duas vezes, crio dois clientes? Não. Depois do primeiro <code>save()</code>, o <code>isNew</code> é <code>false</code> e o Mongoose sabe que aquele <code>_id</code> já existe; a segunda chamada atualiza o documento em vez de inserir.</p>
+
+<pre class="file" data-file="salvar-de-novo.js">dora.idade = 32;
+const depois = await dora.save();
+
+console.log('mesmo _id?', String(depois._id) === String(dora._id));
+console.log('idade:', depois.idade);
+console.log('createdAt:', depois.createdAt);
+console.log('updatedAt:', depois.updatedAt);
+console.log('total na colecao:', await Cliente.countDocuments());</pre>
+
+<pre class="term">$ node salvar-de-novo.js
+mesmo _id? true
+idade: 32
+createdAt: 2026-11-25T23:16:22.967Z
+updatedAt: 2026-11-25T23:16:22.974Z
+total na colecao: 4</pre>
+
+<p>O <code>createdAt</code> ficou parado no instante da criação; o <code>updatedAt</code> andou 7 milissegundos. É o <code>timestamps</code> fazendo o trabalho dele. E o total na coleção continua 4 (os três clientes de exemplo mais a Dora): nada foi duplicado.</p>
+
+<div class="tip">
+<strong>O <code>save()</code> manda só o que mudou</strong>
+<p>Depois de gravar, o Mongoose acompanha quais campos você alterou e envia um <code>update</code> com apenas esses campos. Isso reduz o tráfego e evita sobrescrever um campo que outro programa alterou no meio do caminho. O contador <code>__v</code> também entra nessa conta: ele sobe a cada <code>save()</code> e serve para detectar gravações concorrentes.</p>
+</div>
+
+<hr>
+
+<h2>4. O caminho curto: <code>Model.create()</code></h2>
+
+<p>Quando o dado já está pronto, uma linha resolve. O <code>create()</code> monta o documento, valida e salva, devolvendo o documento gravado:</p>
+
+<pre class="file" data-file="create.js">const dora = await Cliente.create({
+  nome: 'Dora',
+  email: 'dora@lojinha.com',
+  idade: 31,
+  cidade: 'Curitiba'
+});
+
+console.log(dora);
+console.log('é array?', Array.isArray(dora));</pre>
+
+<pre class="term">$ node create.js
+{
+  nome: 'Dora',
+  email: 'dora@lojinha.com',
+  idade: 31,
+  cidade: 'Curitiba',
+  vip: false,
+  _id: new ObjectId('6b0769d2aad9f9926b636e97'),
+  createdAt: 2026-11-25T23:05:54.285Z,
+  updatedAt: 2026-11-25T23:05:54.285Z,
+  __v: 0
+}
+é array? false</pre>
+
+<p>A última linha responde a uma confusão frequente: com <strong>um objeto</strong>, o <code>create()</code> devolve <strong>um documento</strong>; com uma <strong>lista</strong>, devolve uma <strong>lista</strong>. Muita gente escreve <code>const [dora] = await Cliente.create({…})</code> e recebe <code>undefined</code>, porque está desestruturando um objeto que não é array.</p>
+
+<hr>
+
+<h2>5. Gravar vários de uma vez</h2>
+
+<p>Duas formas, e a diferença está na validação. <code>create([…])</code> percorre a lista e faz um <code>save()</code> por documento — cada um com sua validação e seu comando. <code>insertMany([…])</code> valida a lista inteira e manda <strong>um único comando</strong> com todos os documentos, o que é bem mais rápido em volume.</p>
+
+<pre class="file" data-file="varios.js">const equipe = await Cliente.create([
+  { nome: 'Edu', email: 'edu@lojinha.com', idade: 22, cidade: 'Recife' },
+  { nome: 'Fabi', email: 'fabi@lojinha.com', idade: 27, cidade: 'Salvador' }
+]);
+console.log('é array?', Array.isArray(equipe), 'quantos:', equipe.length);
+
+const mais = await Cliente.insertMany([
+  { nome: 'Gil', email: 'gil@lojinha.com', idade: 41, cidade: 'São Paulo' },
+  { nome: 'Hugo', email: 'hugo@lojinha.com', idade: 19, cidade: 'Curitiba' }
+]);
+console.log('quantos:', mais.length, 'nomes:', mais.map((d) =&gt; d.nome));
+console.log('total:', await Cliente.countDocuments());</pre>
+
+<pre class="term">$ node varios.js
+[3) create com lista]
+é array? true quantos: 2
+[ 'Edu', 'Fabi' ]
+[4) insertMany]
+quantos: 2 nomes: [ 'Gil', 'Hugo' ]
+total: 8</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>create([…])</code></th><th><code>insertMany([…])</code></th></tr>
+<tr><td>Comandos enviados</td><td>um por documento</td><td>um só, com todos</td></tr>
+<tr><td>Validação</td><td>documento por documento</td><td>a lista inteira antes de enviar</td></tr>
+<tr><td>Se o terceiro falhar</td><td>os dois primeiros já foram gravados</td><td>nada é gravado (com <code>ordered: true</code>, o padrão)</td></tr>
+<tr><td>Velocidade</td><td>mais lenta em volume</td><td>mais rápida</td></tr>
+<tr><td>Quando usar</td><td>poucos documentos, cada um com regra própria</td><td>importação, carga inicial, muitos de uma vez</td></tr>
+</table>
+</div>
+
+<p>O parâmetro <code>ordered</code> merece atenção: com <code>ordered: true</code> (o padrão), o MongoDB para no primeiro erro e não grava o resto; com <code>ordered: false</code>, ele tenta todos e devolve a lista de erros no fim. Numa importação de planilha, <code>ordered: false</code> costuma ser o certo — você quer as linhas boas e o relatório das ruins, não o lote inteiro recusado por causa de uma linha.</p>
+
+<p>E há uma armadilha conceitual: <code>insertMany</code> <strong>não é uma transação</strong>. Ele manda um comando, mas o servidor grava documento por documento; se o processo cair no meio, o lote fica pela metade. Para ter "tudo ou nada" de verdade você precisa de transação (aula <a href="transacoes.html">Transações</a>), que exige um replica set — não funciona no <code>mongod</code> sozinho no seu computador. Na prática da loja, gravar um lote de clientes e conferir a contagem no fim é suficiente.</p>
+
+<hr>
+
+<h2>6. O que vai para o banco (e o que fica de fora)</h2>
+
+<p>O documento que você vê no Node não é exatamente o que o banco recebe. O Mongoose acrescenta, converte e descarta antes de enviar. O jeito de conferir é olhar pelo <code>mongosh</code>, depois da gravação:</p>
+
+<pre class="term">loja&gt; db.clientes.find({ nome: "Dora" })
+[
+  {
+    _id: ObjectId('6b076c465d9810bfc60ecd9f'),
+    nome: 'Dora',
+    email: 'dora@lojinha.com',
+    idade: 32,
+    cidade: 'Curitiba',
+    vip: false,
+    createdAt: ISODate('2026-11-25T23:16:22.967Z'),
+    updatedAt: ISODate('2026-11-25T23:16:22.974Z'),
+    __v: 0
+  }
+]</pre>
+
+<p>Vale comparar com o objeto do Node. O <code>_id</code> aparece como <code>ObjectId(…)</code> em vez de <code>new ObjectId(…)</code> — formatação diferente, mesmo valor. As datas viram <code>ISODate(…)</code>, que é como o <code>mongosh</code> mostra um campo do tipo <code>Date</code>. E o <code>__v: 0</code> está lá porque este Schema não desligou o <code>versionKey</code>. Já um campo que você inventou na hora do <code>new</code> — digamos <code>comoConheceu: 'instagram'</code> — não aparece: o <em>strict mode</em> descartou na gravação.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo</th><th>Quem criou</th><th>Para quê</th></tr>
+<tr><td><code>_id</code></td><td>o driver, no seu processo</td><td>identificar o documento (aula <a href="_id.html">O campo _id</a>)</td></tr>
+<tr><td><code>createdAt</code></td><td><code>timestamps: true</code></td><td>saber quando o documento nasceu</td></tr>
+<tr><td><code>updatedAt</code></td><td><code>timestamps: true</code></td><td>saber quando foi alterado pela última vez</td></tr>
+<tr><td><code>__v</code></td><td>o <code>versionKey</code> (padrão ligado)</td><td>detectar gravação concorrente</td></tr>
+<tr><td><code>vip: false</code></td><td>o <code>default</code> do Schema</td><td>o campo existir mesmo sem você informar</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:_id: ObjectId\(">
+<p class="try-task"><strong>Missão:</strong> todo documento gravado ganha um <code>_id</code> do tipo ObjectId, mesmo quando você não informa nenhum. O código abaixo procura um produto que ainda não existe e devolve lista vazia. Insira o produto <code>Boné</code> e mostre o documento com o <code>_id</code> que o banco criou.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ nome: "Boné" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.insertOne({ nome: "Boné", preco: 39.9, estoque: 5, categoria: "roupa" })
+db.produtos.find({ nome: "Boné" })</pre>
+</div>
+
+<hr>
+
+<h2>7. Os quatro caminhos para gravar</h2>
+
+<p>Já são quatro, e é bom ver os quatro lado a lado para escolher sem hesitar:</p>
+
+<pre class="file" data-file="quatro-caminhos.js">// 1) new + save: quando precisa preparar antes de gravar
+const doc = new Cliente({ nome: 'Dora', email: 'dora@lojinha.com' });
+doc.cidade = 'Curitiba';
+await doc.save();
+
+// 2) create: o dado já está pronto
+await Cliente.create({ nome: 'Edu', email: 'edu@lojinha.com' });
+
+// 3) insertMany: volume
+await Cliente.insertMany([{ nome: 'Fabi', email: 'fabi@lojinha.com' }]);
+
+// 4) driver puro: quando você quer o comando exato, sem validação
+await mongoose.connection.db.collection('clientes').insertOne({ nome: 'Gil' });</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Caminho</th><th>Valida o Schema?</th><th>Use quando</th></tr>
+<tr><td><code>new</code> + <code>save()</code></td><td>sim</td><td>precisa mexer no documento antes de gravar</td></tr>
+<tr><td><code>create()</code></td><td>sim</td><td>o dado está pronto e é um só</td></tr>
+<tr><td><code>insertMany()</code></td><td>sim</td><td>muitos documentos de uma vez</td></tr>
+<tr><td><code>db.collection().insertOne()</code></td><td><strong>não</strong></td><td>importação bruta, dado legado, comando que o Model não cobre</td></tr>
+</table>
+</div>
+
+<p>O quarto caminho é a válvula de escape: ele grava qualquer coisa, inclusive fora do Schema, porque passa por baixo do Mongoose. Use quando souber exatamente o que está fazendo — e lembre que, no dia seguinte, uma busca pelo Model pode trazer documentos que não cabem no formato.</p>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>Três erros de gravação, com a mensagem real. Todos acontecem no <code>await</code>, e todos têm conserto simples.</p>
+
+<div class="cenario">
+<strong>Erro 1 — falta um campo obrigatório</strong>
+<p>O Schema diz <code>required: true</code> no e-mail e o objeto não traz e-mail. O <code>save()</code> recusa antes de qualquer coisa chegar ao banco:</p>
+<pre class="file" data-file="errado.js">await new Cliente({ nome: 'Zeca' }).save();</pre>
+<pre class="out">ValidationError: Cliente validation failed: email: Path `email` is required.</pre>
+<p>Leia da direita para a esquerda: <code>Path `email` is required</code> é "o caminho <code>email</code> é obrigatório"; <code>Cliente validation failed</code> diz que o Model <code>Cliente</code> não passou na validação. O <code>ValidationError</code> carrega um objeto <code>errors</code> com uma entrada por campo problemático — é dele que você tira a mensagem para mostrar no formulário (aula <a href="validacao-mongoose.html">Validação</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — e-mail repetido num campo <code>unique</code></strong>
+<p>Aqui a validação do Mongoose passa (o formato está certo), mas o <strong>índice único</strong> do banco recusa. Quem fala é o servidor:</p>
+<pre class="file" data-file="errado2.js">await Cliente.create({ nome: 'Outra Ana', email: 'ana.nova@lojinha.com' });
+await Cliente.create({ nome: 'Mais uma', email: 'ana.nova@lojinha.com' });</pre>
+<pre class="out">MongoServerError: E11000 duplicate key error collection: loja.clientes index: email_1 dup key: { email: "ana.nova@lojinha.com" }</pre>
+<p><code>E11000</code> é o código de erro de chave duplicada. <code>collection: loja.clientes</code> diz onde; <code>index: email_1</code> diz qual índice (o nome padrão é campo + direção); <code>dup key</code> mostra o valor repetido. Note que o <code>unique</code> não é uma validação do Mongoose: é um índice no banco, e por isso o erro tem outra cara — e só aparece depois que o índice existe, o que acontece no <code>Model.init()</code> ou na primeira gravação.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — esquecer o <code>await</code></strong>
+<p>O mais traiçoeiro, porque não é bem um erro: o programa continua, imprime, e o dado não está lá — ou chega depois. O que aparece na tela é uma promessa pendente:</p>
+<pre class="file" data-file="errado3.js">const r = Cliente.create({ nome: 'Sem Await', email: 'semawait2@lojinha.com' });
+console.log(r);
+console.log('r.nome:', r.nome);</pre>
+<pre class="out">Promise { &lt;pending&gt; }
+r.nome: undefined</pre>
+<p><code>Promise { &lt;pending&gt; }</code> é o recado: você está segurando a <strong>promessa</strong>, não o documento. Enquanto ela não resolve, <code>r.nome</code> não existe. A correção é <code>const r = await Cliente.create(…)</code>. E cuidado com o efeito colateral em scripts: um <code>save()</code> sem <code>await</code> no fim do programa pode ser interrompido pelo encerramento do processo, e aí o dado se perde de verdade.</p>
+</div>
+
+<hr>
+
+<h2>9. Gravar vários: o que acontece quando um falha</h2>
+
+<p>Vale ver o efeito do <code>ordered</code> na prática, porque ele muda o resultado de uma importação. Com o padrão (<code>ordered: true</code>), o <code>insertMany</code> valida a lista e, no primeiro documento inválido, aborta tudo:</p>
+
+<pre class="file" data-file="lote.js">await Cliente.insertMany([
+  { nome: 'Ana', email: 'a@x.com', idade: 30 },
+  { email: 'b@x.com', idade: 20 },
+  { nome: 'Carla', email: 'c@x.com', idade: 12 }
+]);</pre>
+
+<pre class="term">$ node lote.js
+ValidationError: ClienteIns validation failed: nome: Path `nome` is required.
+quantos erros? 1
+chaves: [ 'nome' ]
+no banco: 0</pre>
+
+<p>Nenhum documento entrou, e o erro fala de <strong>um</strong> campo só: o Mongoose para no primeiro problema e reporta aquele. Se você quisesse gravar a Ana e a Carla e apenas relatar o documento sem nome, usaria <code>ordered: false</code> e leria a lista de erros. Numa importação de planilha, essa escolha é a diferença entre "importei 9.999 linhas e anotei a ruim" e "não importei nada".</p>
+
+<hr>
+
+<h2>10. Referência rápida: criar documentos</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>Devolve</th><th>Observação</th></tr>
+<tr><td><code>new Model(dados)</code></td><td>documento em memória</td><td>não grava; <code>isNew</code> é <code>true</code></td></tr>
+<tr><td><code>doc.save()</code></td><td>o próprio documento</td><td>insere se <code>isNew</code>, atualiza se não</td></tr>
+<tr><td><code>Model.create(dados)</code></td><td>o documento gravado</td><td>com lista, devolve lista</td></tr>
+<tr><td><code>Model.insertMany(lista)</code></td><td>lista de documentos</td><td>um comando só; aceita <code>{ ordered: false }</code></td></tr>
+<tr><td><code>Model.insertMany(lista, { ordered: false })</code></td><td>lista (ou erro com <code>insertedDocs</code>)</td><td>continua depois de uma falha</td></tr>
+<tr><td><code>new Model().validateSync()</code></td><td><code>undefined</code> ou <code>ValidationError</code></td><td>confere sem gravar</td></tr>
+<tr><td><code>doc.isNew</code></td><td><code>true</code> / <code>false</code></td><td>muda no primeiro <code>save()</code></td></tr>
+<tr><td><code>doc._id</code></td><td>ObjectId</td><td>existe antes da gravação</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:nome: 'Boné'">
+<p class="try-task"><strong>Missão:</strong> gravar vários de uma vez é o trabalho do <code>insertMany()</code>. O código abaixo só lista as roupas que já existem. Insira <code>Boné</code> e <code>Moletom</code> (categoria <code>roupa</code>) de uma vez e traga a lista de roupas com os dois novos.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ categoria: "roupa" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.insertMany([{ nome: "Boné", preco: 39.9, estoque: 5, categoria: "roupa" }, { nome: "Moletom", preco: 149.9, estoque: 3, categoria: "roupa" }])
+db.produtos.find({ categoria: "roupa" })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual é a diferença entre <code>new Cliente({…})</code> e <code>Cliente.create({…})</code>?</p><label><input type="radio" name="q1"> nenhuma: os dois gravam na hora</label><label><input type="radio" name="q1"> <code>new</code> grava e <code>create</code> só monta o objeto</label><label><input type="radio" name="q1"> <code>new</code> só monta o documento em memória; <code>create</code> monta, valida e grava</label><label><input type="radio" name="q1"> <code>create</code> só funciona com listas</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que acontece se você chamar <code>save()</code> duas vezes no mesmo documento?</p><label><input type="radio" name="q2"> dois documentos são inseridos, com <code>_id</code> diferentes</label><label><input type="radio" name="q2"> o mesmo documento é atualizado; o total na coleção não muda</label><label><input type="radio" name="q2"> dá <code>E11000 duplicate key</code></label><label><input type="radio" name="q2"> o segundo <code>save()</code> é ignorado sem aviso</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. O que a mensagem <code>E11000 duplicate key error</code> quer dizer?</p><label><input type="radio" name="q3"> o Schema tem um campo obrigatório vazio</label><label><input type="radio" name="q3"> o banco está desconectado</label><label><input type="radio" name="q3"> o documento tem mais campos que o Schema permite</label><label><input type="radio" name="q3"> um índice único do banco encontrou um valor repetido</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const dora = await Cliente.<input data-answer="create">({ nome: "Dora", email: "dora@lojinha.com" });</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>new Model({…})</code> monta o documento em memória; <code>save()</code> valida e grava.</li>
+  <li><code>Model.create({…})</code> faz os dois passos de uma vez; com lista, devolve lista.</li>
+  <li><code>insertMany([…])</code> manda um comando só e é o caminho para volume.</li>
+  <li>O <code>_id</code> nasce no seu processo, antes do <code>save()</code>; o <code>isNew</code> vira <code>false</code> depois da primeira gravação.</li>
+  <li>Salvar de novo <strong>atualiza</strong> o mesmo documento: o total na coleção não muda e o <code>updatedAt</code> anda.</li>
+  <li><code>default</code>, <code>timestamps</code> e <code>__v</code> são acrescentados na gravação; campo fora do Schema é descartado.</li>
+  <li><code>E11000</code> vem do índice único do banco; <code>ValidationError</code> vem do Schema, no seu processo.</li>
+  <li>Sem <code>await</code>, o que aparece é <code>Promise { &lt;pending&gt; }</code> — e o dado pode nem ser gravado.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Consultando com Mongoose — find, select, sort e lean | Guia MongoDB</title>
+<meta name="description" content="As consultas do Mongoose para quem está começando: find, findOne, findById, select, sort, limit, skip, where, lean e countDocuments, com as saídas reais e os erros explicados.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Mongoose <span class="hl">Consultando</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já grava clientes. Agora precisa <strong>ler</strong>: quem mora em São Paulo, quem tem mais de 30 anos, qual é o cliente do <code>_id</code> que veio na URL, quantos são. No MongoDB puro isso é <code>find()</code> com filtro, projeção e <code>sort()</code> (aulas <a href="find.html">find()</a> e <a href="projecao.html">Projeção</a>). No Mongoose os mesmos recursos existem, mas embrulhados num <strong>objeto de consulta</strong> que você monta em pedaços: cada método devolve a própria consulta, e nada vai ao banco até ela ser executada. Entender isso é o que separa quem escreve consulta por tentativa de quem sabe o que está mandando.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li><code>Model.find()</code> e <code>Model.findOne()</code>: a lista e o documento.</li>
+  <li>Projeção com <code>select()</code>: trazer só os campos que importam.</li>
+  <li><code>sort()</code>, <code>limit()</code> e <code>skip()</code> para ordenar e paginar.</li>
+  <li>Que a consulta é um <strong>objeto</strong> montado em pedaços, e como inspecioná-lo com <code>getFilter()</code> e <code>getOptions()</code>.</li>
+  <li>O encadeamento com <code>where()</code>, que imita o inglês: <code>where('idade').gt(30)</code>.</li>
+  <li><code>lean()</code>: quando você quer objeto simples em vez de documento.</li>
+  <li><code>findById()</code>, <code>countDocuments()</code>, <code>distinct()</code> e <code>exists()</code>.</li>
+  <li>O que é <code>CastError</code> e por que ele aparece antes de o banco ser consultado.</li>
+  <li>Os três erros reais: id inválido, texto num campo numérico e projeção misturada.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas com o <strong>Mongoose 8.24.11</strong> sobre o <strong>MongoDB 8.0</strong>, banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>, projeto em <code>/home/ana/loja</code>). A coleção <code>clientes</code> tem três documentos: Ana (28, São Paulo, VIP), Bruno (34, Rio de Janeiro) e Carla (25, São Paulo).</p>
+
+<hr>
+
+<h2>1. A ideia: o pedido escrito num papel</h2>
+
+<p>Volte ao balcão do fichário. Quando a Ana pede "as fichas de São Paulo, da mais velha para a mais nova, só as duas primeiras", ela não grita isso de uma vez. Ela escreve o pedido num papel, em pedaços: primeiro o critério (São Paulo), depois a ordem (idade decrescente), depois o limite (duas). Só quando o papel está pronto ela entrega ao atendente.</p>
+
+<p>No Mongoose é igual, e isso é literal. <code>Cliente.find({ cidade: 'São Paulo' })</code> <strong>não vai ao banco</strong>: devolve um objeto de consulta, com o filtro guardado dentro. Cada método encadeado — <code>.sort()</code>, <code>.limit()</code>, <code>.select()</code> — acrescenta um pedaço ao papel e devolve o mesmo objeto. A consulta só sai quando você faz <code>await</code> nela, chama <code>.exec()</code> ou usa um método que executa, como <code>countDocuments()</code>.</p>
+
+<p>Essa preguiça (o nome técnico é <em>lazy</em>) tem duas consequências práticas. A boa: dá para montar a consulta aos poucos, dentro de um <code>if</code>, sem mandar comando inútil para o servidor. A ruim: esquecer o <code>await</code> não dá erro — devolve a consulta, não os documentos, e você passa meia hora achando que o banco está vazio. É o mesmo tropeço do <code>save()</code> sem <code>await</code>, com outra cara.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No balcão</th><th>No Mongoose</th></tr>
+<tr><td>O pedido escrito num papel</td><td>O objeto de consulta (<code>const q = Cliente.find(…)</code>)</td></tr>
+<tr><td>Acrescentar "da mais velha para a mais nova"</td><td><code>.sort({ idade: -1 })</code></td></tr>
+<tr><td>Acrescentar "só as duas primeiras"</td><td><code>.limit(2)</code></td></tr>
+<tr><td>Entregar o papel ao atendente</td><td><code>await q</code> ou <code>await q.exec()</code></td></tr>
+<tr><td>As fichas que voltam</td><td>Os documentos (instâncias do Model)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. <code>find()</code> e <code>findOne()</code></h2>
+
+<p>O filtro é o mesmo objeto do <code>mongosh</code>: pares <code>campo: valor</code>, operadores com <code>$</code>. O que muda é o que vem depois.</p>
+
+<pre class="file" data-file="buscar.js">const paulistas = await Cliente.find({ cidade: 'São Paulo' });
+console.log(paulistas);</pre>
+
+<dl class="anatomy">
+  <dt>Cliente</dt><dd>o Model. Ele já carrega o Schema e o nome da coleção (<code>clientes</code>), então você não repete nada disso na consulta.</dd>
+  <dt>.find(…)</dt><dd>o método de busca. Devolve uma <strong>consulta</strong>, que é uma promessa com poderes extras: aceita encadeamento e só executa quando você a resolve.</dd>
+  <dt>{ cidade: 'São Paulo' }</dt><dd>o filtro, idêntico ao do <code>mongosh</code>. Antes de enviar, o Mongoose faz o <strong>casting</strong> dos valores conforme o Schema — se o campo é <code>Number</code> e você passa <code>'30'</code>, ele converte para <code>30</code>.</dd>
+  <dt>await</dt><dd>o que dispara a ida ao banco. Sem ele, você imprime a consulta, não o resultado.</dd>
+</dl>
+
+<pre class="term">$ node buscar.js
+[
+  {
+    _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c01'),
+    nome: 'Ana',
+    email: 'ana@lojinha.com',
+    idade: 28,
+    cidade: 'São Paulo',
+    vip: true
+  },
+  {
+    _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c03'),
+    nome: 'Carla',
+    email: 'carla@lojinha.com',
+    idade: 25,
+    cidade: 'São Paulo'
+  }
+]</pre>
+
+<p>O resultado é uma lista de <strong>documentos</strong>, não de objetos simples: cada item é uma instância do Model, com os métodos do documento disponíveis. O <code>findOne()</code> devolve um documento só, ou <code>null</code> — a mesma diferença do <code>mongosh</code> (aula <a href="findOne.html">findOne()</a>).</p>
+
+<hr>
+
+<h2>3. <code>select()</code>: só os campos que importam</h2>
+
+<p>Trazer o documento inteiro quando você só precisa do nome e da idade é desperdício de rede e de memória. O <code>select()</code> aceita a mesma sintaxe da projeção do MongoDB: nomes separados por espaço, com sinal de menos para excluir.</p>
+
+<pre class="file" data-file="select.js">const nomes = await Cliente.find({ cidade: 'São Paulo' }).select('nome idade -_id');
+console.log(nomes);</pre>
+
+<pre class="term">$ node select.js
+[ { nome: 'Ana', idade: 28 }, { nome: 'Carla', idade: 25 } ]</pre>
+
+<p>Uma regra que pega todo mundo: <strong>não misture incluir e excluir</strong>, exceto para o <code>_id</code>. <code>'nome idade -_id'</code> é válido (inclui dois campos, exclui só o identificador). <code>'nome -cidade'</code> não é — ou você lista o que quer, ou lista o que não quer. O erro é do servidor e está na seção 9.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>Traz</th></tr>
+<tr><td><code>.select('nome idade')</code></td><td><code>nome</code>, <code>idade</code> e <code>_id</code> (o <code>_id</code> vem sempre)</td></tr>
+<tr><td><code>.select('nome idade -_id')</code></td><td><code>nome</code> e <code>idade</code>, sem <code>_id</code></td></tr>
+<tr><td><code>.select('-email -vip')</code></td><td>tudo, menos <code>email</code> e <code>vip</code></td></tr>
+<tr><td><code>.select({ nome: 1, idade: 1, _id: 0 })</code></td><td>o mesmo, no formato de objeto</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:\{ nome: 'Ana', idade: 28 \}">
+<p class="try-task"><strong>Missão:</strong> o <code>.select('nome idade -_id')</code> vira uma projeção no banco. O código abaixo traz <code>nome</code> e <code>cidade</code>, com o <code>_id</code> junto. Faça a busca trazer <strong>nome e idade</strong>, sem o <code>_id</code>, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" }, { nome: 1, cidade: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" }, { nome: 1, idade: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>4. <code>sort()</code>, <code>limit()</code> e <code>skip()</code></h2>
+
+<p>Ordenar e paginar é a mesma dupla do <code>mongosh</code>, com a vantagem de você poder encadear na ordem que fizer sentido para quem lê. <code>1</code> é crescente, <code>-1</code> é decrescente.</p>
+
+<pre class="file" data-file="ordenar.js">const maisVelhos = await Cliente.find()
+  .sort({ idade: -1 })
+  .limit(2)
+  .select('nome idade -_id');
+
+const segundaPagina = await Cliente.find()
+  .sort({ nome: 1 })
+  .skip(1)
+  .limit(1)
+  .select('nome -_id');</pre>
+
+<pre class="term">$ node ordenar.js
+[3) sort e limit]
+[ { nome: 'Bruno', idade: 34 }, { nome: 'Ana', idade: 28 } ]
+[4) paginacao]
+[ { nome: 'Bruno' } ]</pre>
+
+<p>O <code>skip()</code> é o que dá a página 2: pulei o primeiro nome em ordem alfabética (Ana) e trouxe o seguinte (Bruno). Cuidado com o custo: <code>skip(10000)</code> obriga o servidor a percorrer e descartar dez mil documentos, mesmo com índice. Para paginação de verdade em coleção grande, o padrão é <em>cursor</em>: guardar o último valor visto e filtrar por ele (<code>{ nome: { $gt: 'Bruno' } }</code>), em vez de pular.</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Bruno'">
+<p class="try-task"><strong>Missão:</strong> <code>.sort({ idade: 1 }).limit(1)</code> traz o cliente mais novo. O código abaixo faz isso e imprime a Ana. Inverta a ordem para trazer o <strong>mais velho</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find().sort({ idade: 1 }).limit(1)</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find().sort({ idade: -1 }).limit(1)</pre>
+</div>
+
+<hr>
+
+<h2>5. A consulta é um objeto que você monta</h2>
+
+<p>Esta é a parte que muda a forma de pensar. Cada método encadeado devolve <strong>a mesma consulta</strong>, com mais um pedaço guardado. Você pode montar aos poucos, imprimir o que já foi montado e só então executar:</p>
+
+<pre class="file" data-file="montar.js">const q = Cliente.find({ cidade: 'São Paulo' })
+  .sort({ idade: -1 })
+  .limit(1)
+  .select('nome -_id');
+
+console.log('getFilter:', q.getFilter());
+console.log('getOptions:', q.getOptions());
+console.log(await q);</pre>
+
+<pre class="term">$ node montar.js
+getFilter: { cidade: 'São Paulo' }
+getOptions: { sort: { idade: -1 }, limit: 1 }
+[ { nome: 'Ana' } ]</pre>
+
+<p><code>getFilter()</code> mostra o filtro que será enviado; <code>getOptions()</code> mostra o resto (ordem, limite, projeção). É a ferramenta de depuração mais direta do Mongoose: quando a consulta "não acha nada", imprima o filtro e compare com os documentos reais. Nove entre dez vezes há um campo com nome errado, um texto onde devia haver número, ou um <code>$gt</code> digitado como <code>$gte</code>.</p>
+
+<p>O outro jeito de montar é o <code>where()</code>, que imita o inglês falado e deixa o filtro mais legível quando há vários operadores:</p>
+
+<pre class="file" data-file="where.js">const velhos = await Cliente.find()
+  .where('idade').gt(30)
+  .select('nome idade -_id');
+console.log(velhos);</pre>
+
+<pre class="term">$ node where.js
+[ { nome: 'Bruno', idade: 34 } ]</pre>
+
+<p>Cada método de comparação tem um nome: <code>.gt()</code>, <code>.gte()</code>, <code>.lt()</code>, <code>.lte()</code>, <code>.ne()</code>, <code>.in()</code>, <code>.nin()</code>, <code>.regex()</code>. São os mesmos operadores do <code>mongosh</code> (<code>$gt</code>, <code>$in</code>…) sem o cifrão. Os dois estilos geram exatamente o mesmo comando; escolha o que se lê melhor no seu caso.</p>
+
+<p>Para o "ou" existe o <code>.or()</code>, que recebe uma lista de filtros e casa com qualquer um deles. É o <code>$or</code> da aula <a href="op-and-or.html">$and e $or</a>, com um nome mais gentil:</p>
+
+<pre class="file" data-file="ou.js">const clientes = await Cliente.find()
+  .or([{ cidade: 'Rio de Janeiro' }, { idade: { $lt: 26 } }])
+  .select('nome cidade idade -_id');
+console.log(clientes);</pre>
+
+<pre class="term">$ node ou.js
+[
+  { nome: 'Bruno', idade: 34, cidade: 'Rio de Janeiro' },
+  { nome: 'Carla', idade: 25, cidade: 'São Paulo' }
+]</pre>
+
+<p>E para busca parcial de texto, uma expressão regular entra direto no filtro — o Mongoose aceita o objeto <code>RegExp</code> do JavaScript e o transforma em <code>$regex</code>:</p>
+
+<pre class="file" data-file="comeca-com-a.js">const comA = await Cliente.find({ nome: /^A/ }).select('nome -_id');
+console.log(comA);</pre>
+
+<pre class="term">$ node comeca-com-a.js
+[ { nome: 'Ana' } ]</pre>
+
+<p>O custo disso é alto e vale saber antes de usar: uma expressão regular que <strong>não começa com âncora</strong> (<code>/ana/</code>, sem o <code>^</code>) não consegue usar índice e obriga o servidor a ler a coleção inteira. Numa coleção de mil clientes, ninguém nota; numa de um milhão, a consulta vira o gargalo do site. Para busca de texto de verdade existe o índice de texto (aula <a href="indice-texto.html">Índice de Texto</a>).</p>
+
+<p>Um último detalhe do objeto de consulta: ele é <em>thenable</em>, ou seja, tem o método <code>.then()</code> e por isso funciona com <code>await</code>. Se você preferir o estilo explícito, <code>.exec()</code> faz a mesma coisa e deixa claro no código que ali começa uma ida ao banco:</p>
+
+<pre class="file" data-file="exec.js">const q = Cliente.find({ vip: true }).select('nome -_id');
+console.log('é promessa?', typeof q.then === 'function');
+console.log('exec:', await q.exec());</pre>
+
+<pre class="term">$ node exec.js
+é promessa? true
+exec: [ { nome: 'Ana' } ]</pre>
+
+<hr>
+
+<h2>6. <code>lean()</code>: documento ou objeto simples?</h2>
+
+<p>Hidratar documento custa: cada item vira uma instância de classe, com getters, setters e o vínculo ao Schema. Para uma tela que só vai imprimir os dados, isso é trabalho jogado fora. O <code>lean()</code> diz "não hidrate, me devolva objetos simples":</p>
+
+<pre class="file" data-file="lean.js">const magro = await Cliente.find({ cidade: 'São Paulo' }).select('nome -_id').lean();
+console.log(magro);
+console.log('é instância do Model?', magro[0] instanceof Cliente);</pre>
+
+<pre class="term">$ node lean.js
+[ { nome: 'Ana' }, { nome: 'Carla' } ]
+é instância do Model? false</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Sem <code>lean()</code></th><th>Com <code>lean()</code></th></tr>
+<tr><td>O que vem</td><td>instância do Model (documento)</td><td>objeto simples do JavaScript</td></tr>
+<tr><td><code>instanceof Model</code></td><td><code>true</code></td><td><code>false</code></td></tr>
+<tr><td>Pode chamar <code>doc.save()</code></td><td>sim</td><td>não</td></tr>
+<tr><td>Velocidade e memória</td><td>mais lento, mais memória</td><td>mais rápido, menos memória</td></tr>
+<tr><td>Use quando</td><td>vai alterar e salvar o documento</td><td>vai só ler, mandar para API ou template</td></tr>
+</table>
+</div>
+
+<p>Numa lista de mil clientes, o <code>lean()</code> costuma ser a diferença entre uma resposta de 20 ms e uma de 35 ms. Não é mágica, mas é de graça — só exige que você não vá chamar métodos do documento depois.</p>
+
+<p>Vale lembrar o que se perde além dos métodos: campos virtuais (aqueles que o Schema calcula na hora, como <code>nomeCompleto</code>, que o Schema monta a partir de outros campos) não existem no objeto simples, porque virtual não é gravado no banco. Se o seu código de tela depende de um virtual, ou você abre mão do <code>lean()</code>, ou calcula o valor na mão. Em troca, o objeto simples é o que o <code>JSON.stringify</code> entende sem reclamar — e é o que você manda numa API.</p>
+
+<hr>
+
+<h2>7. Buscar por <code>_id</code> e contar</h2>
+
+<p>Três métodos que não são <code>find()</code> e você vai usar todo dia:</p>
+
+<pre class="file" data-file="por-id.js">console.log(await Cliente.findById('664f1a2b3c4d5e6f7a8b9c03').select('nome cidade -_id'));
+
+console.log('countDocuments:', await Cliente.countDocuments({ cidade: 'São Paulo' }));
+console.log('distinct:', await Cliente.distinct('cidade'));
+console.log('exists:', await Cliente.exists({ nome: 'Zeca' }));
+console.log('exists (Ana):', await Cliente.exists({ nome: 'Ana' }));</pre>
+
+<pre class="term">$ node por-id.js
+{ nome: 'Carla', cidade: 'São Paulo' }
+countDocuments: 2
+distinct: [ 'Rio de Janeiro', 'São Paulo' ]
+exists: null
+exists (Ana): { _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c01') }
+</pre>
+
+<p>O <code>findById(id)</code> é atalho para <code>findOne({ _id: id })</code>, com uma diferença importante: ele faz o <strong>casting</strong> do valor para ObjectId. Se o texto não for um ObjectId válido, o erro é imediato — e é o erro 1 da seção 9. Já o <code>exists()</code> devolve o <code>_id</code> do primeiro documento que casar, ou <code>null</code>. Note que ele não devolve <code>true</code>/<code>false</code>: em <code>if (await Cliente.exists(…))</code> funciona, mas imprimir o resultado engana.</p>
+
+<p>Há dois contadores, e escolher o errado custa tempo. <code>countDocuments(filtro)</code> conta de verdade, com o filtro que você passar — é preciso, e proporcional ao trabalho. <code>estimatedDocumentCount()</code> usa os metadados da coleção e responde na hora, mas <strong>não aceita filtro</strong>:</p>
+
+<pre class="file" data-file="contadores.js">console.log(await Cliente.estimatedDocumentCount());
+console.log(await Cliente.countDocuments({ vip: true }));</pre>
+
+<pre class="term">$ node contadores.js
+3
+1</pre>
+
+<p>A regra é simples: quer o total da coleção para um painel? <code>estimatedDocumentCount()</code>. Quer o total com critério, ou precisa do número exato para decidir algo? <code>countDocuments()</code>. Em coleção pequena os dois dão o mesmo resultado, e a diferença só aparece no volume.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>Devolve</th><th>Equivalente no mongosh</th></tr>
+<tr><td><code>Model.find(f)</code></td><td>lista de documentos</td><td><code>db.clientes.find(f)</code></td></tr>
+<tr><td><code>Model.findOne(f)</code></td><td>documento ou <code>null</code></td><td><code>db.clientes.findOne(f)</code></td></tr>
+<tr><td><code>Model.findById(id)</code></td><td>documento ou <code>null</code></td><td><code>db.clientes.findOne({ _id: id })</code></td></tr>
+<tr><td><code>Model.countDocuments(f)</code></td><td>número</td><td><code>db.clientes.countDocuments(f)</code></td></tr>
+<tr><td><code>Model.distinct(campo)</code></td><td>lista de valores únicos</td><td><code>db.clientes.distinct(campo)</code></td></tr>
+<tr><td><code>Model.exists(f)</code></td><td><code>{ _id }</code> ou <code>null</code></td><td><code>db.clientes.findOne(f, { _id: 1 })</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>8. Formas diferentes de escrever a mesma consulta</h2>
+
+<p>Quatro jeitos de pedir "os dois mais velhos, só nome e idade". Todos geram o mesmo comando no banco:</p>
+
+<pre class="file" data-file="formas.js">// 1) filtro e encadeamento
+await Cliente.find({}).sort({ idade: -1 }).limit(2).select('nome idade -_id');
+
+// 2) where
+await Cliente.find().sort({ idade: -1 }).limit(2).select('nome idade -_id');
+
+// 3) opções no findOne quando o resultado é único
+await Cliente.findOne({ cidade: 'São Paulo' }).sort({ idade: -1 }).select('nome');
+
+// 4) aggregate, quando a consulta cresce demais
+await Cliente.aggregate([
+  { $sort: { idade: -1 } },
+  { $limit: 2 },
+  { $project: { _id: 0, nome: 1, idade: 1 } }
+]);</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Quando usar</th><th>Custo</th></tr>
+<tr><td>Encadeamento (<code>find().sort().limit()</code>)</td><td>quase sempre</td><td>nenhum: é o caminho normal</td></tr>
+<tr><td><code>where()</code></td><td>filtros com vários operadores</td><td>nenhum: vira o mesmo filtro</td></tr>
+<tr><td><code>findOne()</code> com opções</td><td>quando só pode haver um resultado</td><td>nenhum</td></tr>
+<tr><td><code>aggregate()</code></td><td>agrupar, calcular, juntar coleções</td><td>mais lento de montar e de rodar; use quando precisar</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os três erros desta aula têm uma característica em comum: os dois primeiros acontecem <strong>antes</strong> de o banco ser consultado, na etapa de casting.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>findById</code> com texto que não é ObjectId</strong>
+<p>O <code>_id</code> do MongoDB é um ObjectId de 24 caracteres hexadecimais. Passar <code>'abc'</code> é pedir para converter o impossível:</p>
+<pre class="file" data-file="errado.js">await Cliente.findById('abc');</pre>
+<pre class="out">CastError: Cast to ObjectId failed for value "abc" (type string) at path "_id" for model "Cliente"</pre>
+<p>Traduzindo: "a conversão para ObjectId falhou para o valor <code>abc</code>, que é texto, no caminho <code>_id</code>, do Model <code>Cliente</code>". Repare que o erro já diz o Model — é o Mongoose falando, não o MongoDB. A correção é validar antes: <code>mongoose.isValidObjectId(id)</code> devolve <code>true</code> ou <code>false</code>, e você responde 404 em vez de estourar.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — texto num campo que o Schema diz ser número</strong>
+<p>Aqui o casting tenta converter <code>'trinta'</code> em número e também não consegue. Antes, com <code>'30'</code>, teria dado certo:</p>
+<pre class="file" data-file="errado2.js">await Cliente.find({ idade: 'trinta' });</pre>
+<pre class="out">CastError: Cast to Number failed for value "trinta" (type string) at path "idade" for model "Cliente"</pre>
+<p>Este erro é uma proteção: sem ele, o Mongoose mandaria o texto ao banco, a busca não acharia nada e você ficaria procurando o problema no lugar errado. Quando aparecer, confira a origem do dado — quase sempre é um <code>req.query</code> ou um campo de formulário, que chegam sempre como texto.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — projeção misturando incluir e excluir</strong>
+<p><code>'nome -cidade'</code> não diz se você quer só o nome ou tudo menos a cidade. O servidor recusa:</p>
+<pre class="file" data-file="errado3.js">await Cliente.find({}, 'nome -cidade');</pre>
+<pre class="out">MongoServerError: Cannot do exclusion on field cidade in inclusion projection</pre>
+<p>"Não é possível excluir o campo <code>cidade</code> numa projeção de inclusão". A mensagem é do MongoDB, não do Mongoose — ela só aparece depois do envio. Escolha um dos dois: <code>select('nome')</code> (só o nome e o <code>_id</code>) ou <code>select('-cidade')</code> (tudo menos a cidade). A única exceção é o <code>_id</code>, que pode ser excluído junto com uma lista de inclusão.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida: consultas no Mongoose</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Método</th><th>O que faz</th><th>Equivalente no mongosh</th></tr>
+<tr><td><code>.find(f)</code></td><td>busca e devolve lista</td><td><code>find(f)</code></td></tr>
+<tr><td><code>.findOne(f)</code></td><td>busca e devolve um ou <code>null</code></td><td><code>findOne(f)</code></td></tr>
+<tr><td><code>.findById(id)</code></td><td>busca pelo <code>_id</code></td><td><code>findOne({ _id: id })</code></td></tr>
+<tr><td><code>.select('a b -c')</code></td><td>projeção</td><td><code>find(f, { a: 1, b: 1, c: 0 })</code></td></tr>
+<tr><td><code>.sort({ campo: 1 })</code></td><td>ordem (1 crescente, -1 decrescente)</td><td><code>sort({ campo: 1 })</code></td></tr>
+<tr><td><code>.limit(n)</code></td><td>no máximo <code>n</code> documentos</td><td><code>limit(n)</code></td></tr>
+<tr><td><code>.skip(n)</code></td><td>pula os <code>n</code> primeiros</td><td><code>skip(n)</code></td></tr>
+<tr><td><code>.where('c').gt(v)</code></td><td>filtro com operador</td><td><code>{ c: { $gt: v } }</code></td></tr>
+<tr><td><code>.lean()</code></td><td>objeto simples em vez de documento</td><td>—</td></tr>
+<tr><td><code>.getFilter()</code> / <code>.getOptions()</code></td><td>inspeciona a consulta montada</td><td>—</td></tr>
+<tr><td><code>.countDocuments(f)</code></td><td>conta</td><td><code>countDocuments(f)</code></td></tr>
+<tr><td><code>.exists(f)</code></td><td><code>{ _id }</code> ou <code>null</code></td><td><code>findOne(f, { _id: 1 })</code></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:nome: 'Carla'">
+<p class="try-task"><strong>Missão:</strong> <code>Model.findById(3)</code> vira <code>findOne({ _id: 3 })</code> no banco. O código abaixo busca o <code>_id: 2</code> e traz o Bruno. Busque o usuário de <code>_id: 3</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.findOne({ _id: 2 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.findOne({ _id: 3 })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>Cliente.find({ cidade: 'São Paulo' })</code> devolve, sem <code>await</code>?</p><label><input type="radio" name="q1"> a lista de documentos</label><label><input type="radio" name="q1"> um objeto de consulta, que só vai ao banco quando executado</label><label><input type="radio" name="q1"> <code>null</code></label><label><input type="radio" name="q1"> um erro de sintaxe</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Para que serve o <code>.lean()</code>?</p><label><input type="radio" name="q2"> para trazer menos campos do documento</label><label><input type="radio" name="q2"> para contar os documentos sem trazer nenhum</label><label><input type="radio" name="q2"> para receber objetos simples em vez de documentos hidratados</label><label><input type="radio" name="q2"> para ordenar por um campo</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Você chamou <code>Cliente.findById('abc')</code> e recebeu <code>CastError</code>. Por quê?</p><label><input type="radio" name="q3"> porque <code>'abc'</code> não é um ObjectId válido e a conversão falhou antes de consultar o banco</label><label><input type="radio" name="q3"> porque o banco está desconectado</label><label><input type="radio" name="q3"> porque não existe documento com esse <code>_id</code></label><label><input type="radio" name="q3"> porque <code>findById</code> só aceita número</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const clientes = await Cliente.find({ cidade: "São Paulo" }).<input data-answer="lean">();</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>Model.find()</code> devolve lista; <code>findOne()</code> devolve um documento ou <code>null</code>; <code>findById()</code> busca pelo <code>_id</code> com casting.</li>
+  <li>A consulta é um <strong>objeto montado em pedaços</strong>: nada vai ao banco até o <code>await</code>.</li>
+  <li><code>select()</code> projeta campos; não misture incluir e excluir, exceto o <code>_id</code>.</li>
+  <li><code>sort()</code>, <code>limit()</code> e <code>skip()</code> ordenam e paginam; <code>skip</code> grande é caro.</li>
+  <li><code>where('idade').gt(30)</code> é o mesmo que <code>{ idade: { $gt: 30 } }</code>, com nome mais legível.</li>
+  <li><code>getFilter()</code> e <code>getOptions()</code> mostram o que será enviado — use ao depurar.</li>
+  <li><code>lean()</code> troca documento por objeto simples: mais rápido, mas sem métodos do documento.</li>
+  <li><code>CastError</code> é casting que falhou, antes do banco; valide o id com <code>mongoose.isValidObjectId()</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
