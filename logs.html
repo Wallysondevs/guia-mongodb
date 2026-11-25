@@ -225,7 +225,7 @@ admin> print(g.totalLinesWritten + " linhas; ultima: " + g.log[g.log.length - 1]
 
 <div class="warning">
 <strong>O buffer é memória, não arquivo</strong>
-<p><code>getLog</code> devolve as últimas linhas mantidas na memória — historicamente 1024. Se aconteceu algo ontem, e o servidor girou o buffer desde então, o comando <strong>não</strong> tem essa informação. O arquivo em disco tem. Use <code>getLog</code> para “agora” e o arquivo para “ontem”.</p>
+<p><code>getLog</code> devolve as linhas que estão no buffer de memória, que é limitado e circular: quando enche, a linha mais antiga sai para a mais nova entrar. E o buffer começa vazio a cada reinício — logo depois de subir o servidor, <code>totalLinesWritten</code> é pequeno e só cresce. Se aconteceu algo ontem, e o servidor girou o buffer desde então, o comando <strong>não</strong> tem essa informação. O arquivo em disco tem. Use <code>getLog</code> para “agora” e o arquivo para “ontem”.</p>
 </div>
 
 <hr>
