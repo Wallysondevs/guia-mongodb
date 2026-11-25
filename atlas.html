@@ -339,7 +339,7 @@ MongoServerError: Authentication failed.</pre>
 
 <div class="mc" data-answer="4"><p class="mc-q">3. Você conecta com usuário e senha certos, mas o cluster recusa a conexão. Qual é a causa mais provável?</p><label><input type="radio" name="q3"> o MongoDB não aceita acesso pela internet</label><label><input type="radio" name="q3"> falta instalar o <code>mongod</code> na sua máquina</label><label><input type="radio" name="q3"> o banco <code>loja</code> não existe ainda</label><label><input type="radio" name="q3"> o seu IP não está na lista de acesso do cluster</label></div>
 
-<div class="exercise"><h2>Complete o código</h2><div class="ex-code">mongosh "mongodb+<input data-answer="srv">://ana_loja:SenhaForte123@cluster0.ab1cd.mongodb.net/loja"</div></div>
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">mongosh --<input data-answer="username"> ana_loja --password</div></div>
 
 <hr>
 
