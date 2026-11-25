@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model do Mongoose — a classe que fala com a coleção | Guia MongoDB</title>
+<meta name="description" content="O Model do Mongoose para iniciantes: compilar o Model, como o nome vira o nome da coleção, o terceiro argumento para fixar a coleção, instâncias, toObject e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Mongoose <span class="hl">Model</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já tem a ficha impressa: o Schema do cliente, com nome, e-mail, idade, cidade e a lista de tags. Falta a <strong>pilha de fichas</strong> — o objeto que ela usa de verdade no programa para criar um cliente, buscar os clientes de São Paulo e contar quantos são. No Mongoose esse objeto é o <strong>Model</strong>, uma classe que carrega o Schema e sabe o nome da coleção. Nesta aula você compila o Model, entende a tradução automática de nome (<code>Cliente</code> vira <code>clientes</code>), vê o que é uma instância e descobre por que compilar o mesmo Model duas vezes dá erro.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o Model e por que ele é uma <strong>classe</strong>, não um objeto solto.</li>
+  <li>A anatomia de <code>mongoose.model('Cliente', clienteSchema)</code>.</li>
+  <li>Como o nome do Model se transforma no nome da coleção (plural, minúsculo).</li>
+  <li>Como fixar o nome da coleção com o terceiro argumento, quando ela já existe.</li>
+  <li>O que é um documento hidratado: <code>instanceof</code>, <code>toObject()</code> e <code>isNew</code>.</li>
+  <li>Os métodos que todo Model tem e o que cada um devolve.</li>
+  <li>O registro global <code>mongoose.models</code> e o <code>OverwriteModelError</code>.</li>
+  <li>A relação entre o Model e a coleção do banco — e como ver a coleção pelo driver.</li>
+  <li>Quando a coleção nasce: na primeira gravação, não antes.</li>
+</ul>
+</div>
+
+<p>Todas as saídas foram colhidas com o <strong>Mongoose 8.24.11</strong> sobre o <strong>MongoDB 8.0</strong>, no banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>, projeto em <code>/home/ana/loja</code>). A coleção <code>clientes</code> tem os três clientes de exemplo: Ana (28, São Paulo), Bruno (34, Rio de Janeiro) e Carla (25, São Paulo).</p>
+
+<hr>
+
+<h2>1. A ideia: a pilha de fichas e o balcão</h2>
+
+<p>De volta à lojinha: o Schema é a ficha impressa em branco. Mas ficha em branco não serve para nada em cima do balcão — é preciso uma <strong>pilha</strong> delas, sempre à mão, e é preciso saber em qual gaveta do fichário a pilha mora. O Model é as duas coisas ao mesmo tempo: a pilha de fichas (você pega uma em branco e preenche, ou seja, cria um documento) e a porta da gaveta (você pede as fichas que casam com um critério, ou seja, faz uma busca).</p>
+
+<p>Repare no que o Model <strong>não</strong> é: ele não é um documento. O Model é a fábrica; o documento é o que sai dela. Se você escrever <code>Cliente.find()</code>, está pedindo à pilha; se escrever <code>new Cliente({…})</code>, está pegando uma ficha em branco e preenchendo. Essa distinção parece bobagem até o dia em que você tenta chamar <code>Cliente.save()</code> e recebe um erro sem sentido: quem salva é o <em>documento</em>, não o Model.</p>
+
+<p>O Model também é o lugar onde o Schema e a coleção se encontram. O Schema diz o formato; a coleção diz onde os documentos moram. O Model junta os dois e vira a única porta de entrada daquela coleção dentro do seu programa. É por isso que a convenção é ter <strong>um arquivo por Model</strong>, exportado como módulo: todo mundo que precisa de clientes importa o mesmo <code>Cliente</code>, e ninguém inventa um Schema paralelo com o mesmo nome.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No balcão da lojinha</th><th>No Mongoose</th></tr>
+<tr><td>A ficha em branco, com os campos impressos</td><td>O <code>Schema</code></td></tr>
+<tr><td>A pilha de fichas do mesmo tipo</td><td>O <code>Model</code></td></tr>
+<tr><td>Uma ficha preenchida com os dados da Ana</td><td>Um documento (<code>new Cliente({…})</code>)</td></tr>
+<tr><td>A gaveta etiquetada "clientes"</td><td>A coleção <code>clientes</code></td></tr>
+<tr><td>"me traz as fichas da rua tal"</td><td><code>Cliente.find({ cidade: 'São Paulo' })</code></td></tr>
+<tr><td>"quantas fichas tem na gaveta?"</td><td><code>Cliente.countDocuments()</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Compilando o Model</h2>
+
+<p>Compilar, aqui, é transformar a descrição em uma classe utilizável. O comando é curto e tem três partes que você precisa reconhecer:</p>
+
+<pre class="file" data-file="Cliente.js">const mongoose = require('mongoose');
+
+const clienteSchema = new mongoose.Schema({
+  nome: { type: String, required: true, trim: true },
+  email: { type: String, lowercase: true },
+  idade: Number,
+  cidade: String,
+  vip: { type: Boolean, default: false }
+});
+
+const Cliente = mongoose.model('Cliente', clienteSchema, 'clientes');
+
+module.exports = Cliente;</pre>
+
+<dl class="anatomy">
+  <dt>mongoose.model</dt><dd>o método que compila e registra o Model. Ele devolve a classe e guarda uma referência numa lista interna do Mongoose, para que outro arquivo pegue o mesmo Model só pelo nome.</dd>
+  <dt>'Cliente'</dt><dd>o nome do Model. <strong>Singular e com maiúscula</strong> por convenção: é o nome de uma coisa, não da coleção. Desse nome sai o nome da coleção, na seção 3.</dd>
+  <dt>clienteSchema</dt><dd>o Schema que o Model carrega. É ele que dá as regras de tipo, os valores padrão e a validação. Sem o Schema, o Model não tem como saber o formato — e o erro é imediato.</dd>
+  <dt>'clientes'</dt><dd>o <strong>terceiro argumento, opcional</strong>: o nome exato da coleção no banco. Quando você o informa, o Mongoose para de adivinhar. É o que usamos na loja, porque a coleção já existia antes do Mongoose.</dd>
+  <dt>module.exports = Cliente</dt><dd>publica o Model para os outros arquivos. Quem precisa dele escreve <code>const Cliente = require('./Cliente')</code> e recebe a classe pronta, já compilada e conectada.</dd>
+</dl>
+
+<p>Repare no que não aparece: nenhuma conexão, nenhum nome de banco. O Model não sabe <em>em que servidor</em> está; ele usa a conexão padrão do Mongoose, aberta com <code>mongoose.connect()</code>. Isso é o que permite compilar o Model antes de conectar e conectar depois — o Model só vai precisar da conexão no momento em que for usado.</p>
+
+<hr>
+
+<h2>3. O nome do Model vira o nome da coleção</h2>
+
+<p>Se você omitir o terceiro argumento, o Mongoose deriva o nome da coleção do nome do Model: minúsculo e no plural. A regra é simples, mas tem exceções que assustam (plural de palavra terminada em "o", palavra já no plural, nome composto). O jeito honesto de saber é perguntar ao próprio Model:</p>
+
+<pre class="file" data-file="nomes.js">['Usuario', 'Pedido', 'Produto', 'Categoria', 'Pessoa', 'Endereco', 'Compra'].forEach((nome) =&gt; {
+  const M = mongoose.model(nome, new mongoose.Schema({ x: String }));
+  console.log(nome, '-&gt;', M.collection.name);
+});</pre>
+
+<pre class="term">$ node nomes.js
+Usuario -&gt; usuarios
+Pedido -&gt; pedidos
+Produto -&gt; produtos
+Categoria -&gt; categorias
+Pessoa -&gt; pessoas
+Endereco -&gt; enderecos
+Compra -&gt; compras</pre>
+
+<p>Duas surpresas nessa lista. <code>Endereco</code> virou <code>enderecos</code>, não "enderecoes": o pluralizador do Mongoose é simples e não conhece as regras do português. E <code>Pessoa</code> virou <code>pessoas</code>, o que dá certo por coincidência. Se o seu domínio tem palavra irregular, não brigue com a biblioteca: informe a coleção no terceiro argumento e durma tranquilo.</p>
+
+<div class="trymongosh" data-goal="out:3">
+<p class="try-task"><strong>Missão:</strong> o Model <code>Produto</code> aponta para a coleção <code>produtos</code>. O código abaixo procurou <code>produto</code>, no singular, e contou zero. Faça a contagem achar os <strong>três</strong> produtos e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produto.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.countDocuments()</pre>
+</div>
+
+<div class="note">
+<strong>Modelo em português, coleção em inglês (ou o contrário)</strong>
+<p>Nada impede <code>mongoose.model('Cliente', schema, 'customers')</code>. O nome do Model é para o seu código; o nome da coleção é para o banco. O terceiro argumento existe exatamente para casar os dois mundos — e é a peça que evita o "meu Model não acha nada" quando a coleção foi criada por outro sistema.</p>
+</div>
+
+<hr>
+
+<h2>4. Fixando a coleção: quando e por quê</h2>
+
+<p>Na loja da Ana, a coleção <code>clientes</code> nasceu antes do site, criada à mão no <code>mongosh</code>. Se o Model se chamasse <code>Cliente</code> e não fixasse nada, o Mongoose usaria <code>clientes</code> — que por sorte é o mesmo nome. Mas suponha que a coleção se chamasse <code>clientes_loja</code>: sem o terceiro argumento, o Mongoose procuraria <code>clientes</code>, não acharia e devolveria listas vazias, <strong>sem erro nenhum</strong>.</p>
+
+<pre class="file" data-file="ClienteLoja.js">// a coleção no banco se chama clientes_loja
+const Cliente = mongoose.model('Cliente', clienteSchema, 'clientes_loja');
+
+console.log(Cliente.modelName);         // Cliente
+console.log(Cliente.collection.name);   // clientes_loja</pre>
+
+<pre class="term">$ node ClienteLoja.js
+Cliente
+clientes_loja</pre>
+
+<p>Note a diferença entre <code>modelName</code> e <code>collection.name</code>: o primeiro é o nome que o seu código usa; o segundo é o nome real da gaveta. Quando algo "não acha nada", imprimir esses dois valores responde metade das dúvidas em um segundo. A outra metade é o banco: a URI do <code>connect()</code> pode estar apontando para outro banco, e aí a coleção existe — mas em outro fichário.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>O que fazer</th><th>Por quê</th></tr>
+<tr><td>Coleção nova, criada pelo seu programa</td><td>omitir o terceiro argumento</td><td>a convenção plural-minúsculo é previsível</td></tr>
+<tr><td>Coleção que já existe com outro nome</td><td><code>mongoose.model(nome, schema, 'colecao_real')</code></td><td>evita lista vazia silenciosa</td></tr>
+<tr><td>Mesmo Schema em dois bancos</td><td><code>conexao.model(nome, schema)</code></td><td>cada conexão tem seu registro de Models</td></tr>
+<tr><td>Teste automatizado</td><td>sufixo no nome: <code>'clientes_teste'</code></td><td>não apaga dado de produção</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. O Model é uma classe: instâncias e documentos hidratados</h2>
+
+<p>Quem vem de JavaScript puro estranha a expressão "documento hidratado". A ideia é simples: o driver devolve objetos comuns; o Mongoose pega esses objetos e os transforma em <strong>instâncias do Model</strong>, com métodos e com a ligação ao Schema. Hidratar é isso: dar vida de documento a um objeto que era só dado.</p>
+
+<pre class="file" data-file="instancias.js">const ana = await Cliente.findOne({ nome: 'Ana' });
+
+console.log(ana);
+console.log('instanceof Cliente:', ana instanceof Cliente);
+console.log('constructor.modelName:', ana.constructor.modelName);
+console.log('_id:', ana._id);
+console.log('ana.nome:', ana.nome);
+console.log('toObject:', ana.toObject());</pre>
+
+<pre class="term">$ node instancias.js
+{
+  _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c01'),
+  nome: 'Ana',
+  email: 'ana@lojinha.com',
+  idade: 28,
+  cidade: 'São Paulo',
+  vip: true
+}
+instanceof Cliente: true
+constructor.modelName: Cliente
+_id: new ObjectId('664f1a2b3c4d5e6f7a8b9c01')
+ana.nome: Ana
+toObject: {
+  _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c01'),
+  nome: 'Ana',
+  email: 'ana@lojinha.com',
+  idade: 28,
+  cidade: 'São Paulo',
+  vip: true
+}</pre>
+
+<p><code>instanceof Cliente</code> devolvendo <code>true</code> é a prova de que o resultado não é um objeto qualquer: é uma instância da classe. Um objeto comum não teria <code>ana.save()</code> nem <code>ana.validate()</code>. Já <code>toObject()</code> devolve um objeto simples de verdade — útil quando você vai mandar o dado para uma API, para um template ou para o <code>JSON.stringify</code>.</p>
+
+<p>Outra propriedade que muda de valor sozinha é <code>isNew</code>. Ela nasce <code>true</code> num documento criado com <code>new</code> e vira <code>false</code> depois do primeiro <code>save()</code>: é assim que o Mongoose decide entre <code>insert</code> e <code>update</code>. A aula <a href="create-mongoose.html">Criando Documentos</a> acompanha essa transição passo a passo.</p>
+
+<pre class="term">$ node novos.js
+isNew antes: true
+_id antes: new ObjectId('6b0769d2aad9f9926b636e94')
+isNew depois: false
+mesmo objeto? true</pre>
+
+<p>Repare na terceira linha: o <code>save()</code> devolve <strong>o mesmo objeto</strong>, não uma cópia. Isso é conveniência e armadilha. Conveniência porque você continua a usar <code>doc</code> depois de salvar (agora com <code>_id</code> e com as datas de <code>timestamps</code> preenchidas). Armadilha porque, se você mexer no objeto e esquecer de salvar de novo, o banco não fica sabendo.</p>
+
+<hr>
+
+<h2>6. Os métodos do Model</h2>
+
+<p>Todo Model nasce com a mesma caixa de ferramentas. Estes são os que você vai usar toda semana:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>Devolve</th><th>Para quê</th></tr>
+<tr><td><code>Model.find(filtro)</code></td><td>lista de documentos</td><td>buscar vários</td></tr>
+<tr><td><code>Model.findOne(filtro)</code></td><td>um documento ou <code>null</code></td><td>buscar um</td></tr>
+<tr><td><code>Model.findById(id)</code></td><td>um documento ou <code>null</code></td><td>buscar pelo <code>_id</code></td></tr>
+<tr><td><code>new Model(dados)</code></td><td>um documento ainda não salvo</td><td>montar antes de salvar</td></tr>
+<tr><td><code>Model.create(dados)</code></td><td>o documento salvo</td><td>criar e salvar numa linha</td></tr>
+<tr><td><code>Model.insertMany(lista)</code></td><td>lista de documentos salvos</td><td>criar vários de uma vez</td></tr>
+<tr><td><code>Model.countDocuments(filtro)</code></td><td>número</td><td>contar</td></tr>
+<tr><td><code>Model.updateOne(filtro, mudança)</code></td><td>objeto com <code>modifiedCount</code></td><td>alterar um</td></tr>
+<tr><td><code>Model.deleteOne(filtro)</code></td><td>objeto com <code>deletedCount</code></td><td>apagar um</td></tr>
+</table>
+</div>
+
+<p>Todos esses métodos são <strong>assíncronos</strong>: devolvem promessa. Sem <code>await</code>, você recebe um <code>Promise { &lt;pending&gt; }</code> e conclui, errado, que "o Mongoose não funciona". A diferença entre <code>find()</code> e <code>findOne()</code> é a mesma do <code>mongosh</code> (aula <a href="find.html">find()</a>): a lista sempre vem, mesmo com zero ou um resultado; o <code>findOne()</code> devolve <code>null</code> quando não acha.</p>
+
+<pre class="file" data-file="contar.js">const lista = await Cliente.find({});
+console.log(lista.length, lista[0] instanceof Cliente, lista.map((d) =&gt; d.nome));</pre>
+
+<pre class="term">$ node contar.js
+3 true [ 'Ana', 'Bruno', 'Carla' ]</pre>
+
+<hr>
+
+<h2>7. O registro global e o <code>OverwriteModelError</code></h2>
+
+<p>Compilar um Model registra o nome dele no Mongoose. A lista fica em <code>mongoose.models</code> e cresce conforme os arquivos são importados:</p>
+
+<pre class="file" data-file="registro.js">console.log(Object.keys(mongoose.models));
+console.log('é o mesmo objeto?', Cliente === mongoose.model('Cliente'));</pre>
+
+<pre class="term">$ node registro.js
+[
+  'Cliente',   'Usuario',
+  'Pedido',    'Produto',
+  'Categoria', 'Pessoa',
+  'Endereco',  'Compra'
+]
+é o mesmo objeto? true</pre>
+
+<p>O segundo teste é a razão de o registro existir: chamar <code>mongoose.model('Cliente')</code> com <strong>um argumento só</strong> devolve o Model já compilado, em vez de criar outro. É assim que dois arquivos diferentes usam o mesmo Model sem precisar passar o objeto de um para o outro.</p>
+
+<p>Mas há um caso em que o registro atrapalha: compilar o mesmo nome <strong>com outro Schema</strong>. O Mongoose não sabe qual dos dois vale e recusa na hora. É o erro mais comum de quem recarrega módulos em desenvolvimento ou usa <code>require</code> dentro de uma função.</p>
+
+<div class="cenario">
+<strong>Erro 1 — compilar o mesmo Model duas vezes</strong>
+<p>Aqui o arquivo do Model foi importado duas vezes, e cada importação executou o <code>mongoose.model</code> de novo, com um Schema novo:</p>
+<pre class="file" data-file="errado.js">mongoose.model('Cliente', new mongoose.Schema({ nome: String }));
+mongoose.model('Cliente', new mongoose.Schema({ nome: String, idade: Number }));</pre>
+<pre class="out">OverwriteModelError: Cannot overwrite `Cliente` model once compiled.</pre>
+<p>"Cannot overwrite `Cliente` model once compiled" quer dizer: não dá para sobrescrever um Model já compilado. Três correções possíveis: (1) exporte o Model de um arquivo só e importe de lá; (2) antes de compilar, pergunte se já existe — <code>mongoose.models.Cliente || mongoose.model('Cliente', schema)</code>; (3) no seu servidor de desenvolvimento, limpe o cache de módulos entre recarregamentos. Note que a mensagem aparece <strong>mesmo</strong> quando o terceiro argumento é diferente: o nome do Model é a chave, não o nome da coleção.</p>
+</div>
+
+<hr>
+
+<h2>8. Model × coleção: a mesma leitura pelo driver</h2>
+
+<p>O Model é uma promessa do seu programa; a coleção é o que existe no disco. Para ver a ponte, dá para ler a mesma coleção pelo driver, sem passar pelo Model:</p>
+
+<pre class="file" data-file="driver.js">console.log('Model:', Cliente.modelName);
+console.log('coleção:', Cliente.collection.name);
+console.log('banco:', Cliente.db.name);
+console.log(await Cliente.db.collection('clientes').countDocuments());</pre>
+
+<pre class="term">$ node driver.js
+Model: Cliente
+coleção: clientes
+banco: loja
+3</pre>
+
+<p><code>Cliente.db</code> é a conexão que o Model está usando — no caso, a padrão. Com ela você chega ao driver puro e pode rodar qualquer comando que o Mongoose não cobre. É a válvula de escape: quando o Model não resolve, desça um nível em vez de brigar com a biblioteca.</p>
+
+<p>E a coleção nasce quando? Não no <code>Schema</code>, não no <code>model()</code>: na <strong>primeira gravação</strong>. Isso confunde porque o MongoDB cria coleções de forma preguiçosa, e um <code>countDocuments()</code> numa coleção inexistente devolve <code>0</code> em vez de erro:</p>
+
+<pre class="file" data-file="nasce.js">const antes = await Cliente.db.listCollections({ name: 'teste_criacao' }).toArray();
+console.log('existe antes de salvar?', antes.length);
+await Model.create({ nome: 'Ana' });
+const depois = await Cliente.db.listCollections({ name: 'teste_criacao' }).toArray();
+console.log('existe depois de salvar?', depois.length);</pre>
+
+<pre class="term">$ node nasce.js
+existe antes de salvar? 0
+existe depois de salvar? 1</pre>
+
+<p>Consequência prática: um Model apontando para uma coleção que não existe não dá erro — dá zero resultados. É a mesma armadilha da aula <a href="find.html">find()</a> com o nome da coleção errado, agora um nível acima, no nome do Model.</p>
+
+<div class="trymongosh" data-goal="outre:titulo: 'Camiseta nova'">
+<p class="try-task"><strong>Missão:</strong> você criou um Model chamado <code>Novidade</code> — logo, a coleção é <code>novidades</code>, no plural. O código abaixo insere na coleção <code>novidade</code> e busca em <code>novidades</code>, então a lista sai vazia. Insira a novidade na coleção certa e faça o documento aparecer.</p>
+<pre class="script" data-file="mongosh">db.novidade.insertOne({ titulo: "Camiseta nova" })
+db.novidades.find({}, { _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.novidades.insertOne({ titulo: "Camiseta nova" })
+db.novidades.find({}, { _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três tropeços de Model, com a mensagem real. O primeiro já apareceu na seção 7; os dois seguintes são os que mais confundem.</p>
+
+<div class="cenario">
+<strong>Erro 2 — pedir um Model que não foi registrado</strong>
+<p>Chamar <code>mongoose.model('Cliente')</code> com um argumento só funciona apenas se o Model já existir. Se o arquivo que compila o Model não foi importado, não há o que devolver:</p>
+<pre class="file" data-file="errado2.js">const C = mongoose.model('Fantasma');</pre>
+<pre class="out">MissingSchemaError: Schema hasn't been registered for model "Fantasma".
+Use mongoose.model(name, schema)</pre>
+<p>A mensagem tem duas linhas e a segunda é uma dica: "use <code>mongoose.model(name, schema)</code>". Ela aparece em dois casos que parecem diferentes e são o mesmo: você esqueceu o Schema, ou o nome está escrito diferente do registrado. Lembre que <code>Cliente</code>, <code>cliente</code> e <code>CLIENTE</code> são três chaves distintas no registro.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a coleção errada não dá erro</strong>
+<p>Este é o pior, porque a tela não acusa nada. O Model foi compilado sem o terceiro argumento e o nome derivado não é o da coleção real:</p>
+<pre class="file" data-file="errado3.js">const Cliente = mongoose.model('Cliente', clienteSchema, 'cliente');
+console.log(await Cliente.find({}));</pre>
+<pre class="out">[]</pre>
+<p>Lista vazia, nenhum aviso. No <code>mongosh</code> a cena se repete: <code>db.cliente.find()</code> não imprime nada, enquanto <code>db.clientes.find()</code> mostra os três documentos. Antes de concluir que "os dados sumiram", imprima <code>Cliente.collection.name</code> e confira com <code>show collections</code> (aula <a href="show-dbs.html">show dbs e show collections</a>). Coleção com nome errado é silêncio, não erro.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de definir o Model</h2>
+
+<p>Existem três jeitos de chegar a um Model, e a diferença entre eles importa quando o projeto cresce:</p>
+
+<pre class="file" data-file="formas.js">// 1) Schema em arquivo separado (o mais comum em projeto grande)
+const Cliente = mongoose.model('Cliente', require('./clienteSchema'), 'clientes');
+
+// 2) Schema escrito na hora, para algo pequeno
+const Log = mongoose.model('Log', new mongoose.Schema({ texto: String, quando: Date }));
+
+// 3) Model preso a uma conexão específica
+const conexao = mongoose.createConnection('mongodb://127.0.0.1:27017/loja_teste');
+const ClienteTeste = conexao.model('Cliente', require('./clienteSchema'));</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Quando usar</th><th>O que muda</th></tr>
+<tr><td><code>mongoose.model(nome, schema, colecao)</code></td><td>projeto normal, um banco</td><td>usa a conexão padrão; o Model fica no registro global</td></tr>
+<tr><td><code>mongoose.model(nome, schema)</code> sem coleção</td><td>coleção nova, nome derivado serve</td><td>o nome da coleção vem do plural do Model</td></tr>
+<tr><td><code>conexao.model(nome, schema)</code></td><td>dois bancos no mesmo processo</td><td>o Model só funciona naquela conexão; não entra no registro global</td></tr>
+</table>
+</div>
+
+<p>A terceira forma é a que evita o <code>OverwriteModelError</code> em testes: cada conexão tem seu próprio registro, então dá para compilar <code>Cliente</code> uma vez para produção e outra para o banco de teste sem conflito. O custo é que você precisa carregar a conexão junto com o Model — não dá mais para importar o Model e sair usando.</p>
+
+<hr>
+
+<h2>11. Referência rápida do Model</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Propriedade ou método</th><th>O que é</th></tr>
+<tr><td><code>Model.modelName</code></td><td>o nome do Model, como você escreveu (<code>'Cliente'</code>)</td></tr>
+<tr><td><code>Model.collection.name</code></td><td>o nome real da coleção no banco (<code>'clientes'</code>)</td></tr>
+<tr><td><code>Model.schema</code></td><td>o Schema que o Model carrega</td></tr>
+<tr><td><code>Model.db</code></td><td>a conexão usada por esse Model</td></tr>
+<tr><td><code>Model.base</code></td><td>a instância do Mongoose a que o Model pertence</td></tr>
+<tr><td><code>mongoose.models</code></td><td>o registro global: nome do Model para classe</td></tr>
+<tr><td><code>mongoose.model('X')</code></td><td>pega um Model já registrado (erro se não existir)</td></tr>
+<tr><td><code>mongoose.model('X', schema, 'col')</code></td><td>compila e registra, fixando a coleção</td></tr>
+<tr><td><code>Model.init()</code></td><td>espera a criação dos índices declarados no Schema</td></tr>
+<tr><td><code>Model.syncIndexes()</code></td><td>alinha os índices do banco com os do Schema</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:cliente: 'Bruno'">
+<p class="try-task"><strong>Missão:</strong> o Model <code>Pedido</code> vira a coleção <code>pedidos</code> — no plural. O código abaixo procura a coleção <code>pedido</code>, no singular, e devolve <code>null</code>. Busque o pedido de <code>_id: 2</code> e traga o documento do Bruno.</p>
+<pre class="script" data-file="mongosh">db.pedido.findOne({ _id: 2 })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.findOne({ _id: 2 })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Você escreveu <code>const Cliente = mongoose.model('Cliente', clienteSchema)</code>, sem o terceiro argumento. Em que coleção os documentos serão gravados?</p><label><input type="radio" name="q1"> <code>Cliente</code></label><label><input type="radio" name="q1"> <code>clientes</code></label><label><input type="radio" name="q1"> <code>clienteSchema</code></label><label><input type="radio" name="q1"> <code>test</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que <code>ana instanceof Cliente</code> devolve, para um documento buscado com <code>Cliente.findOne()</code>?</p><label><input type="radio" name="q2"> <code>false</code>: o Mongoose devolve objeto simples</label><label><input type="radio" name="q2"> um erro, porque <code>instanceof</code> não funciona com Models</label><label><input type="radio" name="q2"> <code>true</code>: o documento é uma instância do Model</label><label><input type="radio" name="q2"> <code>undefined</code>, até você chamar <code>toObject()</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Por que <code>mongoose.model('Cliente', outroSchema)</code> dá <code>OverwriteModelError</code>?</p><label><input type="radio" name="q3"> porque o nome <code>Cliente</code> já foi compilado com outro Schema e o registro não aceita substituição</label><label><input type="radio" name="q3"> porque o Schema tem campos repetidos</label><label><input type="radio" name="q3"> porque falta o terceiro argumento com o nome da coleção</label><label><input type="radio" name="q3"> porque o banco está desconectado</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const Cliente = mongoose.model('Cliente', clienteSchema, <input data-answer="'clientes'">);</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O Model é uma <strong>classe</strong> que junta o Schema à coleção; o documento é uma instância dela.</li>
+  <li><code>mongoose.model(nome, schema)</code> compila e registra; o terceiro argumento fixa o nome da coleção.</li>
+  <li>Sem o terceiro argumento, o nome da coleção é o do Model em minúsculas e no plural: <code>Cliente</code> vira <code>clientes</code>.</li>
+  <li><code>modelName</code> é o nome no código; <code>collection.name</code> é o nome no banco. Confira os dois quando "não achar nada".</li>
+  <li>Documento buscado é <strong>hidratado</strong>: <code>instanceof</code> devolve <code>true</code> e <code>toObject()</code> devolve o objeto simples.</li>
+  <li><code>isNew</code> é <code>true</code> antes do primeiro <code>save()</code> e <code>false</code> depois; o <code>save()</code> devolve o mesmo objeto.</li>
+  <li>O registro <code>mongoose.models</code> evita recompilar; compilar o mesmo nome com outro Schema dá <code>OverwriteModelError</code>.</li>
+  <li>A coleção só nasce na primeira gravação — e coleção com nome errado devolve lista vazia, sem erro.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

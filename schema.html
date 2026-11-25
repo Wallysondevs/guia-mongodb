@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schema do Mongoose — descrevendo os campos | Guia MongoDB</title>
+<meta name="description" content="O Schema do Mongoose explicado do zero: tipos de campo, required, default, trim, enum, timestamps, documentos aninhados, o que é gravado no MongoDB e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Mongoose <span class="hl">Schema</span></h1>
+
+<p class="intro">Na aula anterior a <strong>Ana</strong> viu que o Mongoose fica entre o programa e o banco. Agora vamos abrir a peça central dessa biblioteca: o <strong>Schema</strong>. Ele é a descrição do documento — quais campos existem, de que tipo é cada um e o que vale como valor aceitável. Sem Schema, o banco aceita qualquer coisa: <code>idade: "vinte"</code> entra e nunca mais é encontrado por uma busca numérica. Com Schema, essa decisão é tomada <em>uma vez</em>, no arquivo onde a Ana descreve o cliente, e vale para o programa inteiro. Nesta aula você escreve o Schema dela linha por linha e vê o efeito no banco de verdade.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um Schema e o que ele <strong>não</strong> é (ele não grava nada).</li>
+  <li>A forma curta (<code>nome: String</code>) e a forma longa (<code>{ type: String, trim: true }</code>).</li>
+  <li>Os tipos que você vai usar: <code>String</code>, <code>Number</code>, <code>Boolean</code>, <code>Date</code>, <code>Array</code>, <code>ObjectId</code> e <code>Mixed</code>.</li>
+  <li>As opções de campo que resolvem 90% dos casos: <code>required</code>, <code>default</code>, <code>trim</code>, <code>lowercase</code>, <code>enum</code>, <code>min</code> e <code>max</code>.</li>
+  <li>As opções do Schema inteiro: <code>timestamps</code>, <code>versionKey</code>, <code>collection</code> e <code>strict</code>.</li>
+  <li>Como descrever um endereço aninhado e uma lista de tags.</li>
+  <li>O que acontece no momento de gravar: casting, valor padrão e descarte de campo desconhecido.</li>
+  <li>Como o documento fica no <code>mongosh</code>, comparado com o objeto do Node.</li>
+  <li>Os três erros reais: tipo escrito errado, <code>require</code> no lugar de <code>required</code> e valor que não converte.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula saíram do <strong>Mongoose 8.24.11</strong> sobre o <strong>MongoDB 8.0</strong>, no banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>, projeto em <code>/home/ana/loja</code>). O Schema abaixo é o mesmo do site da lojinha: a coleção <code>clientes</code>, com os três clientes de exemplo (Ana, Bruno e Carla) que já vêm sendo usados nas aulas de Mongoose.</p>
+
+<hr>
+
+<h2>1. A ideia: a ficha impressa do cliente</h2>
+
+<p>Numa loja de bairro, o dono manda imprimir um bloco de fichas de cliente. A ficha tem sempre os mesmos espaços: nome, e-mail, idade, cidade, uma caixinha "VIP" e um espaço para anotar as tags do cliente. Se o atendente precisar de um campo novo, ele não desenha à mão no meio da ficha: manda imprimir um bloco novo. É por isso que, passados dois anos, todas as fichas do fichário têm o mesmo formato — e qualquer pessoa consegue ler qualquer ficha.</p>
+
+<p>O Schema é essa ficha impressa, em forma de código. Ele diz <strong>quais campos existem</strong>, <strong>que tipo de valor cabe em cada um</strong> e <strong>o que fazer quando o campo vem vazio</strong>. A ficha não guarda o cliente: quem guarda é o documento, e quem arquiva é o MongoDB. Mas é a ficha que garante que o documento da Ana tenha <code>nome</code> e não <code>Nome</code>, que a idade seja número e não texto, e que o campo <code>vip</code> exista mesmo quando o atendente esquece de marcar.</p>
+
+<p>Isso tem um custo, e é bom saber qual. O Schema é uma decisão <em>antecipada</em>: mudar depois dá trabalho, porque os documentos antigos continuam no formato velho. O MongoDB em si não exige Schema nenhum — ele aceita documentos com campos diferentes na mesma coleção. Quem impõe o formato é o Mongoose, no lado do programa. Se você precisar de formatos muito variáveis, o Schema vai atrapalhar, e a saída é a opção <code>strict: false</code> ou o tipo <code>Mixed</code> (seção 5).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na ficha de papel</th><th>No Schema do Mongoose</th></tr>
+<tr><td>Os espaços impressos: nome, e-mail, idade</td><td>As chaves do objeto: <code>nome</code>, <code>email</code>, <code>idade</code></td></tr>
+<tr><td>"escreva a idade em números"</td><td><code>idade: Number</code></td></tr>
+<tr><td>"este espaço não pode ficar em branco"</td><td><code>required: true</code></td></tr>
+<tr><td>"se não marcar, considere não-VIP"</td><td><code>default: false</code></td></tr>
+<tr><td>"a caixinha de tags aceita várias anotações"</td><td><code>tags: [String]</code></td></tr>
+<tr><td>O bloco de fichas novas</td><td>A coleção, criada na primeira gravação</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O Schema mais simples</h2>
+
+<p>Comece pelo mínimo: uma descrição de três campos. Note que o Schema é só um objeto JavaScript guardado na memória do programa — a coleção no banco ainda não existe.</p>
+
+<pre class="file" data-file="clienteSchema.js">const mongoose = require('mongoose');
+
+const clienteSchema = new mongoose.Schema({
+  nome: String,
+  idade: Number,
+  cidade: String
+});
+
+module.exports = clienteSchema;</pre>
+
+<dl class="anatomy">
+  <dt>new mongoose.Schema</dt><dd>o construtor. Ele recebe um objeto com a descrição dos campos e devolve o Schema pronto. É <code>Schema</code> com S maiúsculo porque é uma classe; <code>schema</code> com s minúsculo é o nome que você dá à variável.</dd>
+  <dt>{ … }</dt><dd>o objeto da descrição. Cada chave é o <strong>nome do campo</strong>, exatamente como vai aparecer no documento — e o MongoDB diferencia maiúsculas de minúsculas, então <code>nome</code> e <code>Nome</code> são campos diferentes.</dd>
+  <dt>nome: String</dt><dd>a forma curta: o tipo do campo, escrito com o construtor do JavaScript. <code>String</code> é texto, <code>Number</code> é número, <code>Boolean</code> é verdadeiro/falso.</dd>
+  <dt>module.exports</dt><dd>entrega o Schema para outro arquivo usar com <code>require('./clienteSchema')</code>. Um Schema por arquivo é o costume, porque o arquivo cresce rápido.</dd>
+  <dt>;</dt><dd>fecha a instrução. Não muda nada no banco, mas deixa o fim do Schema visível para quem lê.</dd>
+</dl>
+
+<p>Um detalhe que confunde: o Schema <strong>não cria a coleção</strong> e não aparece em <code>show collections</code>. Quem cria a coleção é a primeira gravação, feita pelo Model (aula <a href="model.html">Model</a>). Enquanto isso, o Schema vive só na memória do Node.</p>
+
+<p>E o nome do campo é sagrado. <code>cidade</code> e <code>Cidade</code> são campos diferentes para o MongoDB, e um erro de maiúscula não gera erro nenhum: gera uma busca vazia. Vale treinar o olho:</p>
+
+<div class="trymongosh" data-goal="out:2">
+<p class="try-task"><strong>Missão:</strong> o Schema declarou <code>cidade</code> com minúscula. O código abaixo procura <code>Cidade</code>, com maiúscula, e por isso conta zero. Faça a contagem achar os <strong>dois</strong> usuários de São Paulo e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.countDocuments({ Cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<h2>3. Os tipos de campo</h2>
+
+<p>O tipo é o coração do Schema. Ele decide o que o Mongoose aceita gravar e como a busca se comporta. Estes são os que você vai encontrar em 99% dos projetos:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>Guarda</th><th>Exemplo de valor</th><th>Cuidado</th></tr>
+<tr><td><code>String</code></td><td>texto</td><td><code>'Ana'</code></td><td>número virado texto não volta a ser número sozinho</td></tr>
+<tr><td><code>Number</code></td><td>número (inteiro ou decimal)</td><td><code>28</code>, <code>49.9</code></td><td>dinheiro em decimal pode ter arredondamento; veja <code>Decimal128</code></td></tr>
+<tr><td><code>Boolean</code></td><td>verdadeiro/falso</td><td><code>true</code></td><td>texto <code>'talvez'</code> não converte</td></tr>
+<tr><td><code>Date</code></td><td>data e hora</td><td><code>new Date()</code></td><td>guarda em UTC; a conversão para o fuso é na hora de mostrar</td></tr>
+<tr><td><code>Array</code></td><td>lista de valores</td><td><code>['dev', 'leitura']</code></td><td>liste o tipo dos itens: <code>[String]</code></td></tr>
+<tr><td><code>ObjectId</code></td><td>o identificador de outro documento</td><td><code>ObjectId('664f…')</code></td><td>é o que o <code>populate()</code> usa (aula <a href="populate.html">populate()</a>)</td></tr>
+<tr><td><code>Mixed</code></td><td>qualquer coisa</td><td><code>{ qualquer: 'coisa' }</code></td><td>perde a validação: o Mongoose não confere nada dentro</td></tr>
+</table>
+</div>
+
+<p>Escrever o tipo com o construtor do JavaScript é o atalho, mas o Mongoose tem a própria lista em <code>mongoose.Schema.Types</code>, útil quando o nome do tipo colide com uma palavra sua ou quando você quer o tipo explícito:</p>
+
+<pre class="file" data-file="tipos.js">console.log(mongoose.Schema.Types.String.name);
+console.log(mongoose.Schema.Types.ObjectId.name);
+console.log(mongoose.Schema.Types.Decimal128.name);</pre>
+
+<pre class="term">$ node tipos.js
+SchemaString
+SchemaObjectId
+SchemaDecimal128</pre>
+
+<p>Para uma lista, o tipo se escreve entre colchetes: <code>tags: [String]</code> quer dizer "lista de textos". O Schema guarda essa informação em dois lugares — o tipo do campo (<code>Array</code>) e o tipo de cada item (o <em>caster</em>):</p>
+
+<pre class="file" data-file="lista.js">console.log(schema.path('tags').instance);
+console.log(schema.path('tags').caster.instance);</pre>
+
+<pre class="term">$ node lista.js
+Array
+String</pre>
+
+<hr>
+
+<h2>4. Opções por campo: o que cada espaço aceita</h2>
+
+<p>Quando o campo precisa de regra, a forma curta não basta e você passa a usar um objeto de opções. A chave <code>type</code> é obrigatória nesse formato; o resto é opcional.</p>
+
+<pre class="file" data-file="clienteSchema.js">const clienteSchema = new mongoose.Schema({
+  nome: { type: String, required: true, trim: true },
+  email: { type: String, required: true, lowercase: true },
+  idade: { type: Number, min: 18, max: 120 },
+  cidade: { type: String, enum: ['São Paulo', 'Rio de Janeiro', 'Curitiba'] },
+  vip: { type: Boolean, default: false },
+  tags: [String]
+});</pre>
+
+<dl class="anatomy">
+  <dt>type</dt><dd>o tipo do campo, o mesmo da forma curta. A partir daqui ele é <strong>obrigatório</strong>: é o que diz ao Mongoose como converter o valor que chegar.</dd>
+  <dt>required: true</dt><dd>o campo tem de existir e não pode ser vazio. Sem ele, o documento é salvo com o campo faltando — e depois ninguém sabe se o cliente não tem e-mail ou se alguém esqueceu de preencher.</dd>
+  <dt>trim: true</dt><dd>corta os espaços do começo e do fim do texto antes de gravar. É a opção que salva quem copia e cola dados de planilha: <code>'  Ana  '</code> vira <code>'Ana'</code>.</dd>
+  <dt>lowercase: true</dt><dd>converte o texto para minúsculas. Em e-mail isso evita <code>Ana@lojinha.com</code> e <code>ana@lojinha.com</code> virarem dois clientes.</dd>
+  <dt>min / max</dt><dd>o menor e o maior valor aceito para números (e datas). Não confunda com <code>minlength</code>/<code>maxlength</code>, que contam <strong>caracteres</strong> de texto.</dd>
+  <dt>enum</dt><dd>a lista fechada de valores permitidos, como um menu suspenso. Qualquer valor fora da lista é recusado na validação (aula <a href="validacao-mongoose.html">Validação</a>).</dd>
+  <dt>default</dt><dd>o valor que entra quando você não informa nada. Aceita um valor fixo ou uma função, como <code>Date.now</code>, para o caso de data.</dd>
+  <dt>[String]</dt><dd>a lista de textos. Note que ela fica <strong>fora</strong> do objeto de opções: ou você escreve o tipo, ou escreve as opções, não os dois.</dd>
+</dl>
+
+<p>Um alerta de custo: cada validação é código JavaScript rodando no seu processo a cada gravação. Em um formulário de loja isso é irrelevante; em uma importação de um milhão de linhas, essas checagens pesam, e a importação costuma ser feita com o driver puro, aos lotes. O Schema não é gratuito, mas é barato no volume de uma loja.</p>
+
+<div class="trymongosh" data-goal="out:2">
+<p class="try-task"><strong>Missão:</strong> no Schema, um campo com <code>default</code> passa a existir em todo documento novo; campo sem padrão e sem valor simplesmente não é gravado. O código abaixo procura <code>vip: false</code> e acha zero, porque os dois usuários sem o campo não casam com <code>false</code>. Conte quem <strong>não tem</strong> o campo <code>vip</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.countDocuments({ vip: false })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments({ vip: { $exists: false } })</pre>
+</div>
+
+<hr>
+
+<h2>5. Opções do Schema inteiro</h2>
+
+<p>Além das opções de cada campo, o Schema aceita um segundo objeto, com regras que valem para o documento todo. É o segundo argumento do construtor:</p>
+
+<pre class="file" data-file="clienteSchema.js">const clienteSchema = new mongoose.Schema({
+  nome: { type: String, trim: true },
+  email: { type: String, lowercase: true },
+  idade: Number,
+  cidade: String,
+  vip: { type: Boolean, default: false },
+  tags: [String],
+  criadoEm: { type: Date, default: Date.now }
+}, {
+  timestamps: true,
+  versionKey: false,
+  collection: 'clientes'
+});</pre>
+
+<dl class="anatomy">
+  <dt>timestamps: true</dt><dd>acrescenta dois campos que você não escreveu: <code>createdAt</code> (na criação) e <code>updatedAt</code> (atualizado a cada <code>save()</code>). É a opção mais útil do Mongoose e a mais esquecida.</dd>
+  <dt>versionKey: false</dt><dd>desliga o campo <code>__v</code>, o contador interno de versão. Só desligue se você não usa concorrência otimista; o padrão é manter.</dd>
+  <dt>collection: 'clientes'</dt><dd>fixa o nome da coleção. Sem isso, o nome vem do Model (<code>Cliente</code> vira <code>clientes</code>). Fixar é o certo quando a coleção já existe com outro nome.</dd>
+  <dt>strict: false</dt><dd>permite gravar campos que não estão no Schema. O padrão é <code>true</code>, que descarta o que não foi declarado — e evita que um erro de digitação crie um campo fantasma.</dd>
+  <dt>_id: false</dt><dd>desliga o <code>_id</code> automático. Só faz sentido em Schema de subdocumento (seção 6), nunca no documento principal.</dd>
+</dl>
+
+<p>Dá para ver as opções que ficaram valendo com <code>schema.options</code>. O Mongoose preenche os valores padrão junto com os seus:</p>
+
+<pre class="file" data-file="opcoes.js">console.log(clienteSchema.options);</pre>
+
+<pre class="term">$ node opcoes.js
+{
+  strict: true,
+  strictQuery: false,
+  bufferCommands: true,
+  capped: false,
+  versionKey: false,
+  optimisticConcurrency: false,
+  minimize: true,
+  autoIndex: null,
+  discriminatorKey: '__t',
+  shardKey: null,
+  read: null,
+  validateBeforeSave: true,
+  validateModifiedOnly: false,
+  _id: true,
+  id: true,
+  typeKey: 'type',
+  timestamps: true,
+  collection: 'clientes'
+}</pre>
+
+<p>Duas linhas merecem atenção. <code>validateBeforeSave: true</code> é o que faz o <code>save()</code> conferir o Schema antes de enviar — se você desligar isso, a validação passa a ser por sua conta. E <code>minimize: true</code> remove objetos vazios do documento antes de gravar, o que explica por que um endereço em branco às vezes não aparece no banco.</p>
+
+<hr>
+
+<h2>6. Endereço aninhado e lista de tags</h2>
+
+<p>Documento dentro de documento é natural no MongoDB (aula <a href="campos-aninhados.html">Documentos Aninhados</a>), e o Schema descreve isso com um Schema filho. O endereço da Ana tem rua, cidade e CEP; ele não precisa de coleção própria porque só existe junto do cliente:</p>
+
+<pre class="file" data-file="clienteSchema.js">const enderecoSchema = new mongoose.Schema({
+  rua: String,
+  cidade: String,
+  cep: String
+}, { _id: false });
+
+const clienteSchema = new mongoose.Schema({
+  nome: { type: String, required: true, trim: true },
+  email: { type: String, lowercase: true },
+  endereco: enderecoSchema,
+  tags: [String]
+});</pre>
+
+<dl class="anatomy">
+  <dt>enderecoSchema</dt><dd>um Schema comum, usado como <strong>tipo</strong> de um campo. O Mongoose o transforma num subdocumento embutido.</dd>
+  <dt>{ _id: false }</dt><dd>o subdocumento não ganha <code>_id</code> próprio. Sem isso, cada endereço carrega um ObjectId que ninguém usa — espaço e ruído em cada documento.</dd>
+  <dt>endereco: enderecoSchema</dt><dd>o campo passa a aceitar só o formato descrito: <code>{ rua, cidade, cep }</code>. Campo inventado dentro do endereço é descartado, como no documento principal.</dd>
+  <dt>tags: [String]</dt><dd>lista de textos. A lista vazia é gravada como <code>[]</code>, não como ausência de campo — detalhe que muda o resultado de uma busca por <code>$exists</code>.</dd>
+</dl>
+
+<p>Quando o Schema é compilado, os caminhos internos aparecem no mapa <code>paths</code> com ponto: <code>endereco.rua</code>, <code>endereco.cidade</code>. Isso é o que permite filtrar por <code>{ 'endereco.cidade': 'São Paulo' }</code> — a mesma sintaxe de ponto que você já usa para ler campos aninhados.</p>
+
+<pre class="term">$ node aninhado.js
+[ 'nome', 'email', 'endereco', 'tags', '_id', '__v' ]
+endereco: Embedded
+tags: Array - cada item é String</pre>
+
+<hr>
+
+<h2>7. O que o Schema faz na hora de gravar</h2>
+
+<p>Até aqui o Schema é descrição. A diferença aparece no momento em que você cria um documento. O programa abaixo entrega um nome com espaços, um e-mail em maiúsculas, a idade como <strong>texto</strong> e um campo que não existe no Schema:</p>
+
+<pre class="file" data-file="gravar.js">const doc = new Cliente({
+  nome: '  Ana  ',
+  email: 'ANA@Lojinha.com.br',
+  idade: '28',
+  cidade: 'São Paulo',
+  extra: 'isto não está no Schema'
+});
+
+console.log('nome:', JSON.stringify(doc.nome));
+console.log('email:', doc.email);
+console.log('idade:', doc.idade, typeof doc.idade);
+console.log('vip:', doc.vip);
+console.log('extra:', doc.extra);
+
+await doc.save();
+console.log('_id:', doc._id);
+console.log('createdAt:', doc.createdAt);</pre>
+
+<pre class="term">$ node gravar.js
+[1) o que ficou declarado]
+[
+  'nome',      'email',
+  'idade',     'cidade',
+  'vip',       'tags',
+  'criadoEm',  '_id',
+  'createdAt', 'updatedAt'
+]
+[2) tipo de cada campo]
+nome: String
+idade: Number
+tags: Array - cada item é String
+[3) valor padrao]
+vip default: false
+[4) gravando]
+nome: "Ana"
+email: ana@lojinha.com.br
+idade: 28 number
+vip: false
+extra: undefined
+_id: new ObjectId('6b076b6f1d040e420f29b559')
+createdAt: 2026-11-25T23:12:47.669Z</pre>
+
+<p>Quatro coisas aconteceram antes de o documento sair do Node. O <code>trim</code> cortou os espaços do nome. O <code>lowercase</code> baixou o e-mail. O <strong>casting</strong> transformou o texto <code>'28'</code> no número <code>28</code>. E o campo <code>extra</code>, que não está no Schema, virou <code>undefined</code> — o <em>strict mode</em> o descartou sem avisar. O <code>vip</code> apareceu com <code>false</code> sem você ter mandado, por causa do <code>default</code>.</p>
+
+<p>Vale ver o mesmo documento pelo <code>mongosh</code>, que é o olho do banco e não do programa. Repare no formato das datas (<code>ISODate</code>) e nos campos que o Mongoose acrescentou:</p>
+
+<pre class="term">$ mongosh
+test&gt; use loja
+switched to db loja
+loja&gt; db.clientes.find({ email: "ana@lojinha.com.br" })
+[
+  {
+    _id: ObjectId('6b076b6f1d040e420f29b559'),
+    nome: 'Ana',
+    email: 'ana@lojinha.com.br',
+    idade: 28,
+    cidade: 'São Paulo',
+    vip: false,
+    tags: [],
+    criadoEm: ISODate('2026-11-25T23:12:47.664Z'),
+    createdAt: ISODate('2026-11-25T23:12:47.669Z'),
+    updatedAt: ISODate('2026-11-25T23:12:47.669Z')
+  }
+]</pre>
+
+<p>Note que o <code>extra</code> não está lá — o banco recebeu o documento já limpo. E que <code>tags</code> foi gravado como lista <strong>vazia</strong>: o campo existe. Já o <code>criadoEm</code> tem o horário da criação do objeto e o <code>createdAt</code> o horário da gravação; são dois campos de data porque um foi declarado por nós e o outro vem do <code>timestamps</code>.</p>
+
+<hr>
+
+<h2>8. Formas diferentes de declarar o mesmo campo</h2>
+
+<p>Existem três jeitos de escrever um campo, e os três convivem no mesmo Schema. Saber os três evita estranheza ao ler código dos outros.</p>
+
+<pre class="file" data-file="formas.js">const s1 = new mongoose.Schema({
+  nome: String,                                  // forma curta
+  idade: { type: Number, min: 18 },              // forma longa
+  email: { type: mongoose.Schema.Types.String }  // tipo pelo Schema.Types
+});</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Quando usar</th><th>O que muda</th></tr>
+<tr><td><code>nome: String</code></td><td>campo sem nenhuma regra</td><td>nada: é o mesmo que <code>{ type: String }</code></td></tr>
+<tr><td><code>{ type: …, opções }</code></td><td>sempre que houver <code>required</code>, <code>default</code>, <code>min</code>…</td><td>é a única forma que aceita opções</td></tr>
+<tr><td><code>Schema.Types.String</code></td><td>quando o nome do tipo é ambíguo ou você quer clareza</td><td>nada no banco; só deixa o código mais explícito</td></tr>
+</table>
+</div>
+
+<p>Há ainda o campo com nome que colide com um método do documento, como <code>save</code>, <code>validate</code> ou <code>remove</code>. O Mongoose aceita, mas você passa a ter um campo e um método com o mesmo nome — e o método ganha. A recomendação é fugir desses nomes, ou declarar o campo com o tipo explícito e acessá-lo por <code>doc.get('save')</code>.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os três erros abaixo são os que mais aparecem em Schema de quem está começando. As mensagens foram copiadas do Node, em inglês, como o Mongoose fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — o nome do tipo escrito errado, entre aspas</strong>
+<p>Escrever o tipo como texto é permitido; escrever errado não. O Mongoose confere a lista de tipos na hora de montar o Schema e recusa:</p>
+<pre class="file" data-file="errado.js">const s = new mongoose.Schema({ nome: { type: 'Strin' } });</pre>
+<pre class="out">TypeError: Invalid schema configuration: `Strin` is not a valid type at path `nome`. See https://bit.ly/mongoose-schematypes for a list of valid schema types.</pre>
+<p>Leia por partes: <code>Invalid schema configuration</code> é "configuração de Schema inválida"; <code>`Strin` is not a valid type</code> aponta o texto errado; <code>at path `nome`</code> diz em qual campo. A correção é <code>'String'</code>, com o <strong>g</strong> que faltou. Repare que sem aspas o erro seria outro, e pior: <code>type: Strin</code> estoura um <code>ReferenceError: Strin is not defined</code>, porque o JavaScript tenta usar uma variável que não existe.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>require</code> no lugar de <code>required</code></strong>
+<p>Este é o pior dos três, porque <strong>não dá erro nenhum</strong>. O Mongoose lê as opções que conhece e ignora o resto:</p>
+<pre class="file" data-file="errado2.js">const s = new mongoose.Schema({ nome: { type: String, require: true } });
+console.log(s.path('nome').isRequired);
+console.log(s.path('nome').validators.length);</pre>
+<pre class="out">undefined
+0</pre>
+<p><code>isRequired</code> devolvendo <code>undefined</code> e a lista de validadores vazia são a prova de que a regra não existe: o campo aceita documento sem nome e o banco grava assim. Se você desconfiar de um Schema, imprima <code>schema.path('campo').options</code> e leia as chaves — o erro de digitação aparece ali, na frente. Com <code>required: true</code> de verdade, <code>isRequired</code> devolve <code>true</code> e há um validador na lista.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — um valor que o tipo não consegue converter</strong>
+<p>O casting perdoa muita coisa: <code>'28'</code> vira <code>28</code>. Mas <code>'vinte'</code> não tem como virar número, e o <code>save()</code> estoura dentro de um <code>ValidationError</code>:</p>
+<pre class="file" data-file="errado3.js">await Cliente.create({ nome: 'Ana', idade: 'vinte' });</pre>
+<pre class="out">ValidationError: ClienteCast validation failed: idade: Cast to Number failed for value "vinte" (type string) at path "idade"</pre>
+<p>O nome é <code>ValidationError</code> porque o erro de conversão acontece durante a validação, mas a causa está escrita no meio: <code>Cast to Number failed for value "vinte" (type string) at path "idade"</code> — "a conversão para Number falhou para o valor <code>vinte</code>, que é texto, no caminho <code>idade</code>". Um <code>default</code> também passa pelo casting: <code>default: 'dezoito'</code> num campo <code>Number</code> produz exatamente o mesmo erro na primeira gravação.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida do Schema</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção</th><th>O que faz</th><th>Valor típico</th></tr>
+<tr><td><code>type</code></td><td>o tipo do campo</td><td><code>String</code>, <code>Number</code>, <code>Date</code></td></tr>
+<tr><td><code>required</code></td><td>campo obrigatório</td><td><code>true</code> ou uma mensagem</td></tr>
+<tr><td><code>default</code></td><td>valor quando nada é informado</td><td><code>false</code>, <code>Date.now</code></td></tr>
+<tr><td><code>trim</code></td><td>corta espaços das pontas</td><td><code>true</code></td></tr>
+<tr><td><code>lowercase</code> / <code>uppercase</code></td><td>muda a caixa do texto</td><td><code>true</code></td></tr>
+<tr><td><code>min</code> / <code>max</code></td><td>limite de valor (número, data)</td><td><code>18</code>, <code>120</code></td></tr>
+<tr><td><code>minlength</code> / <code>maxlength</code></td><td>limite de caracteres (texto)</td><td><code>2</code>, <code>40</code></td></tr>
+<tr><td><code>enum</code></td><td>lista fechada de valores</td><td><code>['São Paulo', 'Curitiba']</code></td></tr>
+<tr><td><code>match</code></td><td>expressão regular que o texto tem de casar</td><td><code>/^[^@]+@[^@]+$/</code></td></tr>
+<tr><td><code>validate</code></td><td>função sua que devolve verdadeiro/falso</td><td><code>v =&gt; v % 2 === 0</code></td></tr>
+<tr><td><code>timestamps</code></td><td>cria <code>createdAt</code> e <code>updatedAt</code> (opção do Schema)</td><td><code>true</code></td></tr>
+<tr><td><code>versionKey</code></td><td>liga/desliga o campo <code>__v</code></td><td><code>false</code></td></tr>
+<tr><td><code>collection</code></td><td>fixa o nome da coleção</td><td><code>'clientes'</code></td></tr>
+<tr><td><code>strict</code></td><td>descarta campos fora do Schema</td><td><code>true</code> (padrão)</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:'Bruno'">
+<p class="try-task"><strong>Missão:</strong> o Schema declara <code>tags: [String]</code> — uma lista. No banco, procurar pela lista inteira <code>["dev"]</code> só casa com um documento cujo array seja exatamente esse. Faça a busca trazer todos os usuários que têm a tag <code>dev</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ tags: ["dev"] })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ tags: "dev" })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="1"><p class="mc-q">1. Qual é a diferença entre <code>min: 18</code> e <code>minlength: 2</code>?</p><label><input type="radio" name="q1"> <code>min</code> é o menor valor numérico aceito; <code>minlength</code> é o menor número de caracteres de um texto</label><label><input type="radio" name="q1"> os dois fazem a mesma coisa, só mudam o nome</label><label><input type="radio" name="q1"> <code>min</code> vale para texto e <code>minlength</code> para número</label><label><input type="radio" name="q1"> <code>minlength</code> é o mínimo de documentos na coleção</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que a opção <code>timestamps: true</code> faz?</p><label><input type="radio" name="q2"> grava a hora do computador em todos os campos de data</label><label><input type="radio" name="q2"> impede editar o documento depois de criado</label><label><input type="radio" name="q2"> acrescenta os campos <code>createdAt</code> e <code>updatedAt</code></label><label><input type="radio" name="q2"> cria um índice por data</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Você escreveu <code>{ type: String, require: true }</code>. O que acontece?</p><label><input type="radio" name="q3"> o Mongoose recusa o Schema com um erro de digitação</label><label><input type="radio" name="q3"> o campo fica obrigatório do mesmo jeito</label><label><input type="radio" name="q3"> o campo vira texto obrigatório só na leitura</label><label><input type="radio" name="q3"> nada: a opção é ignorada e o campo não é obrigatório</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const clienteSchema = new mongoose.Schema({ nome: String }, { timestamps: <input data-answer="true"> });</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O Schema descreve os campos e os tipos; ele não grava nada e não cria a coleção.</li>
+  <li><code>nome: String</code> é a forma curta; <code>{ type: String, trim: true }</code> é a forma longa, a única que aceita opções.</li>
+  <li>Os tipos do dia a dia: <code>String</code>, <code>Number</code>, <code>Boolean</code>, <code>Date</code>, <code>Array</code>, <code>ObjectId</code> e <code>Mixed</code>.</li>
+  <li>Opções de campo que resolvem quase tudo: <code>required</code>, <code>default</code>, <code>trim</code>, <code>lowercase</code>, <code>enum</code>, <code>min</code>/<code>max</code>.</li>
+  <li>Opções do Schema: <code>timestamps</code>, <code>versionKey</code>, <code>collection</code> e <code>strict</code>.</li>
+  <li>Subdocumento é um Schema usado como tipo; liste <code>_id: false</code> para não criar identificador à toa.</li>
+  <li>Na gravação o Mongoose converte (<em>casting</em>), aplica o padrão e descarta o que não está no Schema.</li>
+  <li>Erro de digitação em opção <strong>não</strong> avisa: confira com <code>schema.path('campo').options</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
