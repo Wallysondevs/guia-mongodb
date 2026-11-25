@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sharding no MongoDB — dividindo os dados entre servidores | Guia MongoDB</title>
+<meta name="description" content="Sharding do MongoDB: shard, mongos, config server, shard key, chunks e balancer, chave hashed x ranged, consulta direcionada e os erros de quem tenta sharding num mongod.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">sharding</span></h1>
+
+<p class="intro">A lojinha da <strong>Ana</strong> cresceu: dois milhões de pedidos e a coleção de 8 GB não cabe mais na memória de um servidor só. Comprar uma máquina maior resolve por seis meses, e depois o problema volta. O <strong>sharding</strong> (fragmentação) é a resposta definitiva: dividir os dados entre <em>vários</em> servidores, de modo que cada um guarde uma parte — e que o conjunto pareça um banco só para a aplicação. Esta é a aula mais conceitual do nível 3, porque o laboratório deste guia <strong>não tem o programa que faz isso</strong> (o <code>mongos</code>). Tudo o que deu para rodar está com saída real; o que não deu está marcado como ilustrativo, sem invenção.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que sharding resolve e o que ele <em>não</em> resolve (a lista é maior do que parece).</li>
+  <li>O vocabulário: <strong>shard</strong>, <strong>mongos</strong>, <strong>config server</strong>, <strong>shard key</strong>, <strong>chunk</strong> e <strong>balancer</strong>.</li>
+  <li>A arquitetura: por que existe um programa no meio do caminho.</li>
+  <li>A escolha da <strong>shard key</strong> — e por que ela é irreversível na prática.</li>
+  <li>Chave <strong>hashed</strong> × <strong>ranged</strong>: os dois jeitos de espalhar.</li>
+  <li><strong>Chunks</strong> e o <strong>balancer</strong>: como os dados andam de um shard para outro.</li>
+  <li>Consulta <strong>direcionada</strong> (targeted) × consulta que pergunta a todos (scatter-gather).</li>
+  <li>O que acontece quando a chave é ruim: <em>hot shard</em> e <em>jumbo chunk</em>.</li>
+  <li>Como se monta um cluster na prática (comandos, marcados como ilustrativos).</li>
+  <li>Como saber, no shell, se você está falando com um <code>mongos</code> — com as mensagens reais de erro.</li>
+</ul>
+</div>
+
+<div class="warning">
+<strong>Honestidade primeiro: o que rodou e o que não rodou</strong>
+<p>O laboratório deste guia tem <code>mongod</code>, <code>mongosh</code> e as ferramentas de importação — mas <strong>não tem o <code>mongos</code></strong>, o programa que coordena um cluster fragmentado. Sem ele, não existe cluster: não há como colher <code>sh.status()</code> nem <code>getShardDistribution()</code> de verdade. Por isso: as saídas com <code>loja&gt;</code> nesta aula são <strong>reais</strong> (colhidas num servidor que <em>não</em> é fragmentado, e é justamente isso que elas mostram); os comandos de montagem aparecem como código a ler, dentro de caixas que dizem "ilustrativo". Nenhuma saída foi inventada.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: uma estante que não cabe mais na sala</h2>
+
+<p>A biblioteca de bairro começou com uma estante. Depois de alguns anos, os livros não cabiam mais: a sala ficou cheia, achar um livro virou garimpo, e o atendente não tinha onde se mexer. Três saídas possíveis:</p>
+
+<ol>
+  <li><strong>Comprar uma sala maior</strong> — funciona até o próximo crescimento. É o equivalente a trocar o servidor por um maior (<em>scale up</em>).</li>
+  <li><strong>Jogar livros velhos fora</strong> — reduz o acervo. É o equivalente a arquivar dados antigos ou usar TTL.</li>
+  <li><strong>Alugar três salas e criar um catálogo central</strong> — cada sala guarda uma parte do acervo, e o catálogo diz em qual sala está cada livro. É o sharding (<em>scale out</em>).</li>
+</ol>
+
+<p>A terceira opção tem um custo que a primeira não tem: agora existe um <strong>catálogo</strong> que precisa estar sempre certo, e existe o trabalho de <em>mover</em> livros de uma sala para outra quando uma fica cheia. No MongoDB, o catálogo é o <strong>config server</strong>, o bibliotecário que consulta o catálogo é o <strong>mongos</strong>, e as salas são os <strong>shards</strong>.</p>
+
+<p>E há uma consequência que muda o dia a dia: se o leitor pedir "todos os livros de 1998", o bibliotecário precisa consultar as três salas. Se pedir "o livro de código 42", o catálogo diz a sala exata e ele vai direto lá. Essa diferença — perguntar a todos ou ir direto — é o que decide se seu cluster é rápido ou um desastre.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na biblioteca</th><th>No cluster MongoDB</th></tr>
+<tr><td>As salas com estantes</td><td>Os <strong>shards</strong> (cada um é um replica set)</td></tr>
+<tr><td>O catálogo central</td><td>Os <strong>config servers</strong></td></tr>
+<tr><td>O bibliotecário que consulta o catálogo</td><td>O <strong>mongos</strong> (o roteador)</td></tr>
+<tr><td>A regra "por ano de publicação"</td><td>A <strong>shard key</strong></td></tr>
+<tr><td>Um lote de 100 livros numa prateleira</td><td>Um <strong>chunk</strong></td></tr>
+<tr><td>O funcionário que remaneja livros</td><td>O <strong>balancer</strong></td></tr>
+<tr><td>"O livro de código 42"</td><td>Consulta <strong>direcionada</strong></td></tr>
+<tr><td>"Todos os livros de 1998"</td><td>Consulta <em>scatter-gather</em></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que o sharding resolve — e o que ele não resolve</h2>
+
+<p>Sharding é a intervenção mais cara e mais complexa do MongoDB. Antes de chegar nele, é preciso ter certeza de que o problema é <strong>tamanho</strong>, e não <strong>consulta mal feita</strong>.</p>
+
+<p>Ele resolve: coleção que não cabe em um servidor; escrita que satura um servidor só; leitura que satura um servidor só; crescimento que não tem fim. Ele <strong>não</strong> resolve: consulta sem índice (que continua lenta em cada shard), modelagem ruim, ordenação sem índice, falta de memória em cada shard, e agregação que precisa varrer tudo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sintoma</th><th>Sharding resolve?</th><th>O que resolve de verdade</th></tr>
+<tr><td>coleção de 8 GB numa máquina de 8 GB</td><td>sim</td><td>sharding (ou arquivamento)</td></tr>
+<tr><td>consulta lenta com <code>COLLSCAN</code></td><td><strong>não</strong></td><td>índice</td></tr>
+<tr><td>escrita saturando o disco de um servidor</td><td>sim</td><td>sharding (com chave boa)</td></tr>
+<tr><td>relatório que agrupa 2 milhões de documentos</td><td>em parte</td><td>índice, pré-cálculo, <code>$out</code></td></tr>
+<tr><td>servidor caiu e ninguém percebeu</td><td><strong>não</strong></td><td>replica set</td></tr>
+<tr><td>agregação que estoura memória</td><td><strong>não</strong></td><td>ordem dos estágios, <code>allowDiskUse</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>A ordem certa de crescer</strong>
+<p>1) índice e consulta certa; 2) réplica para disponibilidade; 3) mais memória no servidor; 4) arquivar o que é velho; 5) só então sharding. Pular direto para o 5 é a receita de um sistema complexo que continua lento — agora com mais peças para dar errado.</p>
+</div>
+
+<hr>
+
+<h2>3. O vocabulário, sem pressa</h2>
+
+<p><strong>Shard.</strong> Um servidor (na verdade, um <em>replica set</em> inteiro) que guarda uma parte dos dados. Num cluster de produção, cada shard é um conjunto de três servidores; o mínimo recomendado são dois shards.</p>
+
+<p><strong>Config server.</strong> O caderno do catálogo. Guarda qual chunk está em qual shard, e qual é a shard key de cada coleção. É um replica set pequeno (três membros) e <strong>crítico</strong>: se o catálogo se perde, o cluster não sabe onde estão os dados. Ele guarda metadados, não os dados da aplicação.</p>
+
+<p><strong>Mongos.</strong> O roteador. A aplicação conversa <em>só</em> com ele, como se fosse um servidor comum. Ele consulta o catálogo, descobre onde estão os dados e manda o pedido ao shard certo; se a consulta precisa de vários shards, junta os resultados e devolve. Não guarda dados e pode ter vários (a aplicação escolhe um; se ele cai, outro assume).</p>
+
+<p><strong>Shard key.</strong> Um campo (ou uma combinação) que decide em qual shard cada documento vai. É a decisão mais importante do cluster e a mais difícil de mudar depois.</p>
+
+<p><strong>Chunk.</strong> Um pedaço contínuo do espaço de chaves — por exemplo, "cidade de A a M". O MongoDB move <em>chunks</em>, não documentos soltos. O tamanho padrão é 128 MB.</p>
+
+<p><strong>Balancer.</strong> O processo (roda dentro do cluster) que compara a quantidade de chunks por shard e move chunks do shard cheio para o vazio.</p>
+
+<pre class="term">loja> printjson({ msg: db.hello().msg })
+{
+  msg: undefined
+}</pre>
+
+<p>Esse <code>undefined</code> é a informação mais útil desta aula no seu dia a dia: em um <code>mongos</code>, o <code>db.hello()</code> traz <code>msg: 'isdbgrid'</code>. Se o campo não existe, você está falando com um <code>mongod</code> — ou seja, não há roteador nenhum no caminho. Foi o que aconteceu no laboratório desta aula.</p>
+
+<hr>
+
+<h2>4. A arquitetura: quem fala com quem</h2>
+
+<p>O desenho é sempre o mesmo, e entender a direção das flechas evita metade dos erros:</p>
+
+<ol>
+  <li>A <strong>aplicação</strong> conecta no <strong>mongos</strong>, com uma string de conexão normal. Ela não sabe (nem precisa saber) que existe cluster.</li>
+  <li>O <strong>mongos</strong> pergunta ao <strong>config server</strong>: "onde ficam os documentos com esta chave?".</li>
+  <li>O <strong>mongos</strong> envia a consulta ao(s) <strong>shard(s)</strong> certo(s), na mesma linguagem de sempre.</li>
+  <li>Os <strong>shards</strong> respondem; o <strong>mongos</strong> junta, ordena se preciso e devolve.</li>
+</ol>
+
+<p>Duas consequências práticas. Primeira: o <code>mongos</code> não é um banco — ele não tem dados, e você nunca deve rodar <code>rs.status()</code> nele (não é replica set) nem criar índice nele (o comando é repassado). Segunda: se o <code>mongos</code> fica longe dos shards, <em>toda</em> consulta paga dois saltos de rede. Por isso ele costuma rodar na mesma máquina da aplicação.</p>
+
+<div class="note">
+<strong>Quantos mongos?</strong>
+<p>Pelo menos dois, para não ser ponto único de falha, e um por grupo de aplicação. Eles não conversam entre si: cada um mantém sua própria cópia do catálogo, atualizada pelo config server.</p>
+</div>
+
+<hr>
+
+<h2>5. A shard key: a decisão que você não desfaz</h2>
+
+<p>A shard key decide onde cada documento mora. Uma escolha ruim não deixa o sistema "um pouco pior": ela cria um servidor que recebe quase toda a escrita (o <strong>hot shard</strong>) enquanto os outros ficam ociosos — e o cluster inteiro fica mais lento que um servidor único. Pior: mudar a shard key depois exige reescrever a coleção inteira (existe o comando <code>reshardCollection</code>, mas é uma operação pesada, e em versões antigas era impossível).</p>
+
+<p>Os três critérios, na ordem em que você deve pensar:</p>
+
+<p><strong>1. Cardinalidade alta.</strong> A chave precisa ter muitos valores distintos. <code>status</code>, com 4 valores, cria no máximo 4 grupos — com 3 shards, dois deles ficariam com um valor cada e o terceiro com dois. Um campo como <code>cliente</code> (300 valores) ou <code>pedido_id</code> (milhões) separa de verdade.</p>
+
+<p><strong>2. Frequência equilibrada.</strong> Os valores precisam aparecer com a mesma ordem de grandeza. Se 90% dos pedidos são de São Paulo e você fragmenta por <code>cidade</code>, 90% dos dados vão para um shard.</p>
+
+<p><strong>3. Não monotônica.</strong> Uma chave que só cresce (data de criação, <code>_id</code> com <code>ObjectId</code>, número sequencial) manda todas as escritas novas para o <em>último</em> chunk — sempre o mesmo shard. Isso é o caso clássico de hot shard.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chave candidata</th><th>Cardinalidade</th><th>Monotônica?</th><th>Veredito</th></tr>
+<tr><td><code>_id</code> com <code>ObjectId</code></td><td>altíssima</td><td>sim (cresce)</td><td>ruim para escrita; use <code>hashed</code></td></tr>
+<tr><td><code>data</code> de criação</td><td>alta</td><td>sim</td><td>ruim: hot shard no fim</td></tr>
+<tr><td><code>cidade</code></td><td>baixa (5)</td><td>não</td><td>ruim se a distribuição é desigual</td></tr>
+<tr><td><code>cliente</code></td><td>alta (300+)</td><td>não</td><td>bom: consultas por cliente são direcionadas</td></tr>
+<tr><td><code>{{ cliente: 1, data: 1 }}</code></td><td>altíssima</td><td>não (cliente primeiro)</td><td>muito bom: distribui e atende consultas por cliente</td></tr>
+<tr><td><code>{{ _id: "hashed" }}</code></td><td>altíssima</td><td>não (o hash embaralha)</td><td>bom para escrita; ruim para consultas por faixa</td></tr>
+</table>
+</div>
+
+<p>Repare na diferença entre "boa para distribuir" e "boa para consultar". <code>hashed</code> distribui perfeitamente, mas embaralha a ordem: uma consulta por faixa de data passa a perguntar a todos os shards. Uma chave composta como <code>{{ cliente: 1, data: 1 }}</code> distribui bem <em>e</em> permite consultas direcionadas por cliente com faixa de data.</p>
+
+<hr>
+
+<h2>6. Hashed × ranged: os dois jeitos de espalhar</h2>
+
+<p><strong>Ranged (por faixa).</strong> Os documentos são agrupados por valores contínuos da chave: de "A" a "F" num shard, de "F" a "M" no outro. É o jeito natural e o único que atende consultas por faixa com direcionamento. O risco é o desequilíbrio: se os valores se concentram, um shard fica com quase tudo.</p>
+
+<p><strong>Hashed (por hash).</strong> O MongoDB calcula um <em>hash</em> do valor da chave e usa o resultado para posicionar o documento. O efeito é uma distribuição quase perfeita, mesmo com valores agrupados. O preço: a ordem se perde. Consultas por faixa (<code>{{ data: {{ $gte: … }} }}</code>) passam a ir a todos os shards, e uma consulta por igualdade só é direcionada se você usar o mesmo valor da chave.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Ranged</th><th>Hashed</th></tr>
+<tr><td>Distribuição</td><td>depende dos dados</td><td>quase uniforme</td></tr>
+<tr><td>Consulta por igualdade na chave</td><td>direcionada</td><td>direcionada</td></tr>
+<tr><td>Consulta por faixa na chave</td><td>direcionada</td><td>vai a todos</td></tr>
+<tr><td>Escrita sequencial (<code>_id</code>, data)</td><td>hot shard</td><td>espalha bem</td></tr>
+<tr><td>Quando escolher</td><td>consultas por faixa dominam</td><td>escrita domina e a chave é monotônica</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. Chunks e o balancer</h2>
+
+<p>O cluster não move documentos um a um: move <strong>chunks</strong>, faixas do espaço de chaves. Cada chunk começa com 128 MB e é dividido quando cresce demais. O balancer observa a distribuição e move chunks do shard que tem mais para o que tem menos — sempre em segundo plano, sempre com custo de rede e disco.</p>
+
+<p>É por isso que um cluster leva tempo para "esquentar": nos primeiros minutos, todos os dados estão num shard só, e é o balancer que espalha. Em produção, o movimento de chunks aparece como tráfego de rede e como escrita nos shards de destino, e atrapalha mais no horário de pico — daí existirem janelas de balanceamento.</p>
+
+<p><strong>Jumbo chunk</strong> é o nome do problema: um chunk que passou de 128 MB e não pode ser dividido, geralmente porque todos os documentos têm o <em>mesmo</em> valor de shard key (por exemplo, 50 mil pedidos com <code>cidade: "São Paulo"</code> e a chave sendo <code>cidade</code>). O balancer não consegue movê-lo, e aquele shard fica permanentemente maior. É a versão "chave de baixa cardinalidade" do problema, agora impossível de consertar sem trocar a chave.</p>
+
+<hr>
+
+<h2>8. Consulta direcionada × consulta que pergunta a todos</h2>
+
+<p>A diferença aparece já no <code>mongos</code>, antes de tocar nos dados:</p>
+
+<p><strong>Direcionada (targeted).</strong> O filtro inclui a shard key. O <code>mongos</code> consulta o catálogo, acha o shard e manda a consulta para um só. Custo: uma ida e volta. É o caso de <code>{{ cliente: "cliente7" }}</code> com chave <code>{{ cliente: 1, data: 1 }}</code>.</p>
+
+<p><strong>Scatter-gather (dispersa e junta).</strong> O filtro não inclui a shard key. O <code>mongos</code> manda a consulta para <strong>todos</strong> os shards e junta os resultados. Custo: N idas e voltas, e tempo ditado pelo shard mais lento. É o caso de <code>{{ status: "entregue" }}</code> quando a chave é <code>cliente</code>.</p>
+
+<p>Num cluster de três shards, uma consulta dispersa custa três consultas e um merge. Isso não é "três vezes pior": com os shards em paralelo, costuma ser o tempo de um só — mas o merge consome memória do <code>mongos</code>, e consultas com <code>$sort</code> ou <code>$group</code> sem chave fazem o roteador acumular resultados de todos os shards. É a razão número um de cluster fragmentado ficar <em>mais lento</em> que servidor único: a aplicação continua fazendo consultas dispersas.</p>
+
+<hr>
+
+<h2>9. Como se monta, na prática</h2>
+
+<div class="note">
+<strong>Ilustrativo: estes comandos não foram executados aqui</strong>
+<p>Os comandos abaixo são a sequência real de montagem de um cluster, mas o laboratório não tem <code>mongos</code> nem os config servers necessários. Ficam como material de leitura, sem saída inventada — quando você tiver um cluster de verdade, eles são exatamente o que você vai digitar.</p>
+</div>
+
+<pre class="file" data-file="montar.js">// 1) nos config servers (replica set de config)
+rs.initiate({ _id: "cfg", configsvr: true, members: [ { _id: 0, host: "cfg1:27019" } ] })
+
+// 2) nos shards (cada um é um replica set comum)
+rs.initiate({ _id: "sh1", members: [ { _id: 0, host: "sh1a:27018" } ] })
+rs.initiate({ _id: "sh2", members: [ { _id: 0, host: "sh2a:27018" } ] })
+
+// 3) subir o roteador apontando para os config servers
+mongos --configdb cfg/cfg1:27019 --port 27017
+
+// 4) no mongosh, falando com o mongos: registrar os shards
+sh.addShard("sh1/sh1a:27018")
+sh.addShard("sh2/sh2a:27018")
+
+// 5) ligar o sharding no banco e escolher a chave da coleção
+sh.enableSharding("loja")
+sh.shardCollection("loja.pedidos", { cliente: 1, data: 1 })
+
+// 6) conferir
+sh.status()</pre>
+
+<p>Ordem que importa: primeiro os config servers (sem eles, o <code>mongos</code> não sobe), depois os shards, depois o <code>mongos</code>, e só então os comandos <code>sh.*</code> — que <strong>só existem no <code>mongos</code></strong>. E note o <code>sh.shardCollection</code>: a coleção pode existir antes, mas precisa de um índice que comece pela shard key.</p>
+
+<hr>
+
+<h2>10. No laboratório: como saber se você está num mongos</h2>
+
+<p>Aqui começa o que rodou de verdade. Se você digitar um comando de sharding num <code>mongod</code> comum, o que acontece?</p>
+
+<pre class="file" data-file="sh-status.js">sh.status()</pre>
+
+<dl class="anatomy">
+  <dt>sh</dt><dd>o objeto que o <code>mongosh</code> oferece para os comandos de sharding. Ele só existe de verdade quando a sessão está conectada a um <code>mongos</code>.</dd>
+  <dt>.status</dt><dd>o método que resume o cluster: shards registrados, coleções fragmentadas, quantidade de chunks por shard e o balancer ligado ou não.</dd>
+  <dt>( )</dt><dd>sem argumentos: mostra o resumo geral. Existe <code>sh.status({{ verbose: 1 }})</code> para ver também os shards de cada coleção, e <code>sh.status({{ verbose: 2 }})</code> para ver os chunks.</dd>
+</dl>
+
+<pre class="term">loja> sh.status()
+Warning: MongoshWarning: [SHAPI-10003] You are not connected to a mongos. This command may not work as expected.
+MongoshInvalidInputError: [SHAPI-10003] This db does not have sharding enabled. Be sure you are connecting to a mongos from the shell and not to a mongod.</pre>
+
+<p>Duas mensagens, e a segunda é a que ensina: <em>"Be sure you are connecting to a mongos from the shell and not to a mongod"</em> — confira se você está conectado a um <code>mongos</code> e não a um <code>mongod</code>. O código <code>SHAPI-10003</code> é do próprio <code>mongosh</code>, que percebeu o problema antes de enviar qualquer coisa.</p>
+
+<p>Os comandos administrativos, enviados direto ao servidor, também não existem num <code>mongod</code>:</p>
+
+<pre class="term">loja> db.adminCommand({ enableSharding: "loja" })
+MongoServerError: no such command: 'enableSharding'
+loja> db.adminCommand({ shardCollection: "loja.pedidos", key: { _id: "hashed" } })
+MongoServerError: no such command: 'shardCollection'
+loja> db.adminCommand({ listShards: 1 })
+MongoServerError: no such command: 'listShards'</pre>
+
+<p><code>no such command</code> ("comando não existe") é a resposta honesta de um servidor que não é roteador. Não é falta de permissão, não é versão errada: é o programa errado. A pista definitiva vem do próprio servidor:</p>
+
+<pre class="term">loja> printjson({ sharded: db.pedidos.stats().sharded })
+{ sharded: false }
+loja> printjson({ msg: db.hello().msg })
+{ msg: undefined }
+loja> db.getSiblingDB("config").collections.find().toArray()
+[]</pre>
+
+<p>Três confirmações: a coleção <code>pedidos</code> não é fragmentada (<code>sharded: false</code>); o <code>hello</code> não traz <code>msg: 'isdbgrid'</code> (o selo do <code>mongos</code>); e o banco <code>config</code> não tem nenhuma coleção registrada para fragmentação. Num cluster de verdade, esses três responderiam <code>true</code>, <code>'isdbgrid'</code> e a lista de coleções com suas chaves.</p>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>As mensagens abaixo são reais, copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4 — e todas aconteceram porque o servidor <em>não</em> era um <code>mongos</code>. É o erro número um de quem começa com sharding.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>sh.status()</code> num <code>mongod</code></strong>
+<p>O comando mais usado do sharding, digitado no lugar errado:</p>
+<pre class="file" data-file="errado.js">sh.status()</pre>
+<pre class="out">MongoshInvalidInputError: [SHAPI-10003] This db does not have sharding enabled. Be sure you are connecting to a mongos from the shell and not to a mongod.</pre>
+<p>O texto sugere duas causas ("sharding não habilitado" e "não é um mongos") porque, para o shell, as duas dão no mesmo. O conserto é conectar na porta do <code>mongos</code> — normalmente 27017 do servidor que roda o roteador.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>shardCollection</code> num servidor comum</strong>
+<p>Antes de fragmentar uma coleção, é preciso habilitar o sharding no banco. Nenhum dos dois comandos existe fora do <code>mongos</code>:</p>
+<pre class="file" data-file="errado2.js">db.adminCommand({ shardCollection: "loja.pedidos", key: { _id: "hashed" } })</pre>
+<pre class="out">MongoServerError: no such command: 'shardCollection'</pre>
+<p>"no such command" quer dizer que o servidor não conhece o comando. Repare que ele nem chegou a reclamar da chave: o problema é anterior.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — procurar a lista de shards num servidor comum</strong>
+<p><code>listShards</code> é comando de <code>mongos</code>, e a mensagem é a mesma:</p>
+<pre class="file" data-file="errado3.js">db.adminCommand({ listShards: 1 })</pre>
+<pre class="out">MongoServerError: no such command: 'listShards'</pre>
+<p>Se você receber esta mensagem num servidor que <em>deveria</em> ser um roteador, o problema é na inicialização: o processo que está atendendo aquela porta é um <code>mongod</code>, não um <code>mongos</code>. Confira com <code>db.hello().msg</code>: <code>'isdbgrid'</code> é a assinatura do roteador.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:_id: 'São Paulo',\s*n: 2\b">
+<p class="try-task"><strong>Missão:</strong> a distribuição dos dados decide a shard key. Conte quantos usuários existem por <code>cidade</code> com <code>$group</code> e <code>$sum: 1</code> — São Paulo deve aparecer com 2.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: "$cidade", n: { $sum: 1 } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>12. Antes de fragmentar: as alternativas</h2>
+
+<p>Sharding é a última carta, e as alternativas resolvem mais casos do que parece.</p>
+
+<p><strong>Índice.</strong> Já vimos: uma consulta que lê 2.000 documentos para devolver 1 não fica rápida com mais servidores — fica rápida com o índice certo. É sempre o primeiro passo.</p>
+
+<p><strong>Arquivamento.</strong> Pedidos de 2023 não precisam estar na mesma coleção dos de hoje. Duas coleções (<code>pedidos</code> e <code>pedidos_2023</code>) reduzem o que cada consulta do dia a dia precisa varrer — e a coleção antiga pode ir para um disco mais barato ou para um backup.</p>
+
+<p><strong>TTL.</strong> Dados com prazo (sessão, carrinho abandonado, log) podem se apagar sozinhos com um índice TTL. É o que a aula de <a href="indice-certo.html">índices</a> mostrou.</p>
+
+<p><strong>Pré-cálculo.</strong> O relatório que ninguém precisa em tempo real pode ser materializado com <code>$out</code> uma vez por hora, como na aula de <a href="agg-performance.html">agregação rápida</a>.</p>
+
+<p><strong>Réplica com leitura em secundário.</strong> Se o problema é <em>volume de leitura</em>, distribuir as leituras entre os secundários pode dobrar ou triplicar a capacidade sem sharding — ao preço de dado levemente atrasado (aula <a href="replica-set.html">Replica set</a>).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Primeira tentativa</th><th>Sharding?</th></tr>
+<tr><td>consulta lenta</td><td>índice</td><td>não</td></tr>
+<tr><td>coleção gigante com histórico</td><td>arquivar por período</td><td>talvez, depois</td></tr>
+<tr><td>muita leitura, pouca escrita</td><td>secundários + readPreference</td><td>não</td></tr>
+<tr><td>muita escrita num servidor</td><td>disco melhor, depois sharding</td><td>sim</td></tr>
+<tr><td>dados que não cabem em disco</td><td>—</td><td>sim</td></tr>
+<tr><td>relatório pesado competindo com o site</td><td>pré-cálculo, coleção separada</td><td>não</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>13. Referência rápida do sharding</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Termo / comando</th><th>O que é / faz</th><th>Onde roda</th></tr>
+<tr><td><code>shard</code></td><td>replica set que guarda parte dos dados</td><td>—</td></tr>
+<tr><td><code>config server</code></td><td>guarda o catálogo (chunks e chaves)</td><td>replica set <code>configsvr</code></td></tr>
+<tr><td><code>mongos</code></td><td>roteador; único ponto que a aplicação conhece</td><td>processo separado</td></tr>
+<tr><td><code>shard key</code></td><td>campo que decide o shard de cada documento</td><td>definida por coleção</td></tr>
+<tr><td><code>chunk</code></td><td>faixa de 128 MB do espaço de chaves</td><td>movida pelo balancer</td></tr>
+<tr><td><code>sh.addShard(host)</code></td><td>registra um shard no cluster</td><td><code>mongos</code></td></tr>
+<tr><td><code>sh.enableSharding(db)</code></td><td>habilita sharding no banco</td><td><code>mongos</code></td></tr>
+<tr><td><code>sh.shardCollection(ns, key)</code></td><td>fragmenta a coleção pela chave</td><td><code>mongos</code></td></tr>
+<tr><td><code>sh.status()</code></td><td>resumo do cluster: shards, chunks, chaves</td><td><code>mongos</code></td></tr>
+<tr><td><code>db.col.getShardDistribution()</code></td><td>quantos documentos e bytes por shard</td><td><code>mongos</code></td></tr>
+<tr><td><code>db.col.stats().sharded</code></td><td>se a coleção é fragmentada</td><td>qualquer um</td></tr>
+<tr><td><code>db.hello().msg</code></td><td><code>'isdbgrid'</code> confirma que é um <code>mongos</code></td><td>qualquer um</td></tr>
+<tr><td><code>{{ _id: "hashed" }}</code></td><td>chave com hash, distribui melhor</td><td>na <code>shardCollection</code></td></tr>
+<tr><td><code>movableChunks</code></td><td>contagem em <code>stats()</code> do cluster</td><td><code>mongos</code></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:^\s*\[\s*'Rio de Janeiro',\s*'São Paulo'\s*\]">
+<p class="try-task"><strong>Missão:</strong> antes de escolher uma shard key, você conta os valores distintos do campo. Use <code>distinct("cidade")</code> e veja a lista de cidades — se fossem só duas, a chave seria ruim.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.distinct("cidade")</pre>
+</div>
+
+<div class="trymongosh" data-goal="outre:^\s*\{\s*_id: 2,">
+<p class="try-task"><strong>Missão final:</strong> simule uma consulta <em>direcionada</em>: traga <strong>um</strong> documento pela chave, com <code>findOne({{ _id: 2 }})</code>, e repare que a saída não vem entre colchetes.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.findOne({ _id: 2 })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Quem a aplicação contata num cluster fragmentado?</p><label><input type="radio" name="q1"> o config server</label><label><input type="radio" name="q1"> cada shard, em ordem</label><label><input type="radio" name="q1"> o <code>mongos</code></label><label><input type="radio" name="q1"> o balancer</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Por que a shard key <code>data</code> (de criação) é uma má escolha?</p><label><input type="radio" name="q2"> porque datas ocupam muito espaço</label><label><input type="radio" name="q2"> porque não pode ser indexada</label><label><input type="radio" name="q2"> porque cresce sempre, e toda escrita nova cai no mesmo shard</label><label><input type="radio" name="q2"> porque o MongoDB não aceita datas em chave</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que é uma consulta <em>scatter-gather</em>?</p><label><input type="radio" name="q3"> a que pergunta a todos os shards porque o filtro não tem a shard key</label><label><input type="radio" name="q3"> a que usa índice em todos os campos</label><label><input type="radio" name="q3"> a que só lê do primário</label><label><input type="radio" name="q3"> a que grava em vários shards ao mesmo tempo</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">sh.<input data-answer="shardCollection">("loja.pedidos", { cliente: 1 })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Sharding divide os dados entre <strong>shards</strong>; cada shard é um replica set.</li>
+  <li>O <strong>mongos</strong> é o roteador; o <strong>config server</strong> guarda o catálogo de chunks e chaves.</li>
+  <li>A <strong>shard key</strong> decide onde cada documento mora — e é praticamente irreversível.</li>
+  <li>Chave boa: alta cardinalidade, distribuição equilibrada e não monotônica.</li>
+  <li>Chave <strong>hashed</strong> distribui melhor e estraga consultas por faixa; <strong>ranged</strong> é o contrário.</li>
+  <li><strong>Chunks</strong> de 128 MB são movidos pelo <strong>balancer</strong>; chunk que não se divide é <em>jumbo</em>.</li>
+  <li>Consulta <strong>direcionada</strong> vai a um shard; <strong>scatter-gather</strong> vai a todos.</li>
+  <li>Sharding não conserta consulta sem índice, modelagem ruim nem falta de réplica.</li>
+  <li>Antes de fragmentar: índice, arquivamento, TTL, pré-cálculo, leitura em secundário.</li>
+  <li>Se <code>db.hello().msg</code> não traz <code>'isdbgrid'</code>, você está num <code>mongod</code> e os comandos <code>sh.*</code> vão falhar.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

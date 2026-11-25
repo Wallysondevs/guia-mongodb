@@ -588,7 +588,11 @@ pre.term {
   border-bottom: 3px solid;
   border-radius: 4px 4px 0 0;
   color: #fff;
-  white-space: pre;
+  /* pre-wrap + anywhere: um pedaço longo (caminho de certificado, connection string)
+     não pode empurrar a página para fora da tela no celular */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 .anat-parte::after {
   content: attr(data-n);
@@ -602,6 +606,8 @@ pre.term {
 .anat-parte::after { color: inherit; }
 dl.anatomy { margin: 12px 0 8px; display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: baseline; }
 dl.anatomy dt {
+  overflow-wrap: anywhere;
+  min-width: 0;
   font: 600 15px "Ubuntu Mono", ui-monospace, Menlo, Consolas, monospace;
   padding: 1px 8px;
   border-radius: 4px;
