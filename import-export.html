@@ -78,7 +78,7 @@
   <dt>mongoexport</dt><dd>o <strong>nome do programa</strong>. Ele veio junto com o MongoDB (nas versões 8.x as ferramentas 100.x). Sem ele, o terminal responde <code>command not found</code>. Se você instalou o MongoDB pelo gerenciador de pacotes, ele fica na mesma pasta do <code>mongod</code>.</dd>
   <dt>--uri</dt><dd>o <strong>endereço completo</strong> de quem vai ser lido: <code>mongodb://</code> é o protocolo, <code>127.0.0.1</code> é esta máquina, <code>27017</code> é a porta padrão e <code>/loja</code> é o banco. Sem o <code>/loja</code>, o programa liga no servidor e usa o banco <code>test</code> — origem de metade das dúvidas "importei e não apareceu".</dd>
   <dt>--collection=produtos</dt><dd>a <strong>gaveta</strong> (a coleção) que será lida. Note o sinal de igual: no terminal, o valor cola no nome da opção. Se a coleção não existir, o comando não reclama: ele termina dizendo <code>exported 0 records</code> e grava um arquivo vazio.</dd>
-  <dt>--out=produtos.json</dt><dd>o <strong>arquivo de destino</strong>, no diretório em que você está. Sem <code>--out</code>, o programa imprime o resultado na tela (útil para espiar, ruim para guardar). Se o arquivo já existir, ele é <strong>substituído</strong> sem aviso.</dd>
+  <dt>--out=produtos.json</dt><dd>o <strong>arquivo de destino</strong>, no diretório atual. Sem <code>--out</code>, o resultado sai na tela (útil para espiar, ruim para guardar). Se já existir, é <strong>substituído</strong> sem aviso.</dd>
 </dl>
 
 <p>O comando e a saída:</p>
@@ -176,7 +176,7 @@ Caneca,29.9
 2026-11-25T20:04:32.049-0300	exported 3 records
 </pre>
 
-<p>O primeiro comando filtra pelo campo <code>categoria</code> e leva só os dois produtos de casa. O segundo ordena por <code>nome</code> e, sem <code>--out</code>, imprime na tela: Adesivo, Camiseta, Caneca — em ordem alfabética, e não na ordem em que foram cadastrados (Camiseta era a primeira). É assim que você percebe que o <code>--sort</code> pegou.</p>
+<p>O primeiro comando filtra por <code>categoria</code> e leva os dois produtos de casa. O segundo ordena por <code>nome</code> e, sem <code>--out</code>, imprime na tela: Adesivo, Camiseta, Caneca — ordem alfabética, não a de cadastro. É assim que você percebe que o <code>--sort</code> pegou.</p>
 
 <p>Sobre o custo: <code>--query</code> roda <strong>no servidor</strong>, com o mesmo motor do <code>find()</code>. Com índice no campo (aula <a href="indices.html">O que é um Índice</a>) o filtro é rápido; sem índice, o servidor varre a coleção inteira — 3 milhões de documentos lidos para exportar 12. O <code>--limit</code> alivia a saída, não a leitura.</p>
 
@@ -325,7 +325,7 @@ loja> db.produtos.find({ _id: 1 })
 [ { _id: 1, nome: 'Camiseta', preco: 59.9 } ]
 </pre>
 
-<p>Olhe com atenção o que sobrou: <code>estoque</code> e <code>categoria</code> <strong>sumiram</strong>. O <code>upsert</code> trocou o documento inteiro pelo do arquivo, e o arquivo só tinha três campos. Se a intenção era só corrigir o preço, o modo certo era <code>merge</code> ou um <code>updateOne()</code> com <code>$set</code> (aula <a href="updateOne.html">updateOne()</a>).</p>
+<p>Olhe o que sobrou: <code>estoque</code> e <code>categoria</code> <strong>sumiram</strong>. O <code>upsert</code> trocou o documento inteiro pelo do arquivo, e o arquivo só tinha três campos. Esse é o custo dele: não sabe "atualizar", sabe "trocar" — e trocar apaga o que você não mandou. O <code>merge</code> custa mais (compara campo a campo) justamente por preservar o resto; para corrigir só o preço, um <code>updateOne()</code> com <code>$set</code> é mais barato ainda (aula <a href="updateOne.html">updateOne()</a>).</p>
 
 <div class="table-wrap">
 <table class="ref">

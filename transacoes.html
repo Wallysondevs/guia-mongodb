@@ -47,7 +47,7 @@
 
 <p>O problema aparece quando o mundo se desencontra: estoque baixado e nenhum pedido (venda fantasma), ou pedido criado e estoque intacto (venda que não existe fisicamente). A transação obriga o banco a tratar as duas escritas como uma frase só: se a segunda metade não puder ser dita, a primeira é esquecida. Isso tem um nome técnico, <strong>atomicidade</strong>: ou tudo, ou nada.</p>
 
-<p>Existe um jeito mais barato de conseguir isso, e você já o conhece: <strong>guardar as duas informações no mesmo documento</strong>. Se o pedido tivesse o item dentro dele (um array) e o estoque fosse controlado de outra forma, ou se o documento do pedido já nascesse completo, uma única escrita resolveria. O MongoDB garante que a escrita de <em>um</em> documento é sempre atômica — não existe meio documento gravado. Transação é para quando a informação precisa estar em lugares separados.</p>
+<p>Existe um jeito mais barato de conseguir isso, e você já o conhece: <strong>guardar as duas informações no mesmo documento</strong>. Se a baixa do estoque pudesse ser gravada dentro do próprio pedido — um documento de movimento que serve para as duas coisas —, uma única escrita resolveria. O MongoDB garante que a escrita de <em>um</em> documento é sempre atômica: não existe meio documento gravado. Transação é para quando a informação precisa estar em lugares separados.</p>
 
 <div class="table-wrap">
 <table class="ref">
@@ -109,7 +109,7 @@ db.produtos.findOne({ _id: 1 }, { estoque: 1, _id: 0 })</pre>
 
 <h2>3. A anatomia de uma transação</h2>
 
-<p>No <code>mongosh</code>, uma transação se escreve em cinco passos. O primeiro é abrir uma <strong>sessão</strong>: um contexto de conversa com o servidor, que guarda o estado da transação. Sem sessão não existe transação — é ela que "segura" as escritas até a assinatura final.</p>
+<p>No <code>mongosh</code>, uma transação se escreve em poucos passos, sempre na mesma ordem. O primeiro é abrir uma <strong>sessão</strong>: um contexto de conversa com o servidor, que guarda o estado da transação. Sem sessão não existe transação — é ela que "segura" as escritas até a assinatura final.</p>
 
 <pre class="file" data-file="venda.js">const session = db.getMongo().startSession();
 const produtos = session.getDatabase("loja").produtos;
