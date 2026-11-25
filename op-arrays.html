@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $push, $pull e $addToSet — listas | Guia MongoDB</title>
+<meta name="description" content="Os operadores de lista do MongoDB do zero: acrescentar com $push e $each, evitar repetição com $addToSet, remover com $pull e $pop e manter o tamanho com $slice.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$push</span>, <span class="hl">$pull</span> e <span class="hl">$addToSet</span></h1>
+
+<p class="intro">A <strong>Ana</strong> guarda as etiquetas de interesse de cada cliente numa <strong>lista</strong> dentro da ficha: a Ana tem <code>[ 'dev', 'leitura' ]</code>, o Bruno tem <code>[ 'dev', 'musica' ]</code>. Agora ela quer colocar "violao" na lista do Bruno, tirar "dev" da lista dele e evitar que a mesma etiqueta apareça duas vezes. Fazer isso com o <code>$set</code> da aula passada funciona — mas obriga você a ler a lista inteira, mexer nela no seu programa e gravar por cima, com o mesmo risco de corrida do contador de estoque. Para listas existem operadores próprios: <code>$push</code> (empurrar para o fim), <code>$pull</code> (puxar para fora) e <code>$addToSet</code> (acrescentar se ainda não estiver lá).</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é uma lista dentro de um documento e por que ela não se edita com <code>$set</code>.</li>
+  <li>A anatomia do <code>$push</code> e o que ele faz com uma lista que não existe.</li>
+  <li>Como acrescentar <strong>vários</strong> itens de uma vez com <code>$each</code>.</li>
+  <li>Como evitar repetição com <code>$addToSet</code> — e o que ele faz com um item que já está lá.</li>
+  <li>Como remover um item pelo valor com <code>$pull</code>.</li>
+  <li>Como remover por <strong>condição</strong>, como "todos os itens com quantidade maior ou igual a 2".</li>
+  <li>Como tirar o primeiro ou o último item com <code>$pop</code>.</li>
+  <li>Como manter a lista com no máximo N itens usando <code>$slice</code>.</li>
+  <li>Os três erros reais: operador de lista em campo que não é lista, <code>$each</code> sem lista e item repetido.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>), pelo <code>mongosh</code>. Cada exemplo parte do banco padrão do guia. As caixas "Experimente" rodam o mesmo banco num simulador do navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: a fileira de etiquetas</h2>
+
+<p>Pense na ficha da Ana com uma fileira de etiquetas coladas na lateral: "dev", "leitura". Acrescentar uma etiqueta no fim da fileira é fácil: você cola uma nova. Mas colar <em>no meio</em> exige tirar as seguintes e recolocar — trabalho e risco. Por isso os operadores de lista do MongoDB falam do <strong>fim</strong> da lista, do <strong>valor</strong> procurado ou de uma <strong>posição</strong>; nunca de "insira no meio e empurre o resto".</p>
+
+<p>Outra diferença em relação ao campo comum: a lista tem <strong>ordem</strong> e aceita <strong>repetição</strong>. <code>[ 'dev', 'dev' ]</code> é uma lista válida, com duas etiquetas iguais. Se a repetição é um erro para o seu caso — e quase sempre é — quem controla isso é o <code>$addToSet</code>, não o <code>$push</code>.</p>
+
+<p>E há uma armadilha de vocabulário: no MongoDB, "conjunto" (<em>set</em>) é só o nome do operador que evita repetição. A lista continua sendo uma lista ordenada, com posições. O <code>$addToSet</code> não reordena nem deduplica o que já estava lá: ele apenas verifica, antes de acrescentar, se o item já existe.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na fileira de etiquetas</th><th>No MongoDB</th></tr>
+<tr><td>Colar uma etiqueta no fim</td><td><code>{ $push: { tags: "violao" } }</code></td></tr>
+<tr><td>Colar três de uma vez, na ordem</td><td><code>{ $push: { tags: { $each: ["a", "b"] } } }</code></td></tr>
+<tr><td>Colar só se ainda não houver igual</td><td><code>{ $addToSet: { tags: "dev" } }</code></td></tr>
+<tr><td>Procurar a etiqueta "dev" e arrancar</td><td><code>{ $pull: { tags: "dev" } }</code></td></tr>
+<tr><td>Arrancar a última (ou a primeira)</td><td><code>{ $pop: { tags: 1 } }</code> (<code>-1</code> para a primeira)</td></tr>
+<tr><td>Deixar só as três últimas etiquetas</td><td><code>$push</code> com <code>$each</code> e <code>$slice</code></td></tr>
+</table>
+</div>
+
+<div class="warning">
+<strong>Lista não é texto</strong>
+<p><code>{ $set: { tags: "dev" } }</code> troca a lista inteira por um texto. <code>{ $push: { tags: "dev" } }</code> acrescenta um item à lista. Os dois parecem "adicionar dev", e só um faz o que você quer. Se o campo virar texto, todo operador de lista passa a dar erro até alguém consertar o tipo.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do <code>$push</code></h2>
+
+<pre class="file" data-file="etiqueta-nova.js">db.usuarios.updateOne({ nome: "Bruno" }, { $push: { tags: "violao" } })</pre>
+
+<dl class="anatomy">
+  <dt>db.usuarios.updateOne</dt><dd>o comando de atualização. Todos os operadores desta aula vivem no segundo argumento, como o <code>$set</code>.</dd>
+  <dt>{ nome: "Bruno" }</dt><dd>o filtro: a ficha cujo campo de lista será alterado. Se o filtro casar com mais de um documento, o <code>updateOne()</code> mexe só no primeiro.</dd>
+  <dt>{ $push: … }</dt><dd>o operador "acrescente ao fim da lista". Se o campo não existir, ele é criado como uma lista de um item só.</dd>
+  <dt>{ tags: … }</dt><dd>o campo que é uma lista. Se ele existir com outro tipo (texto, número), o comando falha (seção 10).</dd>
+  <dt>"violao"</dt><dd>o item a acrescentar. Pode ser texto, número, objeto ou até outra lista — o <code>$push</code> aceita qualquer valor como <strong>um</strong> item.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Bruno" }, { $push: { tags: "violao" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Bruno" })
+{
+  _id: 2,
+  nome: 'Bruno',
+  idade: 34,
+  cidade: 'Rio de Janeiro',
+  tags: [ 'dev', 'musica', 'violao' ]
+}</pre>
+
+<p>O item entrou no <strong>fim</strong> da lista, e a ordem dos outros não mudou. Esse é o comportamento padrão: listas no MongoDB preservam a ordem de inserção, e o <code>$push</code> sempre acrescenta no fim.</p>
+
+<p>Se o campo não existisse, o resultado seria <code>tags: [ 'violao' ]</code> — uma lista de um item. O <code>$push</code> não reclama de campo ausente; ele cria a lista. O mesmo não vale para campo com tipo errado, que dá erro.</p>
+
+<div class="trymongosh" data-goal="outre:tags: \[ 'dev', 'musica', 'violao' \] cmd:\$push semerro">
+<p class="try-task"><strong>Missão:</strong> o Bruno começou a ter aula de violão. Faça a lista dele terminar como <code>[ 'dev', 'musica', 'violao' ]</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Bruno" }, { $push: { tags: "samba" } })
+db.usuarios.findOne({ nome: "Bruno" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Bruno" }, { $push: { tags: "violao" } })
+db.usuarios.findOne({ nome: "Bruno" })</pre>
+</div>
+
+<hr>
+
+<h2>3. Vários itens de uma vez: <code>$each</code></h2>
+
+<p>Para acrescentar mais de um item numa chamada só, o valor do <code>$push</code> deixa de ser o item e passa a ser um objeto com a palavra <code>$each</code> e a lista de itens. O <code>$each</code> significa "cada um destes": eles entram na ordem em que você escreveu.</p>
+
+<pre class="file" data-file="varios-itens.js">db.usuarios.updateOne({ nome: "Ana" }, { $push: { tags: { $each: ["samba", "praia"] } } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $push: { tags: { $each: ["samba", "praia"] } } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura', 'samba', 'praia' ],
+  vip: true
+}</pre>
+
+<p>Sem o <code>$each</code>, o que entra é a lista inteira como <strong>um item só</strong> — e aí você tem uma lista dentro da lista. É o mesmo mal-entendido que aparece com o <code>$addToSet</code> na próxima seção, e vale guardar: <strong>lista de itens exige <code>$each</code></strong>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que entra na lista</th></tr>
+<tr><td><code>{ $push: { tags: "samba" } }</code></td><td>um item: <code>'samba'</code></td></tr>
+<tr><td><code>{ $push: { tags: ["samba", "praia"] } }</code></td><td>um item: a lista <code>['samba', 'praia']</code> inteira</td></tr>
+<tr><td><code>{ $push: { tags: { $each: ["samba", "praia"] } } }</code></td><td>dois itens, nesta ordem</td></tr>
+<tr><td><code>{ $push: { tags: { $each: ["samba"], $slice: -3 } } }</code></td><td>acrescenta e corta a lista para os 3 últimos</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. <code>$addToSet</code>: colar só se ainda não estiver lá</h2>
+
+<p>O <code>$addToSet</code> faz a mesma coisa que o <code>$push</code>, com uma verificação a mais: se o item já existir na lista, nada acontece. É o operador das etiquetas que não podem repetir — interesses, categorias, permissões.</p>
+
+<pre class="file" data-file="sem-repetir.js">db.usuarios.updateOne({ nome: "Ana" }, { $addToSet: { tags: "dev" } })
+db.usuarios.updateOne({ nome: "Ana" }, { $addToSet: { tags: "natacao" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $addToSet: { tags: "dev" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 0,
+  upsertedCount: 0
+}
+loja> db.usuarios.updateOne({ nome: "Ana" }, { $addToSet: { tags: "natacao" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura', 'natacao' ],
+  vip: true
+}</pre>
+
+<p>Leia os dois recibos. O primeiro pediu "dev", que já estava na lista: <code>modifiedCount: 0</code> — o documento foi encontrado, mas nada mudou. O segundo pediu "natacao", que não estava: <code>modifiedCount: 1</code>. Esse par de recibos é a melhor forma de saber se um item entrou ou não, sem precisar ler a lista depois.</p>
+
+<p>Duas observações que economizam meia hora de depuração. Primeira: o <code>$addToSet</code> compara o item <strong>inteiro</strong>, não pedaço. Se a lista tem <code>'dev'</code> e você pede <code>'Dev'</code> com maiúscula, ele acrescenta — para o MongoDB são textos diferentes. Segunda: passar uma lista sem <code>$each</code> acrescenta a lista como item único. Veja o que acontece:</p>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $addToSet: { tags: ["a", "b"] } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura', [ 'a', 'b' ] ],
+  vip: true
+}</pre>
+
+<p>A lista ganhou <strong>um</strong> item, que por acaso é uma lista. Para acrescentar "a" e "b" separados, seria <code>{ $addToSet: { tags: { $each: ["a", "b"] } } }</code>. O <code>$each</code> funciona nos dois operadores, com o mesmo significado.</p>
+
+<div class="trymongosh" data-goal="out:modifiedCount: 0 cmd:\$addToSet semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana já tem a etiqueta <code>dev</code> e ela não pode repetir. Troque o operador para que o recibo mostre <code>modifiedCount: 0</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Ana" }, { $push: { tags: "dev" } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Ana" }, { $addToSet: { tags: "dev" } })</pre>
+</div>
+
+<hr>
+
+<h2>5. <code>$pull</code>: tirar pelo valor</h2>
+
+<p>Remover um item de uma lista é o oposto de acrescentar: você não diz a posição, diz o <strong>valor</strong>. O <code>$pull</code> percorre a lista e tira <strong>todas</strong> as ocorrências daquele valor.</p>
+
+<pre class="file" data-file="tirar-dev.js">db.usuarios.updateOne({ nome: "Bruno" }, { $pull: { tags: "dev" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Bruno" }, { $pull: { tags: "dev" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Bruno" })
+{
+  _id: 2,
+  nome: 'Bruno',
+  idade: 34,
+  cidade: 'Rio de Janeiro',
+  tags: [ 'musica' ]
+}</pre>
+
+<p>A lista ficou com um item só. Repare que ela <strong>encolheu de verdade</strong> — diferente do <code>$unset</code> numa posição, que deixa um <code>null</code> no lugar (aula <a href="op-unset.html">$unset</a>). Se o valor não existir na lista, o recibo vem com <code>modifiedCount: 0</code>, sem erro.</p>
+
+<p>E se a lista tiver o item repetido duas vezes? As duas cópias saem. É por isso que remover "todas as ocorrências" é o comportamento padrão — e é por isso que listas sem repetição, feitas com <code>$addToSet</code>, dão menos surpresa na hora da remoção.</p>
+
+<div class="trymongosh" data-goal="outre:tags: \[ 'musica' \] cmd:\$pull semerro">
+<p class="try-task"><strong>Missão:</strong> o Bruno saiu do time de desenvolvimento. Faça a lista dele ficar só com <code>'musica'</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Bruno" }, { $pull: { tags: "musica" } })
+db.usuarios.findOne({ nome: "Bruno" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Bruno" }, { $pull: { tags: "dev" } })
+db.usuarios.findOne({ nome: "Bruno" })</pre>
+</div>
+
+<hr>
+
+<h2>6. <code>$pull</code> com condição</h2>
+
+<p>Quando os itens da lista são <strong>objetos</strong> — como os itens de um pedido — não dá para comparar "o item inteiro" com um valor simples. Aí o <code>$pull</code> aceita um filtro, exatamente como o do <code>find()</code>, e remove os itens que casarem.</p>
+
+<pre class="file" data-file="limpar-pedido.js">db.pedidos.updateOne({ _id: 2 }, { $pull: { itens: { qtd: { $gte: 2 } } } })</pre>
+
+<pre class="term">loja> db.pedidos.updateOne({ _id: 2 }, { $pull: { itens: { qtd: { $gte: 2 } } } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.pedidos.findOne({ _id: 2 })
+{ _id: 2, cliente: 'Bruno', status: 'pendente', itens: [] }</pre>
+
+<p>O pedido do Bruno tinha um item: <code>{ produto: 'Caneca', qtd: 2, preco: 29.9 }</code>. A condição <code>{ qtd: { $gte: 2 } }</code> casou com ele, e o item saiu — a lista ficou vazia (<code>itens: []</code>), mas o documento continua existindo. O filtro de dentro do <code>$pull</code> é o mesmo vocabulário do <code>find()</code>: igualdade, comparação, <code>$in</code>, <code>$and</code>.</p>
+
+<p>Um cuidado: <code>{ $pull: { itens: {} } }</code>, com filtro vazio, casa com <strong>todos</strong> os itens e esvazia a lista. É o equivalente ao <code>updateMany({})</code> dentro de um campo. Se a intenção era remover um item específico, o filtro precisa ter pelo menos uma condição.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer remover</th><th>Como escrever</th></tr>
+<tr><td>um valor simples</td><td><code>{ $pull: { tags: "dev" } }</code></td></tr>
+<tr><td>itens que casam com uma condição</td><td><code>{ $pull: { itens: { qtd: { $gte: 2 } } } }</code></td></tr>
+<tr><td>um objeto exatamente igual</td><td><code>{ $pull: { itens: { produto: "Caneca", qtd: 2, preco: 29.9 } } }</code></td></tr>
+<tr><td>o último item</td><td><code>{ $pop: { itens: 1 } }</code></td></tr>
+<tr><td>o primeiro item</td><td><code>{ $pop: { itens: -1 } }</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. <code>$pop</code>: as pontas da lista</h2>
+
+<p>Quando o que importa é a posição — a fila de atendimento, o histórico dos últimos eventos — o operador é o <code>$pop</code>. Ele tira <strong>um</strong> item: o último, se o valor for <code>1</code>; o primeiro, se for <code>-1</code>.</p>
+
+<pre class="file" data-file="pontas.js">db.usuarios.updateOne({ nome: "Ana" }, { $pop: { tags: 1 } })
+db.usuarios.findOne({ nome: "Ana" })
+db.usuarios.updateOne({ nome: "Ana" }, { $pop: { tags: -1 } })
+db.usuarios.findOne({ nome: "Ana" })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $pop: { tags: 1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev' ],
+  vip: true
+}
+loja> db.usuarios.updateOne({ nome: "Ana" }, { $pop: { tags: -1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [],
+  vip: true
+}</pre>
+
+<p>Primeiro saiu <code>'leitura'</code>, a última; depois saiu <code>'dev'</code>, a primeira. A lista ficou vazia (<code>tags: []</code>) e o documento continuou lá. Note a diferença de sinal: <code>1</code> é o fim, <code>-1</code> é o começo. É fácil trocar — e, como o comando não dá erro, você só descobre olhando o resultado.</p>
+
+<p>Em lista vazia, o <code>$pop</code> devolve <code>modifiedCount: 0</code>. Ele nunca remove o campo; a lista vazia continua existindo, o que é importante para filtros como <code>{ tags: { $size: 0 } }</code> (aula <a href="op-size-all.html">$size e $all</a>).</p>
+
+<hr>
+
+<h2>8. <code>$push</code> com <code>$slice</code>: manter só os últimos N</h2>
+
+<p>Histórico que cresce sem limite é um problema: o documento fica enorme e cada leitura carrega tudo. O <code>$slice</code>, dentro do <code>$push</code>, resolve isso cortando a lista depois de acrescentar.</p>
+
+<pre class="file" data-file="so-os-ultimos.js">db.usuarios.updateOne({ nome: "Ana" }, { $push: { tags: { $each: ["a", "b", "c"], $slice: -3 } } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $push: { tags: { $each: ["a", "b", "c"], $slice: -3 } } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'a', 'b', 'c' ],
+  vip: true
+}</pre>
+
+<p>O <code>$slice: -3</code> quer dizer "mantenha os 3 últimos". Como a lista tinha 2 itens e entraram 3, o total seria 5; o corte deixou <code>['a', 'b', 'c']</code>. Um número positivo (<code>3</code>) manteria os 3 <strong>primeiros</strong>, o que faz sentido para quem quer guardar o começo do histórico, não o fim.</p>
+
+<p>Esse trio — <code>$push</code>, <code>$each</code> e <code>$slice</code> — é o padrão para "últimos eventos". A lista nunca passa do tamanho combinado, e o documento não cresce para sempre. O guia usa o mesmo padrão no nível 2, quando fala de modelagem.</p>
+
+<hr>
+
+<h2>9. Listas dentro de listas</h2>
+
+<p>O MongoDB permite listas de listas, e às vezes isso é intencional: uma lista de pares, uma matriz de números. Mas é bom saber reconhecer quando aconteceu por acidente.</p>
+
+<pre class="file" data-file="aninhada.js">// acidente comum: a lista entrou como um item só
+db.usuarios.updateOne({ nome: "Ana" }, { $addToSet: { tags: ["a", "b"] } })
+
+// intencional: um item que é uma lista de números
+db.produtos.updateOne({ nome: "Camiseta" }, { $push: { medidas: [38, 40, 42] } })</pre>
+
+<p>No primeiro caso, a lista de tags ganhou um item que é a lista <code>['a', 'b']</code> — e o filtro <code>{ tags: "a" }</code> <strong>não</strong> acha esse documento, porque "a" não é um item da lista externa; ele está dentro do item. Consultas que "descem" para dentro de listas de listas exigem <code>$elemMatch</code> (aula <a href="op-elemMatch.html">$elemMatch</a>) ou agregação. A prevenção é simples: sempre que a intenção é acrescentar vários itens, use <code>$each</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Operador</th><th>Resultado</th></tr>
+<tr><td>um item novo, pode repetir</td><td><code>$push</code></td><td>acrescenta no fim</td></tr>
+<tr><td>vários itens novos</td><td><code>$push</code> + <code>$each</code></td><td>acrescenta todos na ordem</td></tr>
+<tr><td>um item novo, sem repetir</td><td><code>$addToSet</code></td><td>acrescenta só se não existir</td></tr>
+<tr><td>tirar um valor</td><td><code>$pull</code></td><td>remove todas as ocorrências</td></tr>
+<tr><td>tirar por condição</td><td><code>$pull</code> com filtro</td><td>remove os itens que casarem</td></tr>
+<tr><td>tirar da ponta</td><td><code>$pop</code></td><td>remove o primeiro ou o último</td></tr>
+<tr><td>manter no máximo N</td><td><code>$push</code> + <code>$slice</code></td><td>corta depois de acrescentar</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>Três erros reais, copiados do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.</p>
+
+<div class="cenario">
+<strong>Erro 1 — operador de lista num campo que não é lista</strong>
+<p>Se o campo existe como texto, o <code>$push</code> não tem onde acrescentar:</p>
+<pre class="file" data-file="errado.js">db.usuarios.updateOne({ nome: "Ana" }, { $push: { nome: "x" } })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $push: { nome: "x" } })
+Uncaught MongoServerError: The field 'nome' must be an array but is of type string in document {_id: 1}</pre>
+<p>"The field 'nome' must be an array but is of type string in document {_id: 1}": o campo <code>nome</code> precisa ser uma lista, mas é texto, no documento <code>_id: 1</code>. A mensagem já diz onde olhar. A correção é usar o campo certo (<code>tags</code>, que é lista) ou transformar o campo em lista antes, num comando separado — o que quase sempre significa repensar a modelagem.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>$each</code> com valor que não é lista</strong>
+<p>O <code>$each</code> espera uma lista de itens. Um texto solto é recusado:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.updateOne({ nome: "Ana" }, { $push: { tags: { $each: "samba" } } })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $push: { tags: { $each: "samba" } } })
+Uncaught MongoServerError: The argument to $each in $push must be an array but it was of type: string</pre>
+<p>"The argument to $each in $push must be an array but it was of type: string": o argumento do <code>$each</code> precisa ser uma lista, e veio um texto. Falta colchetes: <code>{ $each: ["samba"] }</code>. O detalhe é que <code>"samba"</code> e <code>["samba"]</code> parecem a mesma intenção, e só o segundo é válido.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$pull</code> num campo que não é lista</strong>
+<p>O irmão do erro 1, do lado da remoção. Aqui a mensagem é mais curta — e menos específica:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.updateOne({ nome: "Ana" }, { $pull: { nome: "x" } })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $pull: { nome: "x" } })
+Uncaught MongoServerError: Cannot apply $pull to a non-array value</pre>
+<p>"Cannot apply $pull to a non-array value": não é possível aplicar <code>$pull</code> a um valor que não é lista. A mensagem não diz qual campo nem qual documento — diferente do <code>$push</code>. Em documento grande, com vários campos, você vai precisar conferir a ficha com <code>findOne()</code> para descobrir qual deles não é lista.</p>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida das listas</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que acontece</th></tr>
+<tr><td><code>{ $push: { lista: item } }</code></td><td>acrescenta um item no fim</td></tr>
+<tr><td><code>{ $push: { lista: { $each: [a, b] } } }</code></td><td>acrescenta vários, na ordem</td></tr>
+<tr><td><code>{ $push: { lista: { $each: [a], $slice: -5 } } }</code></td><td>acrescenta e mantém os 5 últimos</td></tr>
+<tr><td><code>{ $addToSet: { lista: item } }</code></td><td>acrescenta só se não existir igual</td></tr>
+<tr><td><code>{ $addToSet: { lista: { $each: [a, b] } } }</code></td><td>acrescenta os que faltarem</td></tr>
+<tr><td><code>{ $pull: { lista: valor } }</code></td><td>remove todas as ocorrências do valor</td></tr>
+<tr><td><code>{ $pull: { lista: { campo: condição } } }</code></td><td>remove os itens que casarem com o filtro</td></tr>
+<tr><td><code>{ $pop: { lista: 1 } }</code></td><td>remove o último item</td></tr>
+<tr><td><code>{ $pop: { lista: -1 } }</code></td><td>remove o primeiro item</td></tr>
+<tr><td><code>{ $set: { lista: [ … ] } }</code></td><td>troca a lista inteira (aula <a href="op-set.html">$set</a>)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual operador acrescenta um item só se ele ainda não estiver na lista?</p><label><input type="radio" name="q1"> <code>$push</code></label><label><input type="radio" name="q1"> <code>$pull</code></label><label><input type="radio" name="q1"> <code>$pop</code></label><label><input type="radio" name="q1"> <code>$addToSet</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que <code>{ $push: { tags: { $each: ["samba", "praia"] } } }</code> faz?</p><label><input type="radio" name="q2"> troca a lista por duas etiquetas</label><label><input type="radio" name="q2"> acrescenta a lista inteira como um item</label><label><input type="radio" name="q2"> acrescenta dois itens, "samba" e "praia"</label><label><input type="radio" name="q2"> remove os dois itens da lista</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual é a diferença entre <code>$unset</code> em <code>"tags.1"</code> e <code>$pull</code> em <code>"leitura"</code>?</p><label><input type="radio" name="q3"> <code>$unset</code> deixa <code>null</code> na posição; <code>$pull</code> remove o item e a lista encolhe</label><label><input type="radio" name="q3"> os dois encolhem a lista do mesmo jeito</label><label><input type="radio" name="q3"> <code>$unset</code> apaga o documento</label><label><input type="radio" name="q3"> <code>$pull</code> só funciona em listas de números</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.updateOne({ nome: "Ana" }, { <input data-answer="$pull">: { tags: "dev" } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$push</code> acrescenta um item no <strong>fim</strong> da lista e cria a lista se o campo não existir.</li>
+  <li>Para acrescentar vários itens, o valor precisa de <code>$each</code>: sem ele, entra a lista inteira como um item.</li>
+  <li><code>$addToSet</code> só acrescenta se o item ainda não existir; quando já existe, o recibo traz <code>modifiedCount: 0</code>.</li>
+  <li><code>$pull</code> remove pelo <strong>valor</strong> (todas as ocorrências) e aceita um filtro para itens que são objetos.</li>
+  <li><code>$pop: 1</code> tira o último item; <code>$pop: -1</code> tira o primeiro.</li>
+  <li><code>$push</code> com <code>$each</code> e <code>$slice</code> mantém a lista com no máximo N itens.</li>
+  <li>Listas preservam ordem e aceitam repetição; a comparação é exata, inclusive maiúsculas e minúsculas.</li>
+  <li>Operador de lista em campo que não é lista dá erro — <code>$set</code> num campo assim troca o tipo sem avisar.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

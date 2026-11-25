@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $inc e $mul — somar, subtrair e multiplicar | Guia MongoDB</title>
+<meta name="description" content="Os operadores $inc e $mul do MongoDB do zero: somar e subtrair de um campo numérico, criar contador que nasce do zero, reajustar preço por fator e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$inc</span> e <span class="hl">$mul</span></h1>
+
+<p class="intro">A <strong>Ana</strong> vendeu três camisetas e precisa baixar o estoque. Na planilha, ela abriria a célula, leria "10", faria a conta de cabeça e digitaria "7". Funciona — até duas pessoas venderem ao mesmo tempo e as duas lerem "10". No MongoDB existe um jeito de dizer <em>"diminua 3"</em> sem dizer qual é o número atual: o <code>$inc</code> (<em>increment</em> = incrementar). Para reajustar preço por porcentagem existe o irmão dele, <code>$mul</code> (<em>multiply</em> = multiplicar). Os dois só trabalham com números — e é justamente aí que mora a maior parte dos erros desta aula.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um <strong>contador</strong> e por que ele não deve ser atualizado com <code>$set</code>.</li>
+  <li>A anatomia do <code>$inc</code>, com o sinal que decide entre somar e subtrair.</li>
+  <li>Como o campo que <strong>não existe</strong> se comporta: ele nasce valendo o incremento.</li>
+  <li>O problema de duas pessoas alterando o mesmo número ao mesmo tempo (a "corrida").</li>
+  <li>O <code>$mul</code> e o reajuste percentual: por que se multiplica por 1.1 e não se soma 10%.</li>
+  <li>Como usar os dois em lote, com <code>updateMany()</code>, e o risco de estoque negativo.</li>
+  <li>Decimais: por que <code>0.1</code> nem sempre dá o que você espera.</li>
+  <li>Os três erros reais: texto no lugar de número, <code>$mul</code> com texto e <code>$inc</code> em cima de <code>null</code>.</li>
+  <li>Quando o campo certo é um contador e quando é só um valor que você troca.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>), pelo <code>mongosh</code>. Cada exemplo parte do banco padrão do guia. As caixas "Experimente" rodam o mesmo banco num simulador do navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: o contador de geladeira</h2>
+
+<p>Pense no contador de latas da geladeira da loja. Ele não guarda "quantas latas existem"; ele guarda <em>quantas entram e quantas saem</em>, e o número na frente é sempre o resultado de uma conta. Quando alguém pega uma lata, você não apaga o número e escreve outro: você gira a rodinha uma vez para a esquerda. Duas pessoas girando ao mesmo tempo não se atrapalham — cada giro é uma operação completa.</p>
+
+<p>O <code>$inc</code> é essa rodinha. Você diz "some 1" ou "diminua 3", e o banco faz a conta com o valor que estiver lá <em>naquele instante</em>, dentro de uma operação atômica. Você não precisa ler o valor antes, não precisa calcular e não corre o risco de gravar um número velho por cima de um novo.</p>
+
+<p>A diferença parece pequena e é enorme. Com <code>$set</code>, o seu programa lê 10, calcula 7 e manda gravar 7. Se outra pessoa vendeu uma camiseta entre a leitura e a gravação, o estoque já era 9 — e o seu 7 apaga a venda dela. Com <code>$inc: { estoque: -3 }</code>, as duas operações se somam: 10 − 3 − 1 = 6. Nenhuma venda se perde.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No contador da geladeira</th><th>No MongoDB</th></tr>
+<tr><td>Girar a rodinha uma vez para a esquerda</td><td><code>{ $inc: { estoque: -1 } }</code></td></tr>
+<tr><td>Girar três vezes de uma vez</td><td><code>{ $inc: { estoque: -3 } }</code></td></tr>
+<tr><td>Uma rodinha que ainda não existia</td><td>Campo inexistente: nasce com o valor do incremento</td></tr>
+<tr><td>Trocar o mostrador inteiro por outro número</td><td><code>{ $set: { estoque: 7 } }</code> (o que dá errado na corrida)</td></tr>
+<tr><td>Ajustar todos os produtos por um fator</td><td><code>{ $mul: { preco: 1.1 } }</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Contador ou valor?</strong>
+<p>Se o número representa <strong>uma contagem que muda por eventos</strong> (vendas, visitas, tentativas, saldo), use <code>$inc</code>. Se representa <strong>um dado cadastrado</strong> (a idade que a cliente informou, o preço de tabela), use <code>$set</code>. Idade é um caso curioso: ela "incrementa" sozinha com o tempo, mas ninguém vende um ano de idade — na loja, idade se corrige com <code>$set</code>.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do <code>$inc</code></h2>
+
+<pre class="file" data-file="baixar-estoque.js">db.produtos.updateOne({ nome: "Camiseta" }, { $inc: { estoque: -3 } })</pre>
+
+<dl class="anatomy">
+  <dt>db.produtos.updateOne</dt><dd>o comando de atualização. O <code>$inc</code> é um operador de atualização como o <code>$set</code>: viaja no segundo argumento.</dd>
+  <dt>{ nome: "Camiseta" }</dt><dd>o filtro. Precisa apontar exatamente o documento do contador — se casar com dois, o <code>updateOne()</code> mexe só no primeiro.</dd>
+  <dt>{ $inc: … }</dt><dd>o operador de soma. O valor dentro dele <strong>não é o novo número</strong>: é a quantidade a somar.</dd>
+  <dt>{ estoque: … }</dt><dd>o campo numérico que será alterado. Se for texto, o comando falha (seção 8).</dd>
+  <dt>-3</dt><dd>a quantidade. Negativa <strong>subtrai</strong>; positiva soma. Não existe operador separado para subtrair — o sinal faz esse papel.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.updateOne({ nome: "Camiseta" }, { $inc: { estoque: -3 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ nome: "Camiseta" })
+{
+  _id: 1,
+  nome: 'Camiseta',
+  preco: 49.9,
+  estoque: 7,
+  categoria: 'roupa'
+}</pre>
+
+<p>O estoque era 10 e virou 7. O recibo é o mesmo de sempre: um documento casou, um foi modificado. O que mudou foi o <em>significado</em> do segundo argumento: <code>-3</code> não é um valor a gravar, é uma instrução de conta.</p>
+
+<p>Isso tem uma consequência prática que confunde no começo: rodar o mesmo <code>$inc</code> duas vezes <strong>soma duas vezes</strong>. Diferente do <code>$set</code>, que é idempotente (rodar de novo não muda nada), o <code>$inc</code> é cumulativo. Um script que roda de novo por engano baixa o estoque em dobro — e não há como saber, olhando o recibo, que foi engano.</p>
+
+<div class="trymongosh" data-goal="outre:estoque: 7 cmd:\$inc semerro">
+<p class="try-task"><strong>Missão:</strong> a loja vendeu 3 camisetas. O código abaixo <em>aumenta</em> o estoque em 3 e ele fica em 13. Faça o estoque terminar em <strong>7</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.updateOne({ nome: "Camiseta" }, { $inc: { estoque: 3 } })
+db.produtos.findOne({ nome: "Camiseta" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateOne({ nome: "Camiseta" }, { $inc: { estoque: -3 } })
+db.produtos.findOne({ nome: "Camiseta" })</pre>
+</div>
+
+<hr>
+
+<h2>3. Campo que não existe: o contador nasce do zero</h2>
+
+<p>Se o campo não existe, o <code>$inc</code> considera o valor atual como <strong>zero</strong> e grava o incremento. É o que faz dele a ferramenta natural para começar a contar algo novo sem precisar "inicializar" todo mundo.</p>
+
+<pre class="file" data-file="primeira-venda.js">db.produtos.updateOne({ nome: "Adesivo" }, { $inc: { vendidos: 1 } })</pre>
+
+<pre class="term">loja> db.produtos.updateOne({ nome: "Adesivo" }, { $inc: { vendidos: 1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ nome: "Adesivo" })
+{
+  _id: 3,
+  nome: 'Adesivo',
+  preco: 5,
+  estoque: 100,
+  categoria: 'casa',
+  vendidos: 1
+}</pre>
+
+<p>O campo <code>vendidos</code> não existia; agora existe, valendo 1. Se você rodar de novo, vale 2 — e assim por diante, sempre sem precisar de um passo anterior do tipo "crie o campo com zero".</p>
+
+<p>O mesmo não vale para <code>$inc</code> em cima de um campo que existe com valor <strong>não numérico</strong>. Texto, <code>null</code> ou objeto fazem o comando falhar (seção 8) — e esse é o preço de não ter declarado o tipo antes. Uma coleção com formatos misturados cobra essa conta na hora da soma.</p>
+
+<hr>
+
+<h2>4. Por que não fazer a conta no seu programa</h2>
+
+<p>O exemplo mais fácil de entender é o do caixa com dois atendentes. Imagine que o estoque é 10 e chegam duas vendas ao mesmo tempo, uma de 3 e outra de 1.</p>
+
+<pre class="file" data-file="corrida.js">// jeito arriscado: ler, calcular e gravar
+const p = db.produtos.findOne({ nome: "Camiseta" })     // leu 10
+const novo = p.estoque - 3                               // calculou 7
+db.produtos.updateOne({ nome: "Camiseta" }, { $set: { estoque: novo } })
+
+// jeito seguro: pedir a conta ao banco
+db.produtos.updateOne({ nome: "Camiseta" }, { $inc: { estoque: -3 } })</pre>
+
+<p>No primeiro jeito, se a outra venda gravar 9 entre a leitura e a gravação, o <code>$set</code> grava 7 e a venda de 1 desaparece do estoque. O número final deveria ser 6. No segundo jeito, o banco aplica <code>-3</code> e depois <code>-1</code>, na ordem em que chegarem, e o resultado é 6 em qualquer ordem.</p>
+
+<p>Esse tipo de problema se chama <strong>condição de corrida</strong> (<em>race condition</em>): o resultado depende de quem chega primeiro. Ele não aparece nos testes com uma pessoa só e aparece na Black Friday. A regra prática: <strong>se o número novo depende do número atual, peça a conta ao banco</strong>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>$set</code></th><th><code>$inc</code></th></tr>
+<tr><td>Você informa</td><td>o valor final</td><td>a quantidade a somar</td></tr>
+<tr><td>Precisa ler antes?</td><td>sim, para saber o valor</td><td>não</td></tr>
+<tr><td>Rodar duas vezes</td><td>mesmo resultado (idempotente)</td><td>soma duas vezes</td></tr>
+<tr><td>Duas pessoas ao mesmo tempo</td><td>uma pode apagar a outra</td><td>as duas se somam</td></tr>
+<tr><td>Campo inexistente</td><td>cria com o valor dado</td><td>cria valendo o incremento</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. <code>$mul</code>: reajuste por fator</h2>
+
+<p>O <code>$mul</code> multiplica o valor atual pelo número que você informa. Ele é a ferramenta de reajuste: aumentar 10% é multiplicar por <code>1.1</code>; dar 20% de desconto é multiplicar por <code>0.8</code>; dobrar é multiplicar por <code>2</code>.</p>
+
+<pre class="file" data-file="reajuste.js">db.produtos.updateMany({ categoria: "casa" }, { $mul: { preco: 1.1 } })</pre>
+
+<pre class="term">loja> db.produtos.updateMany({ categoria: "casa" }, { $mul: { preco: 1.1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 2,
+  modifiedCount: 2,
+  upsertedCount: 0
+}
+loja> db.produtos.find({ categoria: "casa" })
+[
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 32.89,
+    estoque: 0,
+    categoria: 'casa'
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5.5,
+    estoque: 100,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>A caneca foi de 29.9 para 32.89; o adesivo, de 5 para 5.5. Cada um partiu do seu próprio preço, e o mesmo fator foi aplicado aos dois. Repare que o resultado tem duas casas decimais: 29.9 × 1.1 = 32.89. O MongoDB guarda o número como <strong>ponto flutuante</strong>, então trabalhe com a ideia de que preço em banco é uma aproximação — quem precisa de centavo exato usa inteiros (preço em centavos) ou o tipo <code>Decimal128</code>, que o guia mostra no nível 2.</p>
+
+<p>Por que multiplicar por 1.1 em vez de somar 10%? Porque somar "10%" exigiria calcular 10% de <em>cada</em> preço no seu programa — e cairia no mesmo problema de corrida da seção 4. O fator é a forma de dizer "reajuste proporcional" sem saber os valores.</p>
+
+<div class="trymongosh" data-goal="outre:preco: 32.89 cmd:\$mul semerro">
+<p class="try-task"><strong>Missão:</strong> aumente em 10% o preço dos produtos da categoria <code>casa</code>. A caneca deve terminar com <code>preco: 32.89</code>. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.updateMany({ categoria: "casa" }, { $mul: { preco: 2 } })
+db.produtos.find({ categoria: "casa" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateMany({ categoria: "casa" }, { $mul: { preco: 1.1 } })
+db.produtos.find({ categoria: "casa" })</pre>
+</div>
+
+<hr>
+
+<h2>6. Em lote, e o estoque que fica negativo</h2>
+
+<p>Os dois operadores funcionam no <code>updateMany()</code>, aplicados documento por documento. E é no lote que aparece um risco que o banco <strong>não</strong> protege: o <code>$inc</code> não sabe que estoque não pode ser negativo. Ele faz a conta e pronto.</p>
+
+<pre class="file" data-file="negativo.js">db.produtos.updateMany({ categoria: "casa" }, { $inc: { estoque: -1 } })</pre>
+
+<pre class="term">loja> db.produtos.updateMany({ categoria: "casa" }, { $inc: { estoque: -1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 2,
+  modifiedCount: 2,
+  upsertedCount: 0
+}
+loja> db.produtos.find({ categoria: "casa" })
+[
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: -1,
+    categoria: 'casa'
+  },
+  { _id: 3, nome: 'Adesivo', preco: 5, estoque: 99, categoria: 'casa' }
+]</pre>
+
+<p>A caneca estava com estoque 0 e foi para −1. Do ponto de vista do banco, a conta está certa; do ponto de vista da loja, é um erro de negócio. Quem impede isso é o seu código: antes de vender, verifique se há estoque, ou use um filtro que só aceite quem tem (<code>{ nome: "Caneca", estoque: { $gte: 1 } }</code>) e confira o <code>matchedCount</code> — se vier 0, a venda não pode acontecer. O guia volta a esse padrão no nível 2, com validação e transações.</p>
+
+<p>A multiplicação por zero tem o mesmo gosto: <code>{ $mul: { estoque: 0 } }</code> zera o contador, o que é útil para "resetar" um contador de testes e desastroso se rodado em produção por engano.</p>
+
+<hr>
+
+<h2>7. Decimais: o <code>0.1</code> que não é exatamente <code>0.1</code></h2>
+
+<p>Números com casa decimal são guardados em binário, e alguns valores não têm representação exata — <code>0.1</code> é o exemplo clássico. Na maioria das contas de preço o arredondamento na hora de exibir esconde o problema. Mas em somas repetidas, o resíduo aparece.</p>
+
+<pre class="file" data-file="centavos.js">db.produtos.updateOne({ nome: "Camiseta" }, { $inc: { preco: 0.1 } })</pre>
+
+<pre class="term">loja> db.produtos.updateOne({ nome: "Camiseta" }, { $inc: { preco: 0.1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ nome: "Camiseta" })
+{
+  _id: 1,
+  nome: 'Camiseta',
+  preco: 50,
+  estoque: 10,
+  categoria: 'roupa'
+}</pre>
+
+<p>Aqui o resultado saiu limpo (49.9 + 0.1 = 50), mas isso não é garantido para todo par de valores: em outras combinações pode aparecer um resíduo como <code>0.30000000000000004</code>. A lição não é decorar quais valores falham, e sim <strong>evitar decimal em dinheiro</strong>. O padrão da indústria é guardar centavos como inteiro (<code>4990</code>) e dividir por 100 só na hora de mostrar; assim não existe meio centavo perdido.</p>
+
+<div class="trymongosh" data-goal="outre:'Adesivo'[\s\S]{0,120}vendidos: 1 cmd:\$inc semerro">
+<p class="try-task"><strong>Missão:</strong> o adesivo fez a primeira venda. O código abaixo conta a venda na camiseta; faça o <code>findOne()</code> mostrar o <strong>Adesivo</strong> com <code>vendidos: 1</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.updateOne({ nome: "Camiseta" }, { $inc: { vendidos: 1 } })
+db.produtos.findOne({ nome: "Adesivo" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateOne({ nome: "Adesivo" }, { $inc: { vendidos: 1 } })
+db.produtos.findOne({ nome: "Adesivo" })</pre>
+</div>
+
+<p>Um detalhe do dia a dia: o <code>$inc</code> também aceita decimais, e é comum usar <code>{ $inc: { peso: 0.25 } }</code> ou <code>{ $inc: { horas: 0.5 } }</code>. O que ele não aceita é texto — nem <code>"3"</code> entre aspas serve, porque aspas transformam o número em texto. Se o valor veio de um formulário ou de um arquivo CSV, converta antes de montar o objeto de atualização.</p>
+
+<p>Outra diferença em relação ao <code>$set</code>: o <code>$inc</code> exige que o campo, se existir, seja numérico. Uma coleção que acumulou anos de importações costuma ter o mesmo campo como número em uns documentos e texto em outros. Antes de rodar um <code>updateMany</code> com <code>$inc</code>, vale uma busca por tipo (<code>{ campo: { $type: "string" } }</code>, aula <a href="op-type.html">$type</a>) para descobrir se existe alguma ficha fora do padrão.</p>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>Três erros reais, copiados do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0. Todos os três vêm do servidor, porque a sintaxe está correta — o problema é o <strong>tipo</strong> do valor.</p>
+
+<div class="cenario">
+<strong>Erro 1 — somar com texto</strong>
+<p>Acontece quando o campo foi gravado como texto em algum momento (por exemplo, numa importação de planilha) e alguém tenta somar:</p>
+<pre class="file" data-file="errado.js">db.usuarios.updateOne({ nome: "Ana" }, { $inc: { idade: "muito" } })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $inc: { idade: "muito" } })
+Uncaught MongoServerError: Cannot increment with non-numeric argument: {idade: "muito"}</pre>
+<p>"Cannot increment with non-numeric argument": não é possível incrementar com um argumento que não é numérico. O erro aponta o campo e o valor (<code>{idade: "muito"}</code>). A correção é passar um número, sem aspas:</p>
+<pre class="file" data-file="certo.js">db.usuarios.updateOne({ nome: "Ana" }, { $inc: { idade: 1 } })</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — multiplicar com texto</strong>
+<p>O irmão do erro anterior, com <code>$mul</code>:</p>
+<pre class="file" data-file="errado2.js">db.produtos.updateOne({ nome: "Camiseta" }, { $mul: { preco: "caro" } })</pre>
+<pre class="out">loja&gt; db.produtos.updateOne({ nome: "Camiseta" }, { $mul: { preco: "caro" } })
+Uncaught MongoServerError: Cannot multiply with non-numeric argument: {preco: "caro"}</pre>
+<p>"Cannot multiply with non-numeric argument": não é possível multiplicar com um argumento não numérico. Nada foi alterado. O fator precisa ser número: <code>1.1</code>, <code>0.8</code>, <code>2</code> — nunca <code>"1,1"</code> com vírgula, que em JavaScript é texto.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — somar em cima de <code>null</code></strong>
+<p>Este é o mais traiçoeiro, porque o campo <em>existe</em>. Se ele vale <code>null</code>, o <code>$inc</code> não considera "zero": considera tipo inválido.</p>
+<pre class="file" data-file="errado3.js">db.produtos.updateOne({ nome: "Adesivo" }, { $set: { estoque: null } })
+db.produtos.updateOne({ nome: "Adesivo" }, { $inc: { estoque: 5 } })</pre>
+<pre class="out">loja&gt; db.produtos.updateOne({ nome: "Adesivo" }, { $set: { estoque: null } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.produtos.updateOne({ nome: "Adesivo" }, { $inc: { estoque: 5 } })
+Uncaught MongoServerError: Cannot apply $inc to a value of non-numeric type. {_id: 3} has the field 'estoque' of non-numeric type null</pre>
+<p>"Cannot apply $inc to a value of non-numeric type": não é possível aplicar <code>$inc</code> a um valor de tipo não numérico. A mensagem é gentil e aponta o documento (<code>{_id: 3}</code>), o campo (<code>estoque</code>) e o tipo (<code>null</code>). A correção é dar um número ao campo antes de somar — <code>{ $set: { estoque: 0 } }</code> — ou remover o campo com <code>$unset</code> (aula <a href="op-unset.html">$unset</a>), porque campo ausente o <code>$inc</code> trata como zero.</p>
+</div>
+
+<hr>
+
+<h2>9. Formas diferentes de mudar um número</h2>
+
+<p>Para o mesmo contador há três caminhos. Dois funcionam; um é armadilha.</p>
+
+<pre class="file" data-file="formas.js">// 1) pedir a conta ao banco (o certo para contador)
+db.produtos.updateOne({ nome: "Camiseta" }, { $inc: { estoque: -3 } })
+
+// 2) trocar o valor final, calculado por você (ok se o valor é cadastro)
+db.produtos.updateOne({ nome: "Camiseta" }, { $set: { estoque: 7 } })
+
+// 3) multiplicar por um fator (reajuste percentual)
+db.produtos.updateOne({ nome: "Camiseta" }, { $mul: { preco: 1.1 } })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Operador</th><th>Por quê</th></tr>
+<tr><td>Venda, visita, tentativa, saldo</td><td><code>$inc</code></td><td>o número novo depende do atual</td></tr>
+<tr><td>Corrigir um cadastro</td><td><code>$set</code></td><td>o valor correto é conhecido, não é conta</td></tr>
+<tr><td>Aumento ou desconto percentual</td><td><code>$mul</code></td><td>o fator é o mesmo para todos</td></tr>
+<tr><td>Zerar um contador</td><td><code>$set: 0</code> ou <code>$mul: 0</code></td><td>você quer o zero, não uma conta</td></tr>
+<tr><td>Preço em dinheiro</td><td>inteiro em centavos</td><td>evita o resíduo do ponto flutuante</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida do <code>$inc</code> e do <code>$mul</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que acontece</th></tr>
+<tr><td><code>{ $inc: { campo: 1 } }</code></td><td>soma 1 ao valor atual</td></tr>
+<tr><td><code>{ $inc: { campo: -3 } }</code></td><td>subtrai 3 (o sinal negativo faz a subtração)</td></tr>
+<tr><td><code>{ $inc: { campo: 0.5 } }</code></td><td>soma meio; vale para decimais</td></tr>
+<tr><td><code>{ $mul: { campo: 1.1 } }</code></td><td>multiplica por 1.1 (aumento de 10%)</td></tr>
+<tr><td><code>{ $mul: { campo: 0.8 } }</code></td><td>multiplica por 0.8 (desconto de 20%)</td></tr>
+<tr><td><code>{ $inc: { campo: 1 } }</code> em campo ausente</td><td>cria o campo valendo 1</td></tr>
+<tr><td><code>{ $inc: { campo: 1 } }</code> em campo <code>null</code></td><td>erro de tipo não numérico</td></tr>
+<tr><td><code>{ $inc: { _id: 1 } }</code></td><td>erro: o <code>_id</code> é imutável</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O estoque está em 10 e você roda <code>{ $inc: { estoque: -3 } }</code>. Qual é o resultado?</p><label><input type="radio" name="q1"> o campo passa a valer −3</label><label><input type="radio" name="q1"> o campo passa a valer 7</label><label><input type="radio" name="q1"> o campo é removido</label><label><input type="radio" name="q1"> dá erro, porque o valor é negativo</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. O campo <code>vendidos</code> não existe e você roda <code>{ $inc: { vendidos: 1 } }</code>. O que acontece?</p><label><input type="radio" name="q2"> o campo é criado valendo 1</label><label><input type="radio" name="q2"> dá erro de campo inexistente</label><label><input type="radio" name="q2"> o documento é apagado</label><label><input type="radio" name="q2"> o campo é criado valendo 0</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">3. Para aumentar todos os preços em 10%, qual operador e valor você usa?</p><label><input type="radio" name="q3"> <code>{ $inc: { preco: 10 } }</code></label><label><input type="radio" name="q3"> <code>{ $set: { preco: 10 } }</code></label><label><input type="radio" name="q3"> <code>{ $mul: { preco: 10 } }</code></label><label><input type="radio" name="q3"> <code>{ $mul: { preco: 1.1 } }</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.updateOne({ nome: "Camiseta" }, { <input data-answer="$inc">: { estoque: -3 } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$inc</code> soma (ou subtrai, com número negativo) ao valor atual, dentro de uma operação atômica.</li>
+  <li>Ele evita a condição de corrida: duas vendas simultâneas se somam em vez de uma apagar a outra.</li>
+  <li>Rodar o mesmo <code>$inc</code> duas vezes soma duas vezes — ele <strong>não</strong> é idempotente.</li>
+  <li>Campo ausente é tratado como zero: o contador nasce valendo o incremento.</li>
+  <li><code>$mul</code> multiplica por um fator: 1.1 para +10%, 0.8 para −20%.</li>
+  <li>Valores com casa decimal são ponto flutuante; para dinheiro, prefira inteiros em centavos.</li>
+  <li>O banco não impede estoque negativo: a regra de negócio é responsabilidade do seu código.</li>
+  <li><code>$inc</code> em texto ou em <code>null</code> dá erro de tipo não numérico; em campo ausente, não.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
