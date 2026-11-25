@@ -234,7 +234,7 @@ pedidos
 produtos
 usuarios</pre>
 
-<p>A resposta é <code>true</code> — "verdadeiro", deu certo — e a coleção some da lista. Diferente do <code>dropDatabase()</code>, que devolve um objeto com o nome do banco apagado, o <code>drop()</code> devolve um simples <code>true</code>. Se a coleção não existir, ele devolve <code>false</code>, sem erro: apagar o que não existe não é falha.</p>
+<p>A resposta é <code>true</code> — "verdadeiro", deu certo — e a coleção some da lista. Diferente do <code>dropDatabase()</code>, que devolve um objeto com o nome do banco apagado, o <code>drop()</code> devolve o valor <code>true</code>. E aqui vai um detalhe que engana: rodar <code>db.naoexiste.drop()</code> numa coleção que não existe também devolve <code>true</code>, sem erro nenhum. O <code>mongosh</code> responde "pronto" nos dois casos, então <strong>não use o retorno para saber se a coleção existia</strong> — confira com <code>show collections</code> antes.</p>
 
 <div class="warning">
 <strong>Antes de apagar, faça a pergunta certa</strong>
@@ -330,7 +330,7 @@ db.fornecedores.countDocuments()</pre>
 <tr><td><code>db.getCollectionNames()</code></td><td>devolve a lista como array de textos</td></tr>
 <tr><td><code>db.getCollectionNames().sort()</code></td><td>a mesma lista, em ordem alfabética</td></tr>
 <tr><td><code>db.nome.countDocuments()</code></td><td>quantos documentos a coleção tem (0 se estiver vazia)</td></tr>
-<tr><td><code>db.nome.drop()</code></td><td>apaga a coleção inteira; devolve <code>true</code> ou <code>false</code></td></tr>
+<tr><td><code>db.nome.drop()</code></td><td>apaga a coleção inteira; devolve <code>true</code> mesmo se ela não existia</td></tr>
 <tr><td><code>db["nome com espaço"]</code></td><td>acesso à coleção quando o nome tem hífen ou espaço</td></tr>
 </table>
 </div>

@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Atlas — o banco na nuvem de graça | Guia MongoDB</title>
+<meta name="description" content="MongoDB Atlas para quem nunca usou banco: o que é o cluster na nuvem, o limite do plano grátis M0, como ler a connection string mongodb+srv e conectar com o mongosh.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Atlas</span>: a nuvem grátis</h1>
+
+<p class="intro">Até aqui, o banco da <strong>Ana</strong> mora no notebook da loja: ela liga o computador, o <code>mongod</code> acorda e o <code>mongosh</code> conversa com ele. Funciona — até o dia em que ela quer mostrar o catálogo para um cliente de outra cidade, ou conferir um pedido do celular, ou simplesmente não deixar o notebook ligado a noite inteira. A solução é tirar o servidor de casa e colocá-lo num computador de outra empresa, ligado 24 horas, com endereço na internet: isso se chama <strong>nuvem</strong>, e o serviço de nuvem do MongoDB se chama <strong>Atlas</strong>. Nesta aula você entende o que é o Atlas, o que o plano gratuito dá (e o que não dá), como ler o endereço de conexão e como abrir o seu cluster com o mesmo <code>mongosh</code> de sempre.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o <strong>Atlas</strong> e por que ele é diferente de instalar o MongoDB na sua máquina.</li>
+  <li>O que o plano grátis <strong>M0</strong> oferece — e os três limites que costumam pegar o iniciante.</li>
+  <li>Os passos para criar a conta e o cluster: usuário do banco e lista de IPs.</li>
+  <li>Como ler a <strong>connection string</strong> <code>mongodb+srv://</code> pedaço por pedaço.</li>
+  <li>Como conectar com o <code>mongosh</code>, pelo endereço ou pelas flags <code>--host</code>, <code>--username</code> e <code>--password</code>.</li>
+  <li>Por que o Atlas exige <strong>TLS</strong> e o que isso muda no seu comando.</li>
+  <li>Os primeiros comandos no cluster — os mesmos de todas as aulas anteriores.</li>
+  <li>Os erros reais: endereço com nome errado, shell sem conexão e porta fechada.</li>
+  <li>Quando usar o Atlas e quando ficar no servidor local.</li>
+</ul>
+</div>
+
+<p>As saídas de terminal desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana. O laboratório desta aula <strong>não tem conta no Atlas</strong>: os passos de tela são ilustrativos, seguindo a documentação oficial, e estão marcados como tal. Nada de saída de terminal foi inventado — o que você vê em <code>pre.term</code> saiu do <code>mongosh</code>.</p>
+
+<hr>
+
+<h2>1. A ideia: o guarda-volumes do shopping</h2>
+
+<p>Na loja, a Ana guarda as fichas num arquivo de aço que fica atrás do balcão. Ela sabe onde está a chave, quem pode abrir e o que acontece se a loja alagar. É o servidor local: tudo sob o seu controle, tudo sob a sua responsabilidade. Se o notebook quebrar, as fichas vão junto — a menos que ela tenha backup (aula <a href="backup-atlas.html">Backup no Atlas</a>).</p>
+
+<p>O Atlas é o <strong>guarda-volumes do shopping</strong>: um armário de aço numa sala climatizada, com vigilância 24 horas, que você aluga por mês. Você não compra o armário nem troca a fechadura; recebe um número, uma chave e um horário de funcionamento. Em troca, paga o aluguel (no plano grátis, nada) e aceita as regras da casa: um tamanho máximo, um jeito de identificar quem entra e a possibilidade de o armário ser desativado se ninguém aparecer por muito tempo.</p>
+
+<p>A analogia vale até o fim. No guarda-volumes, você não pode instalar prateleiras do seu jeito (é um serviço gerenciado); não pode abrir a gaveta com as mãos, só pelo balcão (o <code>mongosh</code> ou o driver); e, se perder a chave, o síndico tem um procedimento (o suporte e o painel de controle). O que <em>não</em> muda é o conteúdo: as fichas continuam sendo documentos do MongoDB, com <code>_id</code>, coleções e os mesmos comandos.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No guarda-volumes</th><th>No Atlas</th></tr>
+<tr><td>O armário alugado na sala climatizada</td><td>O <strong>cluster</strong> (o servidor na nuvem)</td></tr>
+<tr><td>A etiqueta com o seu número</td><td>O nome do cluster e o endereço <code>...mongodb.net</code></td></tr>
+<tr><td>A chave que só você tem</td><td>O usuário e a senha do banco</td></tr>
+<tr><td>A lista de quem pode entrar na sala</td><td>A <strong>lista de IPs</strong> liberados (IP access list)</td></tr>
+<tr><td>O balcão de atendimento</td><td>O <code>mongosh</code>, conectado ao endereço do cluster</td></tr>
+<tr><td>O armário desativado por falta de uso</td><td>O cluster M0 pausado após 30 dias sem conexão</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que é o Atlas, exatamente</h2>
+
+<p>Atlas é o MongoDB rodando em servidores de outra empresa, com alguém cuidando da máquina por você. Quando você cria um cluster, o Atlas liga um <code>mongod</code> (ou um conjunto deles) num computador que não é o seu, configura rede, disco, atualizações de segurança e monitoramento, e entrega um endereço para você conectar. Você continua falando a mesma língua: <code>db.usuarios.insertOne()</code>, <code>find()</code>, <code>show collections</code>.</p>
+
+<p>A diferença está em quem faz o quê. No servidor local, você instala (aula <a href="instalar.html">Instalando o MongoDB</a>), sobe o processo (aula <a href="mongod.html">O Servidor (mongod)</a>), cuida do disco e responde pelo backup. No Atlas, isso tudo é do provedor; você cuida dos <strong>dados</strong> e do <strong>acesso</strong>. Não é um banco diferente: é o mesmo banco, com o trabalho de manutenção terceirizado.</p>
+
+<p>Isso tem um custo e um benefício que valem dizer em voz alta. O benefício é a disponibilidade: o cluster fica no ar enquanto você dorme, e o endereço é alcançável de qualquer lugar — o que resolve o problema da Ana de mostrar o catálogo para um cliente de outra cidade. O custo é a distância: cada comando viaja pela internet, então a latência é maior que a de um banco na mesma máquina. Para uma lojinha, é irrelevante; para um sistema que faz mil consultas por segundo, é uma decisão de engenharia.</p>
+
+<hr>
+
+<h2>3. O plano grátis M0: o que dá e o que não dá</h2>
+
+<p>Ao criar o cluster, o Atlas oferece planos. O <strong>M0</strong> é o gratuito: um cluster <em>compartilhado</em> (vários clientes usam o mesmo hardware, com limites), disponível na AWS, no Google Cloud e no Azure. Não tem prazo: é grátis enquanto existir, e não pede cartão de crédito. Os limites que importam para quem está começando:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Item</th><th>No M0 (grátis)</th><th>O que isso significa na prática</th></tr>
+<tr><td>Armazenamento</td><td>512 MB</td><td>cabe muito texto e pouco arquivo grande; imagem não é assunto de banco</td></tr>
+<tr><td>Memória e processamento</td><td>compartilhados</td><td>o vizinho pode deixar a sua consulta mais lenta em dia de pico</td></tr>
+<tr><td>Conexões simultâneas</td><td>cerca de 500</td><td>sobra para estudo; um site com muito acesso precisa de mais</td></tr>
+<tr><td>Backup automático</td><td><strong>não tem</strong></td><td>os backups automáticos começam nos planos pagos (M10 em diante)</td></tr>
+<tr><td>Inatividade</td><td>pausa após 30 dias sem conexão</td><td>o cluster hiberna; dá para religar no painel</td></tr>
+<tr><td>Versão do MongoDB</td><td>a atual (8.x)</td><td>os mesmos comandos deste guia</td></tr>
+</table>
+</div>
+
+<p>Os três limites que pegam o iniciante são esses: o <strong>espaço</strong> (512 MB acabam se você guardar arquivo grande), a <strong>falta de backup automático</strong> (no M0, backup é o <code>mongodump</code> que você roda, ou a exportação manual) e a <strong>pausa por inatividade</strong> (você volta depois de um mês e o cluster está dormindo — não perdeu nada, mas precisa religar antes de conectar).</p>
+
+<div class="warning">
+<strong>Grátis não é o mesmo que descartável</strong>
+<p>Muita gente trata o M0 como brinquedo e guarda ali o banco de produção de um site pequeno. Funciona — até o dia em que o espaço aperta no meio de uma venda ou o cluster pausa por falta de acesso. Se o dado importa, tenha uma cópia fora do Atlas (aula <a href="backup-atlas.html">Backup no Atlas</a>) e saiba que subir de plano é uma migração, não um clique mágico.</p>
+</div>
+
+<hr>
+
+<h2>4. Antes de criar: o que você precisa ter em mãos</h2>
+
+<p>Três coisas, e nenhuma delas é cartão de crédito:</p>
+
+<ul>
+  <li><strong>Um e-mail</strong> que você acessa — é por ele que chega a confirmação da conta e os avisos do cluster.</li>
+  <li><strong>Uma senha forte para o usuário do banco</strong>, diferente da senha da conta. Guarde-a num gerenciador de senhas: ela não aparece de novo no painel.</li>
+  <li><strong>O endereço IP da sua rede</strong>, que o próprio Atlas descobre e oferece num botão. Se você não souber, use o botão; se estiver em rede móvel, o IP muda e você vai precisar liberar de novo.</li>
+</ul>
+
+<p>A escolha da região (o "provedor" e o "local") parece detalhe e não é. Escolha o datacenter mais próximo de quem usa o banco: cada comando atravessa a internet, e a distância vira milissegundos. Para a Ana, em São Paulo, o bom senso é um datacenter em São Paulo ou no sudeste do Brasil; se não houver, o mais próximo possível.</p>
+
+<hr>
+
+<h2>5. Passo a passo: criando a conta e o cluster</h2>
+
+<div class="note">
+<strong>Esta seção é ilustrativa</strong>
+<p>O laboratório desta aula não tem conta no Atlas, e as telas do painel mudam de tempos em tempos. Os passos abaixo seguem a documentação oficial e servem de mapa; os nomes exatos dos botões podem estar um pouco diferentes quando você abrir o site. Nenhuma saída de terminal desta aula foi inventada — todas saíram do <code>mongosh</code> de verdade.</p>
+</div>
+
+<p>O caminho é curto e tem quatro decisões: conta, cluster, usuário, IP.</p>
+
+<ul>
+  <li><strong>1. Conta.</strong> Em <code>cloud.mongodb.com</code>, crie a conta com e-mail e senha, ou entre com a conta do Google. Confirme o e-mail.</li>
+  <li><strong>2. Cluster.</strong> Na tela de criação, escolha o plano <strong>M0 / Free</strong> (é o único que não pede cartão). Escolha o provedor (AWS, Google Cloud ou Azure) e a <strong>região</strong> mais próxima. Dê um nome ao cluster — o padrão é <code>Cluster0</code>, e ele vai aparecer no endereço de conexão. Confirme e espere alguns minutos: o Atlas está ligando uma máquina para você.</li>
+  <li><strong>3. Usuário do banco.</strong> O Atlas abre a tela de segurança ("Security Quickstart") e pede um usuário e uma senha. Esse usuário não é o da conta do site: é o que vai no <code>--username</code> do <code>mongosh</code>. Anote a senha; o painel não mostra de novo.</li>
+  <li><strong>4. IP liberado.</strong> Na mesma tela, adicione o seu IP à lista de acesso. O botão "Add My Current IP Address" preenche sozinho. Sem isso, o cluster recusa a conexão mesmo com a senha certa — é a proteção mais esquecida e a causa mais comum de "não consigo conectar".</li>
+</ul>
+
+<p>Terminados os quatro, o cluster aparece como <em>active</em> no painel. A partir daí, quem conversa com ele é o <code>mongosh</code> — o mesmo programa das aulas anteriores, apontado para outro endereço.</p>
+
+<hr>
+
+<h2>6. A chave do armário: a connection string</h2>
+
+<p>O Atlas entrega um texto comprido, chamado <strong>connection string</strong> (algo como "linha de conexão"), que é o endereço do cluster com o usuário e a senha embutidos. É ele que você cola no <code>mongosh</code>, no seu programa ou no aplicativo de outro computador. O formato é sempre parecido:</p>
+
+<pre class="file" data-file="atlas.txt">mongodb+srv://ana_loja:SenhaForte123@cluster0.ab1cd.mongodb.net/loja?retryWrites=true&amp;w=majority</pre>
+
+<dl class="anatomy">
+  <dt>mongodb+srv://</dt><dd>o <strong>esquema</strong>: diz que é uma conexão MongoDB e que o endereço real será descoberto por DNS (o <code>+srv</code>). É por isso que o host é curto.</dd>
+  <dt>ana_loja</dt><dd>o <strong>usuário do banco</strong>, criado no passo 3. Não é o e-mail da conta do Atlas.</dd>
+  <dt>:SenhaForte123</dt><dd>a <strong>senha</strong> do usuário, logo depois dos dois-pontos. Caracteres especiais (<code>@</code>, <code>:</code>, <code>/</code>) precisam ser "escapados" no endereço; a senha com <code>@</code> quebra a leitura.</dd>
+  <dt>@cluster0.ab1cd.mongodb.net</dt><dd>o <strong>endereço do cluster</strong>. O pedaço <code>ab1cd</code> é único do seu; o domínio é sempre <code>mongodb.net</code>.</dd>
+  <dt>/loja</dt><dd>o <strong>banco</strong> onde a sessão começa. Sem ele, o <code>mongosh</code> abre no <code>test</code> — a armadilha da aula <a href="mongosh.html">Abrindo o mongosh</a>.</dd>
+  <dt>?retryWrites=true</dt><dd>uma <strong>opção</strong>: tenta de novo sozinho quando uma gravação falha por problema passageiro de rede. A nuvem tem mais desses do que o cabo da sua casa.</dd>
+  <dt>&amp;w=majority</dt><dd>outra opção: só confirma a gravação depois que a maioria dos servidores do conjunto gravou. É o ajuste de segurança padrão.</dd>
+</dl>
+
+<p>Anatomia é fácil de ler no papel e difícil de acertar na pressa. Duas regras salvam o dia: a senha com símbolos precisa de <em>URL encoding</em> (o <code>@</code> vira <code>%40</code>), e o banco vai no fim, depois da barra — sem ele, você entra no <code>test</code> e passa vinte minutos procurando os dados que "sumiram".</p>
+
+<hr>
+
+<h2>7. Conectando com o <code>mongosh</code></h2>
+
+<p>Com a string na mão, o comando é uma linha só: <code>mongosh</code> e o endereço entre aspas. As aspas são obrigatórias porque a string tem <code>?</code>, <code>&amp;</code> e <code>:</code> — sem elas, o terminal tentaria interpretar esses símbolos e o comando sairia errado.</p>
+
+<pre class="file" data-file="terminal">mongosh "mongodb+srv://ana_loja:SenhaForte123@cluster0.ab1cd.mongodb.net/loja"</pre>
+
+<p>O que aparece é o mesmo banner da primeira aula, com duas diferenças: o endereço em <code>Connecting to</code> é o do cluster (e começa com <code>mongodb+srv</code>), e a conexão é criptografada com TLS — o Atlas não aceita conexão sem criptografia. Aqui está a mesma linha de comando apontando para o servidor local da Ana, para você comparar; trocar o endereço é a única mudança:</p>
+
+<pre class="term">$ mongosh "mongodb://127.0.0.1:27017/loja"
+Current Mongosh Log ID: 6b0766c81616bbf7a289b03c
+Connecting to:          mongodb://127.0.0.1:27017/loja?directConnection=true&amp;serverSelectionTimeoutMS=2000&amp;appName=mongosh+2.5.6
+Using MongoDB:          8.0.4
+Using Mongosh:          2.5.6
+
+For mongosh info see: https://www.mongodb.com/docs/mongodb-shell/
+...
+loja> </pre>
+
+<p>Se você não quiser colar a senha no histórico do terminal, existem as flags. O <code>mongosh</code> aceita <code>--host</code>, <code>--port</code>, <code>--username</code> e pede a senha na hora, sem mostrá-la na tela. É o que a ajuda do próprio programa lista:</p>
+
+<pre class="term">$ mongosh --help
+
+  $ mongosh [options] [db address] [file names (ending in .js or .mongodb)]
+
+  Options:
+
+    -h, --help                                 Show this usage information
+        --host [arg]                           Server to connect to
+        --port [arg]                           Port to connect to
+        --nodb                                 Don't connect to mongod on startup - no 'db address' [arg] expected
+
+  ...                                          « a lista continua com autenticação e TLS
+
+  TLS Options:
+
+        --tls                                  Use TLS for all connections
+        --tlsCAFile [arg]                      Certificate Authority file for TLS</pre>
+
+<p>Repare nas opções de TLS: o Atlas usa TLS sempre. Com a string <code>+srv</code>, o TLS já vem ligado por padrão, e você raramente precisa escrever a flag. Ela aparece quando você conecta sem <code>+srv</code>, apontando para um servidor específico, ou quando a sua rede tem um certificado próprio no meio do caminho.</p>
+
+<hr>
+
+<h2>8. Os primeiros comandos no cluster</h2>
+
+<p>Depois de conectar, esqueça a nuvem: os comandos são os mesmos. O prompt mostra o banco da string (<code>loja&gt;</code>), e daí em diante é <code>show collections</code>, <code>insertOne()</code>, <code>find()</code>. A Ana cria a coleção de clientes e grava a primeira ficha — o mesmo roteiro das aulas <a href="primeira-colecao.html">A Primeira Coleção</a> e <a href="primeiro-documento.html">O Primeiro Documento</a>, agora rodando no servidor local dela:</p>
+
+<pre class="term">loja> db.clientes.insertOne({ nome: "Ana", cidade: "São Paulo" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b0767f390e067317189b03f')
+}
+loja> db.clientes.countDocuments()
+1
+loja> db.clientes.findOne({ nome: "Ana" })
+{ _id: ObjectId('6b0767f390e067317189b03f'), nome: 'Ana', cidade: 'São Paulo' }</pre>
+
+<p>No cluster do Atlas, a saída é a mesma — o que muda é o <code>Connecting to</code> e o fato de o dado estar em outra máquina. Isso é a melhor notícia desta aula: <strong>nada do que você aprendeu muda</strong>. As aulas de CRUD, índices e agregação valem igual nos dois lugares, porque o software é o mesmo.</p>
+
+<p>Uma diferença prática: no Atlas, criar um banco e uma coleção "de verdade" também é sob demanda, como você viu no servidor local. O <code>use papelaria</code> não cria nada; o primeiro <code>insertOne()</code> cria. A diferença é que o banco vazio não aparece no painel do Atlas também — e o suporte costuma receber a pergunta "onde está o meu banco?" com a resposta "grave um documento nele".</p>
+
+<div class="trymongosh" data-goal="cmd:insertOne out:acknowledged">
+<p class="try-task"><strong>Missão:</strong> simule um cluster recém-criado: a coleção <code>clientes</code> está vazia. Grave a primeira ficha dela e confira o recibo <code>acknowledged</code> — o mesmo que você veria no Atlas.</p>
+<pre class="script" data-file="mongosh">db.clientes.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertOne({ nome: "Ana", cidade: "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os três casos abaixo foram reproduzidos no <code>mongosh</code> 2.5.6 contra o MongoDB 8.0, na máquina da Ana. As mensagens são as mesmas que você vê ao errar o endereço do Atlas — porque o mecanismo é o mesmo: o shell tenta resolver o nome, abrir a conexão e falar com o servidor.</p>
+
+<div class="cenario">
+<strong>Erro 1 — o nome do cluster errado</strong>
+<p>A conexão usa <code>mongodb+srv</code>, que primeiro pergunta ao DNS qual é o servidor real daquele nome. Com o nome errado, a pergunta não tem resposta:</p>
+<pre class="term">$ mongosh "mongodb+srv://ana:senha123@cluster-loja.mongodb.net/loja"
+Error: querySrv ENOTFOUND _mongodb._tcp.cluster-loja.mongodb.net</pre>
+<p><code>querySrv ENOTFOUND</code> é "a consulta DNS não encontrou". O <code>_mongodb._tcp.</code> é o prefixo que o driver acrescenta para procurar os servidores do cluster. As causas comuns: o nome do cluster errado (o seu tem letras e números aleatórios, como <code>cluster0.ab1cd</code>), a string copiada pela metade, ou a rede sem DNS. Copie a string do painel em <em>Connect → Drivers</em> ou <em>Connect → Shell</em>, sem editar à mão.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o shell está sem conexão</strong>
+<p>Este aparece quando você abre com <code>--nodb</code> ou quando a conexão cai e você continua digitando:</p>
+<pre class="term">$ mongosh --nodb
+> db
+Uncaught MongoshInvalidInputError: [SHAPI-10004] No connected database</pre>
+<p><code>No connected database</code> — "nenhum banco conectado". Repare no prompt: sem banco, ele é só <code>&gt;</code>, sem nome na frente. A correção é conectar (<code>mongosh "sua-string"</code>) ou usar o comando <code>connect()</code> dentro do shell. O shell não guarda comandos para enviar depois: sem conexão, não há para onde mandar.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a porta fechada ou o IP não liberado</strong>
+<p>Quando o nome existe mas ninguém atende naquele endereço e porta, a mensagem é de rede:</p>
+<pre class="term">$ mongosh --port 27099
+Current Mongosh Log ID: 6b07663b6bff163ebe89b03c
+Connecting to:          mongodb://127.0.0.1:27099/?directConnection=true&amp;serverSelectionTimeoutMS=2000&amp;appName=mongosh+2.5.6
+MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27099</pre>
+<p><code>ECONNREFUSED</code> — "conexão recusada". No Atlas, o equivalente aparece como erro de seleção de servidor (<code>MongoServerSelectionError</code>) depois de alguns segundos: o cluster existe, mas a sua conexão não foi aceita. A causa número um é o <strong>IP não estar na lista de acesso</strong>; a dois é a senha errada; a três é o cluster pausado por inatividade. Confira os três no painel, nesta ordem, antes de mexer no comando.</p>
+</div>
+
+<hr>
+
+<h2>10. Local ou Atlas: qual usar</h2>
+
+<p>Não é uma escolha religiosa: é uma escolha de momento. Muitos projetos começam no local e migram para o Atlas quando precisam de acesso remoto; outros fazem o contrário e mantêm um servidor local para testes.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Critério</th><th>Servidor local (<code>mongod</code>)</th><th>Atlas (M0)</th></tr>
+<tr><td>Instalação</td><td>você instala e sobe</td><td>nada para instalar no servidor</td></tr>
+<tr><td>Acesso de fora</td><td>precisa abrir porta e IP fixo</td><td>de qualquer lugar, com usuário e senha</td></tr>
+<tr><td>Custo</td><td>o computador e a energia</td><td>grátis até 512 MB</td></tr>
+<tr><td>Backup</td><td>por sua conta</td><td>por sua conta no M0; automático nos planos pagos</td></tr>
+<tr><td>Latência</td><td>quase zero (mesma máquina)</td><td>alguns milissegundos (internet)</td></tr>
+<tr><td>Ideal para</td><td>estudar, testar, dados sensíveis que não saem da empresa</td><td>site no ar, acesso remoto, trabalho em equipe</td></tr>
+</table>
+</div>
+
+<p>Um arranjo comum, e o que este guia sugere: <strong>local para aprender, Atlas para publicar</strong>. Você estuda os comandos com o <code>mongod</code> da sua máquina, onde pode apagar o banco sem consequência, e repete os mesmos comandos no cluster quando o site estiver pronto. O código que funciona num funciona no outro.</p>
+
+<div class="trymongosh" data-goal="cmd:^show\s+dbs outre:loja\s+\d+\.\d+ KiB">
+<p class="try-task"><strong>Missão:</strong> no cluster, a primeira conferência é ver quais bancos existem. O código abaixo lista as coleções; troque pelo comando que lista os <strong>bancos</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">show collections</pre>
+<pre class="solucao" data-file="mongosh">show dbs</pre>
+</div>
+
+<hr>
+
+<h2>11. Formas diferentes de conectar no cluster</h2>
+
+<p>Três caminhos levam ao mesmo cluster, e a escolha depende de onde a senha vai parar. Colar a string inteira é o mais rápido; separar usuário e senha é o mais seguro; guardar a string numa variável de ambiente é o mais comum em produção.</p>
+
+<pre class="file" data-file="formas.sh"># 1) a string inteira, entre aspas
+mongosh "mongodb+srv://ana_loja:SenhaForte123@cluster0.ab1cd.mongodb.net/loja"
+
+# 2) sem a senha no comando: o shell pergunta
+mongosh "mongodb+srv://cluster0.ab1cd.mongodb.net/loja" --username ana_loja --password
+
+# 3) a string guardada numa variável de ambiente
+export MONGO_URI="mongodb+srv://ana_loja:SenhaForte123@cluster0.ab1cd.mongodb.net/loja"
+mongosh "$MONGO_URI"</pre>
+
+<p>A forma 2 é a que você deve usar no dia a dia: a senha não fica no histórico do terminal nem no <code>ps</code> da máquina. A forma 3 é a preferida de quem coloca o projeto num servidor, porque a senha fica numa configuração do sistema, fora do código — e o código pode ir para o Git sem vazar segredo. Quem lê a variável é o seu shell, entre aspas: o <code>mongosh</code> recebe a string já montada e não precisa saber de onde ela veio.</p>
+
+<pre class="term">$ mongosh --quiet "mongodb://127.0.0.1:27017/loja" --username ana_loja --password
+Enter password: **********
+MongoServerError: Authentication failed.</pre>
+
+<p>O shell não mostra o que você digita: os asteriscos são a senha escondida. Se o usuário não existir ou a senha não conferir, a resposta é <code>Authentication failed.</code> — "falha na autenticação". No cluster do Atlas, um usuário removido ou uma senha digitada errado dão exatamente esta mensagem, e a correção é a mesma: conferir o usuário no painel e redefinir a senha por lá.</p>
+
+<div class="note">
+<strong>Nota de fidelidade</strong>
+<p>O laboratório desta aula não tem conta no Atlas. O que está provado aqui é o comportamento do <code>mongosh</code> — o banner, a string, o pedido de senha e as mensagens de erro — reproduzido no servidor local da Ana, que roda o mesmo MongoDB 8.0. Os passos de tela do painel são ilustrativos e seguem a documentação oficial.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:^\s*3\s*$ semerro">
+<p class="try-task"><strong>Missão final:</strong> no cluster, a pergunta "o banco chegou inteiro?" se responde contando. O código abaixo lista os usuários; troque pelo comando que <strong>conta</strong> quantos são e devolve só o número.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Item</th><th>O que é</th></tr>
+<tr><td><code>cloud.mongodb.com</code></td><td>o painel do Atlas</td></tr>
+<tr><td>M0 / Free</td><td>o plano grátis: 512 MB, compartilhado, sem backup automático</td></tr>
+<tr><td>cluster</td><td>o servidor (ou conjunto) onde o seu banco mora</td></tr>
+<tr><td><code>mongodb+srv://</code></td><td>esquema da string: endereço descoberto por DNS</td></tr>
+<tr><td><code>/loja</code> no fim da string</td><td>o banco onde a sessão começa</td></tr>
+<tr><td>usuário do banco</td><td>o login criado no passo 3, diferente do login do site</td></tr>
+<tr><td>IP access list</td><td>os IPs autorizados a conectar; sem isso, ninguém entra</td></tr>
+<tr><td><code>--username</code> / <code>--password</code></td><td>conectar sem colar a senha na string</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o plano grátis M0 <strong>não</strong> oferece?</p><label><input type="radio" name="q1"> 512 MB de armazenamento</label><label><input type="radio" name="q1"> backup automático</label><label><input type="radio" name="q1"> conexão com o <code>mongosh</code></label><label><input type="radio" name="q1"> escolha de região na AWS, Google Cloud ou Azure</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Na string <code>mongodb+srv://ana_loja:SenhaForte123@cluster0.ab1cd.mongodb.net/loja</code>, o que é <code>/loja</code>?</p><label><input type="radio" name="q2"> o nome do cluster</label><label><input type="radio" name="q2"> a senha do usuário</label><label><input type="radio" name="q2"> o banco onde a sessão começa</label><label><input type="radio" name="q2"> o provedor de nuvem</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Você conecta com usuário e senha certos, mas o cluster recusa a conexão. Qual é a causa mais provável?</p><label><input type="radio" name="q3"> o MongoDB não aceita acesso pela internet</label><label><input type="radio" name="q3"> falta instalar o <code>mongod</code> na sua máquina</label><label><input type="radio" name="q3"> o banco <code>loja</code> não existe ainda</label><label><input type="radio" name="q3"> o seu IP não está na lista de acesso do cluster</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">mongosh "mongodb+<input data-answer="srv">://ana_loja:SenhaForte123@cluster0.ab1cd.mongodb.net/loja"</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Atlas é o MongoDB rodando em servidores de outra empresa, com manutenção terceirizada; você cuida dos dados e do acesso.</li>
+  <li>O plano grátis <strong>M0</strong> tem 512 MB, recursos compartilhados, cerca de 500 conexões e não expira — mas <strong>não tem backup automático</strong> e <strong>pausa após 30 dias sem conexão</strong>.</li>
+  <li>Para criar: conta, cluster M0 na região mais próxima, usuário do banco e o seu IP na lista de acesso.</li>
+  <li>A connection string <code>mongodb+srv://usuário:senha@cluster.mongodb.net/banco</code> é o endereço completo; o banco no fim evita cair no <code>test</code>.</li>
+  <li>O <code>mongosh</code> conecta com a string entre aspas ou com <code>--username</code> e <code>--password</code>, que não deixam a senha no histórico.</li>
+  <li><code>querySrv ENOTFOUND</code> é nome de cluster errado; <code>No connected database</code> é shell sem conexão; <code>MongoServerSelectionError</code> costuma ser IP não liberado.</li>
+  <li>Os comandos dentro do cluster são os mesmos do servidor local: <code>use</code>, <code>insertOne()</code>, <code>find()</code>, <code>show collections</code>.</li>
+  <li>Local para aprender, Atlas para publicar — o código é o mesmo nos dois.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
