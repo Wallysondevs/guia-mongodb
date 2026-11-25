@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $unset — remover um campo do documento | Guia MongoDB</title>
+<meta name="description" content="O operador $unset do MongoDB do zero: apagar um campo sem apagar o documento, remover campo aninhado, a diferença para null e os erros reais explicados em português.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$unset</span></h1>
+
+<p class="intro">A <strong>Ana</strong> parou de usar o selo "vip" na lojinha: virou programa de pontos e o campo ficou sobrando nas fichas antigas. Ela não quer apagar a cliente, quer <em>arrancar a etiqueta</em>. Na planilha, isso é apagar o conteúdo da célula — mas a coluna continua lá, vazia. No MongoDB é diferente: o campo <strong>deixa de existir</strong> no documento, e a diferença entre "campo que não existe" e "campo valendo <code>null</code>" muda o resultado das suas buscas. Quem arranca a etiqueta é o <code>$unset</code> (<em>unset</em> = desfazer a definição).</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>$unset</code> faz e por que ele não é a mesma coisa que gravar <code>null</code>.</li>
+  <li>A anatomia do operador, inclusive o valor esquisito <code>""</code> que quase ninguém entende no começo.</li>
+  <li>Como remover um campo de <strong>um</strong> documento e conferir o resultado.</li>
+  <li>O que acontece ao remover um campo que não existe: <code>modifiedCount: 0</code>.</li>
+  <li>Como remover o mesmo campo de <strong>vários</strong> documentos com <code>updateMany()</code>.</li>
+  <li>Como remover um campo que está <strong>dentro</strong> de outro, sem apagar o pai.</li>
+  <li>O caso das listas: <code>$unset</code> num índice deixa <code>null</code>, não encolhe a lista.</li>
+  <li>Os três erros reais: mexer no <code>_id</code>, passar texto no lugar do objeto e brigar com o <code>$set</code>.</li>
+  <li>Quando remover o campo e quando apenas gravar <code>null</code>.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>), pelo <code>mongosh</code>. Cada exemplo parte do banco padrão do guia, com as coleções <code>usuarios</code>, <code>produtos</code> e <code>pedidos</code>. As caixas "Experimente" usam o mesmo banco num simulador dentro do navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: arrancar a etiqueta, não escrever "vazio"</h2>
+
+<p>Imagine a ficha da Ana com a etiqueta "vip: sim" colada no canto. Arrancar a etiqueta deixa a ficha sem aquele pedaço de papel: quem olhar a ficha não vê "vip" em lugar nenhum. Escrever "vip: nada" seria outra coisa — a etiqueta continua lá, dizendo que o campo existe e vale nada. São situações diferentes, e o banco as trata de forma diferente.</p>
+
+<p>No MongoDB, campo ausente e campo com <code>null</code> respondem diferente a três perguntas comuns: <code>{ campo: null }</code> acha os dois (o nulo e o ausente), <code>{ campo: { $exists: false } }</code> acha só o ausente (aula <a href="op-exists.html">$exists</a>), e uma soma que ignora ausentes pode se comportar de outro jeito com nulos. O <code>$unset</code> produz o caso "ausente".</p>
+
+<p>Por que não apagar o documento e inserir outro sem o campo? Porque isso perderia o <code>_id</code>, criaria uma janela em que o documento não existe e daria muito mais trabalho. O <code>$unset</code> é a operação cirúrgica: tira um pedaço, mantém a ficha.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>Arrancar a etiqueta "vip"</td><td><code>{ $unset: { vip: "" } }</code></td></tr>
+<tr><td>Colar uma etiqueta dizendo "vip: nada"</td><td><code>{ $set: { vip: null } }</code></td></tr>
+<tr><td>Jogar a ficha inteira no lixo</td><td><code>deleteOne()</code> (aula <a href="deleteOne.html">deleteOne()</a>)</td></tr>
+<tr><td>Rasgar uma etiqueta de dentro de um envelope</td><td><code>{ $unset: { "detalhe.cor": "" } }</code></td></tr>
+<tr><td>Deixar um espaço vazio na fileira de etiquetas</td><td><code>$unset</code> num índice de lista: vira <code>null</code></td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>O nome engana um pouco</strong>
+<p><code>$unset</code> parece "desfazer um <code>$set</code>", e não é: ele <strong>remove o campo</strong>. Se o campo tinha um valor antes, esse valor não volta depois. Não há histórico, a não ser que você leia o documento antes e guarde você mesmo.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do <code>$unset</code></h2>
+
+<p>A estrutura é irmã da do <code>$set</code>: um operador, um objeto, pares de caminho e valor. A diferença é que o valor não importa — o que manda é o <strong>nome</strong> do campo.</p>
+
+<pre class="file" data-file="tirar-vip.js">db.usuarios.updateOne({ nome: "Ana" }, { $unset: { vip: "" } })</pre>
+
+<dl class="anatomy">
+  <dt>db.usuarios.updateOne</dt><dd>o comando que aplica a mudança. O <code>$unset</code> funciona no <code>updateOne()</code> e no <code>updateMany()</code>, como qualquer operador de atualização.</dd>
+  <dt>{ nome: "Ana" }</dt><dd>o filtro: qual documento perde o campo. Sempre confira com <code>find()</code> antes — remover campo de quem não devia é silencioso.</dd>
+  <dt>{ $unset: … }</dt><dd>o operador de remoção. O objeto dentro dele lista os campos a arrancar.</dd>
+  <dt>{ vip: … }</dt><dd>o par que aponta o campo. O <strong>nome</strong> é o que importa; o valor é ignorado.</dd>
+  <dt>""</dt><dd>o valor vazio. A documentação oficial usa <code>""</code> por convenção, e é o que você vai ver em todo exemplo. Poderia ser <code>1</code> ou <code>true</code> — o efeito é o mesmo. Escolha um estilo e mantenha, para o código ficar legível.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $unset: { vip: "" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ]
+}</pre>
+
+<p>O campo <code>vip</code> desapareceu da ficha. Não ficou um espaço, não ficou <code>null</code>, não ficou <code>false</code>: simplesmente não existe mais. O <code>_id</code>, o nome, a idade, a cidade e as etiquetas continuam exatamente como estavam.</p>
+
+<p>O valor <code>""</code> costuma confundir. A explicação é curta: o servidor só olha para as chaves do objeto. O valor existe porque a sintaxe do objeto exige <code>chave: valor</code>; qualquer coisa serve. Usar <code>""</code> é uma convenção que diz "aqui não importa".</p>
+
+<div class="trymongosh" data-goal="out:0 cmd:\$unset:\s*\{\s*vip semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo o código arranca as etiquetas da Ana. Faça ele arrancar o campo <code>vip</code>, de modo que a contagem de vips seja <strong>0</strong>, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Ana" }, { $unset: { tags: "" } })
+db.usuarios.countDocuments({ vip: true })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Ana" }, { $unset: { vip: "" } })
+db.usuarios.countDocuments({ vip: true })</pre>
+</div>
+
+<hr>
+
+<h2>3. Remover um campo que não existe</h2>
+
+<p>Se o campo já não está lá, o comando não tem o que fazer — e não reclama. O recibo mostra <code>matchedCount: 1</code> (o documento foi achado) e <code>modifiedCount: 0</code> (nada mudou).</p>
+
+<pre class="file" data-file="sem-telefone.js">db.usuarios.updateOne({ nome: "Ana" }, { $unset: { telefone: "" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $unset: { telefone: "" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 0,
+  upsertedCount: 0
+}</pre>
+
+<p>A Ana nunca teve telefone na ficha, então nada aconteceu. Isso é importante em scripts de limpeza: rodar o mesmo <code>$unset</code> duas vezes é seguro. A segunda vez não dá erro, apenas devolve zero em <code>modifiedCount</code>.</p>
+
+<p>E se o documento nem existir? O recibo vem com <code>matchedCount: 0</code>, sem erro. O MongoDB nunca reclama de "campo inexistente" — ele reclama de sintaxe e de operação inválida, não de ausência de dado.</p>
+
+<hr>
+
+<h2>4. Remover o mesmo campo de vários documentos</h2>
+
+<p>Limpeza quase sempre é em lote. O <code>updateMany()</code> com <code>$unset</code> arranca o campo de todos os que o tiverem. Aqui, o <code>vip</code> só existe na Ana, então o recibo mostra três documentos encontrados e apenas um modificado.</p>
+
+<pre class="file" data-file="limpeza.js">db.usuarios.updateMany({}, { $unset: { vip: "" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateMany({}, { $unset: { vip: "" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.find()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ]
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>Repare: <code>matchedCount: 3</code> e <code>modifiedCount: 1</code>. O filtro vazio achou os três; só a ficha da Ana tinha o campo, então só ela mudou. É o mesmo raciocínio do <code>updateMany()</code> com <code>$set</code>, aplicado a uma remoção.</p>
+
+<p>Uma observação de custo: o banco percorreu os três documentos e, em cada um, procurou o campo <code>vip</code>. Numa coleção com milhões de documentos, essa varredura é cara; filtrar primeiro (<code>{ vip: { $exists: true } }</code>) reduz o trabalho e deixa o recibo mais honesto — <code>matchedCount</code> passaria a contar só quem tinha o campo.</p>
+
+<hr>
+
+<h2>5. Remover um campo que está dentro de outro</h2>
+
+<p>Campo aninhado usa caminho com ponto, igual ao <code>$set</code>. A diferença é que agora o alvo é o filho, e o pai continua existindo com os outros filhos.</p>
+
+<pre class="file" data-file="tirar-cor.js">db.produtos.updateOne({ nome: "Camiseta" }, { $unset: { "detalhe.cor": "" } })</pre>
+
+<pre class="term">loja> db.produtos.updateOne({ nome: "Camiseta" }, { $set: { "detalhe.cor": "azul", "detalhe.estampa": "sol" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.updateOne({ nome: "Camiseta" }, { $unset: { "detalhe.cor": "" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ nome: "Camiseta" })
+{
+  _id: 1,
+  nome: 'Camiseta',
+  preco: 49.9,
+  estoque: 10,
+  categoria: 'roupa',
+  detalhe: { estampa: 'sol' }
+}</pre>
+
+<p>O objeto <code>detalhe</code> sobreviveu com a <code>estampa</code>; só a <code>cor</code> saiu. Se você tivesse usado <code>{ $unset: { detalhe: "" } }</code>, sem o caminho, o objeto inteiro teria ido embora — cor e estampa. É a mesma pegadinha do <code>$set</code>: sem o ponto, você fala do campo pai; com o ponto, do filho.</p>
+
+<p>Um caso que costuma surpreender: se o objeto pai ficar <strong>vazio</strong> depois da remoção, ele <em>não</em> é removido automaticamente. <code>{ $unset: { "detalhe.cor": "" } }</code> num objeto que só tinha <code>cor</code> deixa <code>detalhe: { }</code>. Se o objeto vazio incomoda, o caminho é remover o pai também, em outro comando.</p>
+
+<hr>
+
+<h2>6. Listas: <code>$unset</code> deixa um buraco, não encolhe a lista</h2>
+
+<p>Este é o ponto em que o <code>$unset</code> mais engana. Numa <strong>lista</strong>, o índice faz parte da estrutura: a posição 0 é a primeira, a posição 1 é a segunda. Remover o item da posição 1 não "puxa" os seguintes para trás — a posição fica com <code>null</code>.</p>
+
+<pre class="file" data-file="indice.js">db.usuarios.updateOne({ nome: "Ana" }, { $unset: { "tags.1": "" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $unset: { "tags.1": "" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', null ],
+  vip: true
+}</pre>
+
+<p><code>tags: [ 'dev', null ]</code> — a lista ainda tem <strong>dois</strong> itens, e o segundo vale <code>null</code>. A etiqueta "leitura" sumiu, mas o lugar dela ficou. Para <strong>remover o item</strong> de verdade, encolhendo a lista, o operador é <code>$pull</code> (aula <a href="op-arrays.html">$push, $pull e $addToSet</a>), que procura pelo valor em vez da posição.</p>
+
+<p>A regra, então, é: <code>$unset</code> serve para <strong>campos</strong>; para <strong>itens de lista</strong>, quase sempre o que você quer é <code>$pull</code> ou <code>$pop</code>. Guardar posição com <code>null</code> é útil só quando a ordem importa e você quer marcar "este lugar está vago".</p>
+
+<div class="trymongosh" data-goal="outre:estampa: 'sol' cmd:\$unset semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo o código arranca o objeto <code>detalhe</code> inteiro. Remova <strong>só</strong> <code>detalhe.cor</code>, deixando a estampa aparecer no resultado, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.updateOne({ nome: "Camiseta" }, { $set: { "detalhe.cor": "azul", "detalhe.estampa": "sol" } })
+db.produtos.updateOne({ nome: "Camiseta" }, { $unset: { detalhe: "" } })
+db.produtos.findOne({ nome: "Camiseta" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateOne({ nome: "Camiseta" }, { $set: { "detalhe.cor": "azul", "detalhe.estampa": "sol" } })
+db.produtos.updateOne({ nome: "Camiseta" }, { $unset: { "detalhe.cor": "" } })
+db.produtos.findOne({ nome: "Camiseta" })</pre>
+</div>
+
+<hr>
+
+<h2>7. Remover o campo ou gravar <code>null</code>?</h2>
+
+<p>Os dois parecem "apagar o valor", mas o banco não os trata igual. Gravar <code>null</code> mantém o campo: ele existe, com valor nulo. Remover tira o campo: ele passa a não existir. A escolha depende do que as suas buscas vão perguntar depois.</p>
+
+<pre class="file" data-file="null-ou-fora.js">// o campo continua existindo, valendo null
+db.usuarios.updateOne({ nome: "Ana" }, { $set: { vip: null } })
+
+// o campo deixa de existir
+db.usuarios.updateOne({ nome: "Ana" }, { $unset: { vip: "" } })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Campo valendo <code>null</code></th><th>Campo removido</th></tr>
+<tr><td><code>{ vip: null }</code> acha?</td><td>sim</td><td>sim — o filtro por nulo também acha ausentes</td></tr>
+<tr><td><code>{ vip: { $exists: true } }</code> acha?</td><td>sim</td><td>não</td></tr>
+<tr><td><code>{ vip: { $exists: false } }</code> acha?</td><td>não</td><td>sim</td></tr>
+<tr><td><code>{ vip: true }</code> acha?</td><td>não</td><td>não</td></tr>
+<tr><td>Ocupa espaço no documento?</td><td>sim, alguns bytes</td><td>não</td></tr>
+<tr><td>Faz sentido quando</td><td>"o valor existe, mas não foi informado"</td><td>"este dado não se aplica a esta ficha"</td></tr>
+</table>
+</div>
+
+<p>Um exemplo prático da lojinha: a data da última compra. Um cliente que nunca comprou não tem data — o campo ausente é a verdade. Já um desconto "ainda não definido" pode ser <code>null</code>, porque o campo existe no formulário e só não foi preenchido. O guia usa a regra: <strong>se o dado nunca vai existir para aquele documento, não crie o campo</strong>.</p>
+
+<hr>
+
+<h2>8. Uma limpeza em massa com segurança</h2>
+
+<p>Remover campo de muita gente ao mesmo tempo é uma das operações mais comuns — e uma das que mais assustam. O roteiro abaixo é o que a Ana usa antes de rodar qualquer <code>$unset</code> com <code>updateMany({})</code> na loja de verdade.</p>
+
+<p><strong>Primeiro</strong>, descubra quantos documentos serão atingidos. Troque o comando por uma contagem com o mesmo filtro e olhe o número: se ele for maior do que o esperado, o filtro está largo demais. <strong>Depois</strong>, rode um <code>find()</code> com o mesmo filtro e leia dois ou três documentos — é ali que você percebe que a coleção tem um formato antigo, com o campo escrito de outro jeito. <strong>Só então</strong> rode o <code>updateMany()</code>, e confira o recibo: <code>matchedCount</code> deve ser o mesmo número da contagem e <code>modifiedCount</code> não pode ser maior que ele.</p>
+
+<p><strong>Por último</strong>, verifique o resultado com uma busca pelo campo que deveria ter desaparecido: <code>{ campo: { $exists: true } }</code> precisa devolver uma lista vazia. Esse passo final é o que separa "eu acho que rodou" de "eu sei que rodou" — e custa um segundo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Passo</th><th>Comando</th><th>O que você procura</th></tr>
+<tr><td>1. Medir</td><td><code>db.col.countDocuments(filtro)</code></td><td>o número bate com o esperado?</td></tr>
+<tr><td>2. Espiar</td><td><code>db.col.find(filtro).limit(3)</code></td><td>o campo está escrito como você pensa?</td></tr>
+<tr><td>3. Rodar</td><td><code>db.col.updateMany(filtro, { $unset: … })</code></td><td><code>matchedCount</code> igual ao passo 1</td></tr>
+<tr><td>4. Conferir</td><td><code>db.col.find({ campo: { $exists: true } })</code></td><td>lista vazia</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Faça uma cópia antes</strong>
+<p>O MongoDB tem <code>mongodump</code> (nível 2) para copiar uma coleção inteira antes de mexer. Em produção, a regra é simples: sem cópia, não há <code>updateMany({})</code>. O <code>$unset</code> não tem desfazer.</p>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três erros reais, copiados do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.</p>
+
+<div class="cenario">
+<strong>Erro 1 — tentar remover o <code>_id</code></strong>
+<p>O <code>_id</code> é o identificador do documento. Removê-lo deixaria a ficha sem nome na gaveta, e o MongoDB recusa:</p>
+<pre class="file" data-file="errado.js">db.usuarios.updateOne({ nome: "Ana" }, { $unset: { _id: "" } })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $unset: { _id: "" } })
+Uncaught MongoServerError: Performing an update on the path '_id' would modify the immutable field '_id'</pre>
+<p>"The immutable field '_id'": o campo imutável <code>_id</code>. Nada foi alterado. A mensagem é a mesma que aparece quando você tenta <code>$set</code> ou <code>$inc</code> no <code>_id</code> — qualquer operação que mexa nele é barrada antes de aplicar. Se a intenção era "renumerar", o caminho é inserir um documento novo e apagar o antigo.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — passar um texto no lugar do objeto</strong>
+<p>O <code>$unset</code> espera um objeto com os campos. Um texto solto faz o servidor reclamar do formato:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.updateOne({ nome: "Ana" }, { $unset: "vip" })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $unset: "vip" })
+Uncaught MongoServerError: Modifiers operate on fields but we found type string instead. For example: {$mod: {&lt;field&gt;: ...}} not {$unset: "vip"}</pre>
+<p>"Modifiers operate on fields but we found type string": os modificadores trabalham sobre campos, e o que veio foi um texto. A mensagem ainda dá o modelo: em vez de <code>{$unset: "vip"}</code>, o certo é <code>{$unset: {&lt;campo&gt;: ...}}</code> — o objeto com chaves. Correção:</p>
+<pre class="file" data-file="certo2.js">db.usuarios.updateOne({ nome: "Ana" }, { $unset: { vip: "" } })</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — pedir para definir e remover o mesmo campo</strong>
+<p>Acontece quando o código monta o objeto de atualização por partes e as partes se contradizem:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { vip: false }, $unset: { vip: "" } })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $set: { vip: false }, $unset: { vip: "" } })
+Uncaught MongoServerError: Updating the path 'vip' would create a conflict at 'vip'</pre>
+<p>"Updating the path 'vip' would create a conflict at 'vip'": atualizar o caminho <code>vip</code> criaria um conflito nele mesmo. O MongoDB não escolhe por você — recusa. A correção é decidir: ou o campo fica com um valor (<code>$set</code>), ou o campo sai (<code>$unset</code>). Nunca os dois na mesma operação.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de tirar um campo</h2>
+
+<p>Há três caminhos para "o campo não aparece mais", e só um deles realmente remove o campo.</p>
+
+<pre class="file" data-file="formas.js">// 1) remover o campo (o certo)
+db.usuarios.updateOne({ nome: "Ana" }, { $unset: { vip: "" } })
+
+// 2) deixar o campo valendo null (o campo continua lá)
+db.usuarios.updateOne({ nome: "Ana" }, { $set: { vip: null } })
+
+// 3) trocar o documento inteiro sem o campo (perde o que você esquecer)
+db.usuarios.replaceOne({ nome: "Ana" }, { nome: "Ana", idade: 28, cidade: "São Paulo" })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>O campo continua existindo?</th><th>Quando usar</th></tr>
+<tr><td><code>$unset</code></td><td>não</td><td>o dado não se aplica mais</td></tr>
+<tr><td><code>$set: null</code></td><td>sim, valendo <code>null</code></td><td>o dado existe no formato, mas está sem valor</td></tr>
+<tr><td><code>replaceOne()</code></td><td>não, e leva junto os campos esquecidos</td><td>o documento mudou de formato por inteiro</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:\n\[\]\s*$ cmd:updateMany.{1,80}\$unset semerro">
+<p class="try-task"><strong>Missão:</strong> o código dá <code>desconto: 10</code> a todos os produtos e depois tira o desconto de <strong>um</strong> só — sobram dois. Use <code>updateMany()</code> na remoção para que a lista final venha <strong>vazia</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.updateMany({}, { $set: { desconto: 10 } })
+db.produtos.updateOne({}, { $unset: { desconto: "" } })
+db.produtos.find({ desconto: 10 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateMany({}, { $set: { desconto: 10 } })
+db.produtos.updateMany({}, { $unset: { desconto: "" } })
+db.produtos.find({ desconto: 10 })</pre>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida do <code>$unset</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que acontece</th></tr>
+<tr><td><code>{ $unset: { campo: "" } }</code></td><td>remove o campo do documento</td></tr>
+<tr><td><code>{ $unset: { a: "", b: "" } }</code></td><td>remove os dois na mesma operação</td></tr>
+<tr><td><code>{ $unset: { "pai.filho": "" } }</code></td><td>remove só o filho; o pai continua</td></tr>
+<tr><td><code>{ $unset: { "lista.1": "" } }</code></td><td>deixa <code>null</code> na posição 1 (a lista não encolhe)</td></tr>
+<tr><td><code>{ $unset: { _id: "" } }</code></td><td>erro: o <code>_id</code> é imutável</td></tr>
+<tr><td><code>updateMany({}, { $unset: … })</code></td><td>limpa o campo em toda a coleção</td></tr>
+<tr><td><code>{ campo: { $exists: false } }</code></td><td>acha quem <em>não</em> tem o campo (para conferir a limpeza)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que <code>{ $unset: { vip: "" } }</code> faz com o campo <code>vip</code>?</p><label><input type="radio" name="q1"> grava <code>null</code> no lugar do valor</label><label><input type="radio" name="q1"> grava <code>false</code></label><label><input type="radio" name="q1"> apaga o documento inteiro</label><label><input type="radio" name="q1"> remove o campo do documento</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. O que acontece ao rodar <code>{ $unset: { "tags.1": "" } }</code> numa lista de duas etiquetas?</p><label><input type="radio" name="q2"> a lista fica com um item e o segundo vira <code>null</code></label><label><input type="radio" name="q2"> a lista encolhe para um item</label><label><input type="radio" name="q2"> o documento é removido</label><label><input type="radio" name="q2"> dá erro, porque listas não aceitam <code>$unset</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. Qual filtro acha <strong>só</strong> os documentos em que o campo <code>vip</code> foi removido?</p><label><input type="radio" name="q3"> <code>{ vip: null }</code></label><label><input type="radio" name="q3"> <code>{ vip: false }</code></label><label><input type="radio" name="q3"> <code>{ vip: { $exists: false } }</code></label><label><input type="radio" name="q3"> <code>{ vip: "" }</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.updateOne({ nome: "Ana" }, { <input data-answer="$unset">: { vip: "" } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$unset</code> <strong>remove o campo</strong> do documento; não é o mesmo que gravar <code>null</code>.</li>
+  <li>O valor dentro do par (<code>""</code>, <code>1</code>) é ignorado: o que importa é o nome do campo.</li>
+  <li>Remover um campo que não existe não dá erro — só devolve <code>modifiedCount: 0</code>.</li>
+  <li>Com <code>updateMany()</code>, o mesmo <code>$unset</code> limpa o campo de todos os que o tiverem.</li>
+  <li>Caminho com ponto remove só o filho: <code>"detalhe.cor"</code> preserva o resto de <code>detalhe</code>.</li>
+  <li>O objeto pai não é removido sozinho quando fica vazio.</li>
+  <li>Em listas, <code>$unset</code> numa posição deixa <code>null</code>; para remover o item, use <code>$pull</code>.</li>
+  <li>O <code>_id</code> é imutável: nenhum operador consegue removê-lo ou trocá-lo.</li>
+  <li><code>{ campo: { $exists: false } }</code> é a conferência de que a limpeza funcionou.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

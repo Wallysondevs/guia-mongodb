@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $set — definir o valor de um campo | Guia MongoDB</title>
+<meta name="description" content="O operador $set do MongoDB explicado do zero: criar campo novo, trocar valor, mudar o tipo, usar caminho com ponto em objetos e listas e os erros reais em português.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$set</span></h1>
+
+<p class="intro">A <strong>Ana</strong> quer anotar o e-mail do Bruno na ficha dele — e a ficha não tem esse campo. Quer também trocar o preço da camiseta e guardar a cor e os tamanhos disponíveis, que são informações "dentro" de outra. Na planilha, cada uma dessas coisas seria uma coluna nova ou uma célula editada à mão. No MongoDB, todas passam pelo mesmo operador: o <code>$set</code> (<em>set</em> = definir). Ele é o operador de atualização mais usado do banco inteiro, e o mais mal-entendido: o que ele faz é <strong>definir o valor de um campo</strong>, criando o campo se ele não existir e trocando o valor se existir — sem tocar em mais nada.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um <strong>operador</strong> de atualização e por que a mudança precisa dele.</li>
+  <li>A anatomia do <code>$set</code>, peça por peça.</li>
+  <li>O que acontece quando o campo <strong>não existe</strong>: ele nasce, no fim do documento.</li>
+  <li>O que acontece quando o campo <strong>existe</strong>: o valor é trocado e o tipo pode mudar.</li>
+  <li>Como definir <strong>vários campos</strong> numa chamada só, com tudo ou nada.</li>
+  <li>O <strong>caminho com ponto</strong>: <code>"detalhe.cor"</code> cria o objeto do meio sozinho.</li>
+  <li>Como chegar a um item de lista com <code>"itens.0.qtd"</code>.</li>
+  <li>A diferença entre trocar um campo de lista e trocar a lista inteira.</li>
+  <li>Os três erros reais: criar campo dentro de texto, usar <code>$</code> no nome e mandar dois caminhos que se cruzam.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>, shell <code>mongosh</code>). Cada exemplo parte do banco padrão do guia. As caixas "Experimente" rodam o mesmo banco num simulador do navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: a etiqueta nova, e só ela</h2>
+
+<p>Volte ao fichário. A ficha da Ana tem uma etiqueta "cidade: São Paulo". Quando ela se muda, o atendente cola uma etiqueta nova por cima — "cidade: Campinas" — e a ficha continua com o nome, a idade e as etiquetas de interesse. O <code>$set</code> é a cola dessa etiqueta: ele diz "neste campo, ponha este valor", e o resto da ficha fica como está.</p>
+
+<p>Se a ficha ainda não tem a etiqueta, o atendente cola uma nova no fim. É o que o <code>$set</code> faz com um campo que não existe: ele <strong>cria</strong> o campo, no fim do documento. Não é preciso "avisar antes" nem declarar a estrutura — o MongoDB aceita documentos com formatos diferentes na mesma coleção, e essa flexibilidade é uma das razões de ele existir.</p>
+
+<p>E se você colar uma etiqueta com um <em>tipo</em> diferente? A ficha que dizia <code>preco: 49.9</code> passa a dizer <code>preco: "49,90"</code> — de número para texto. O <code>$set</code> não impede: ele obedece. Quem precisa garantir o tipo é quem escreve o código (ou uma validação de esquema, que o guia mostra no nível 2).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>Colar uma etiqueta nova por cima da velha</td><td><code>{ $set: { cidade: "Campinas" } }</code></td></tr>
+<tr><td>Colar uma etiqueta que ainda não existia</td><td>O campo é criado no fim do documento</td></tr>
+<tr><td>Uma etiqueta dentro de outra (um envelope)</td><td>O caminho com ponto: <code>"detalhe.cor"</code></td></tr>
+<tr><td>Trocar a lista de etiquetas inteira</td><td><code>$set</code> com uma lista no valor</td></tr>
+<tr><td>Arrancar a etiqueta (sem pôr outra)</td><td><code>$unset</code> (aula <a href="op-unset.html">$unset</a>)</td></tr>
+</table>
+</div>
+
+<div class="warning">
+<strong><code>$set</code> não é "inserir campo que falta"</strong>
+<p>Ele é "definir este valor, tenha o campo ou não". Se você rodar <code>$set</code> no mesmo campo duas vezes, a segunda ganha. Não existe histórico nem desfazer: para guardar o valor antigo, você precisa ler o documento antes e gravar você mesmo.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do <code>$set</code></h2>
+
+<p>O <code>$set</code> não é um comando: é uma peça dentro do segundo argumento do <code>updateOne()</code> ou do <code>updateMany()</code>. Por isso a anatomia aqui começa no comando inteiro e termina no par de chaves que carrega a mudança.</p>
+
+<pre class="file" data-file="email.js">db.usuarios.updateOne({ nome: "Bruno" }, { $set: { email: "bruno@loja.com" } })</pre>
+
+<dl class="anatomy">
+  <dt>db.usuarios.updateOne</dt><dd>o comando de atualização que você já conhece. O <code>$set</code> sempre viaja dentro dele (ou do <code>updateMany()</code>).</dd>
+  <dt>{ nome: "Bruno" }</dt><dd>o <strong>filtro</strong>: qual documento recebe a etiqueta. Sem ele, o comando nem chega ao servidor.</dd>
+  <dt>{ $set: … }</dt><dd>o <strong>operador</strong>. O cifrão marca a palavra como instrução, não como nome de campo. O valor dele é sempre um objeto com um ou mais pares campo/valor.</dd>
+  <dt>{ email: … }</dt><dd>o <strong>objeto da mudança</strong>: cada par é um campo que será definido. Aqui, um só.</dd>
+  <dt>email</dt><dd>o <strong>nome do campo</strong> exatamente como ele deve ficar gravado. Sem aspas quando é uma palavra simples; com aspas quando tem ponto, hífen ou espaço.</dd>
+  <dt>: "bruno@loja.com"</dt><dd>o <strong>valor</strong>, com dois-pontos no meio. Texto entre aspas, número sem aspas, <code>true</code>/<code>false</code> sem aspas, lista entre colchetes.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Bruno" }, { $set: { email: "bruno@loja.com" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Bruno" })
+{
+  _id: 2,
+  nome: 'Bruno',
+  idade: 34,
+  cidade: 'Rio de Janeiro',
+  tags: [ 'dev', 'musica' ],
+  email: 'bruno@loja.com'
+}</pre>
+
+<p>O campo <code>email</code> entrou <strong>no fim</strong> do documento. O resto continua igual e na mesma ordem. Se você rodar o mesmo comando de novo, o recibo vem com <code>modifiedCount: 0</code>: o valor pedido já é o valor atual.</p>
+
+<hr>
+
+<h2>3. Campo que não existe: o <code>$set</code> cria</h2>
+
+<p>Criar campo é o caso mais comum e o mais surpreendente para quem vem de banco de dados tradicional, onde a lista de colunas é fixa e mudar exige uma migração. Aqui, o primeiro documento que ganha o campo já define o formato; os outros podem ter ou não.</p>
+
+<pre class="file" data-file="primeiro-campo.js">db.usuarios.updateOne({ nome: "Bruno" }, { $set: { email: "bruno@loja.com" } })
+db.usuarios.findOne({ nome: "Bruno" })</pre>
+
+<pre class="term">loja> db.usuarios.findOne({ nome: "Bruno" })
+{
+  _id: 2,
+  nome: 'Bruno',
+  idade: 34,
+  cidade: 'Rio de Janeiro',
+  tags: [ 'dev', 'musica' ],
+  email: 'bruno@loja.com'
+}</pre>
+
+<p>A Ana e a Carla continuam sem <code>email</code>. Isso é normal e é uma decisão de modelagem: campos opcionais não precisam existir em todos os documentos. O preço dessa liberdade é que o seu código precisa lidar com a ausência — um <code>findOne().email</code> devolve <code>undefined</code> na Carla, e uma soma que use esse campo vira <code>NaN</code> se você não tratar. A aula <a href="op-exists.html">$exists</a> mostra como perguntar "quem tem esse campo?".</p>
+
+<div class="trymongosh" data-goal="outre:tamanhos: \[ 'P', 'M', 'G' \][\s\S]{0,60}cor: 'azul' cmd:\$set semerro">
+<p class="try-task"><strong>Missão:</strong> a linha do meio apaga os tamanhos, porque define o objeto <code>detalhe</code> inteiro. Use o caminho com ponto para criar <code>detalhe.cor</code> <strong>sem perder</strong> <code>detalhe.tamanhos</code>, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.updateOne({ nome: "Camiseta" }, { $set: { "detalhe.tamanhos": ["P", "M", "G"] } })
+db.produtos.updateOne({ nome: "Camiseta" }, { $set: { detalhe: { cor: "azul" } } })
+db.produtos.findOne({ nome: "Camiseta" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.updateOne({ nome: "Camiseta" }, { $set: { "detalhe.tamanhos": ["P", "M", "G"] } })
+db.produtos.updateOne({ nome: "Camiseta" }, { $set: { "detalhe.cor": "azul" } })
+db.produtos.findOne({ nome: "Camiseta" })</pre>
+</div>
+
+<hr>
+
+<h2>4. Campo que existe: o valor é trocado</h2>
+
+<p>Aqui não há novidade de comportamento: o valor antigo sai, o novo entra. A novidade é que o <strong>tipo</strong> também pode mudar, e o MongoDB não avisa. Veja o preço da camiseta virar texto:</p>
+
+<pre class="file" data-file="tipo.js">db.produtos.updateOne({ nome: "Camiseta" }, { $set: { preco: "49,90" } })</pre>
+
+<pre class="term">loja> db.produtos.updateOne({ nome: "Camiseta" }, { $set: { preco: "49,90" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ nome: "Camiseta" })
+{
+  _id: 1,
+  nome: 'Camiseta',
+  preco: '49,90',
+  estoque: 10,
+  categoria: 'roupa'
+}</pre>
+
+<p>Repare nas aspas em volta de <code>'49,90'</code>: o campo deixou de ser número e virou texto. A partir daí, <code>{ preco: { $gt: 30 } }</code> <strong>não acha mais a camiseta</strong> — a comparação de número com texto não casa — e um <code>$inc</code> nesse campo daria erro (aula <a href="op-inc.html">$inc e $mul</a>). O mesmo vale para lista:</p>
+
+<pre class="file" data-file="lista-vira-texto.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { tags: "dev" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Ana" }, { $set: { tags: "dev" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Ana" })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: 'dev',
+  vip: true
+}</pre>
+
+<p>As duas etiquetas da Ana (<code>'dev'</code> e <code>'leitura'</code>) viraram uma só, e não é mais uma lista — é um texto. Nada na tela avisou. Por isso a regra prática: <strong>antes de trocar o valor, olhe o tipo atual</strong> com um <code>findOne()</code>. Se o campo é uma lista e você quer acrescentar um item, o operador certo é <code>$push</code> (aula <a href="op-arrays.html">$push, $pull e $addToSet</a>), não o <code>$set</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Valor atual</th><th><code>$set</code> com</th><th>Resultado</th></tr>
+<tr><td><code>28</code> (número)</td><td><code>29</code></td><td>número 29</td></tr>
+<tr><td><code>28</code> (número)</td><td><code>"29"</code></td><td>texto "29" — o tipo mudou</td></tr>
+<tr><td><code>"Ana"</code> (texto)</td><td><code>"Ana Maria"</code></td><td>texto novo</td></tr>
+<tr><td><code>["dev", "leitura"]</code></td><td><code>"dev"</code></td><td>texto "dev" — a lista sumiu</td></tr>
+<tr><td><code>{ cor: "azul" }</code></td><td><code>{ cor: "verde" }</code></td><td>objeto inteiro trocado</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. Vários campos numa chamada só</h2>
+
+<p>Dentro do mesmo <code>$set</code> cabem quantos pares você quiser, separados por vírgula. Todos são aplicados na mesma operação: se um deles falhar, nenhum entra. A Ana usa isso para mudar cidade e idade da Carla de uma vez.</p>
+
+<pre class="file" data-file="dois-campos.js">db.usuarios.updateOne({ nome: "Carla" }, { $set: { cidade: "Curitiba", idade: 26 } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Carla" }, { $set: { cidade: "Curitiba", idade: 26 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Carla" })
+{
+  _id: 3,
+  nome: 'Carla',
+  idade: 26,
+  cidade: 'Curitiba',
+  tags: [ 'design' ]
+}</pre>
+
+<p><code>modifiedCount: 1</code> — e não 2 — porque o recibo conta <strong>documentos</strong>, não campos. Um documento mudou, ainda que em dois lugares. Essa é uma confusão comum: quem espera "2" lê o recibo errado e acha que só metade da mudança entrou.</p>
+
+<p>A mesma ideia vale para o <code>updateMany()</code>:</p>
+
+<pre class="file" data-file="varios.js">db.produtos.updateOne({ nome: "Adesivo" }, { $set: { preco: 6.5, estoque: 120, categoria: "papelaria" } })</pre>
+
+<pre class="term">loja> db.produtos.updateOne({ nome: "Adesivo" }, { $set: { preco: 6.5, estoque: 120, categoria: "papelaria" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ nome: "Adesivo" })
+{
+  _id: 3,
+  nome: 'Adesivo',
+  preco: 6.5,
+  estoque: 120,
+  categoria: 'papelaria'
+}</pre>
+
+<p>Três campos mudaram numa operação atômica: preço, estoque e categoria. A categoria do adesivo deixou de ser "casa" e passou a ser "papelaria" — o valor antigo não fica guardado em lugar nenhum.</p>
+
+<hr>
+
+<h2>6. O caminho com ponto: criar o objeto do meio</h2>
+
+<p>Aqui está o recurso que mais economiza código no dia a dia. Quando o valor que você quer definir está <em>dentro</em> de outro campo, você escreve o caminho separado por pontos, entre aspas: <code>"detalhe.cor"</code> quer dizer "dentro do campo <code>detalhe</code>, o campo <code>cor</code>". Se <code>detalhe</code> não existir, o MongoDB cria o objeto vazio e depois o campo dentro dele.</p>
+
+<pre class="file" data-file="aninhado.js">db.produtos.updateOne({ nome: "Camiseta" }, { $set: { "detalhe.cor": "azul", "detalhe.tamanhos": ["P", "M", "G"] } })</pre>
+
+<dl class="anatomy">
+  <dt>"detalhe.cor"</dt><dd>o <strong>caminho</strong> até o campo. As aspas são obrigatórias: sem elas, o ponto seria lido como acesso a propriedade de um objeto JavaScript e o comando quebraria.</dd>
+  <dt>.</dt><dd>o <strong>separador de níveis</strong>. Um ponto = um nível abaixo. Dois pontos criam dois níveis (<code>"a.b.c"</code>).</dd>
+  <dt>detalhe</dt><dd>o <strong>campo pai</strong>. Se não existir, nasce como objeto; se existir mas for texto ou número, o comando falha (seção 8).</dd>
+  <dt>cor</dt><dd>o <strong>campo filho</strong>, o que recebe o valor.</dd>
+  <dt>["P", "M", "G"]</dt><dd>o <strong>valor</strong>, aqui uma lista. O <code>$set</code> grava a lista inteira, não "um item por vez".</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.updateOne({ nome: "Camiseta" }, { $set: { "detalhe.cor": "azul", "detalhe.tamanhos": ["P", "M", "G"] } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ nome: "Camiseta" })
+{
+  _id: 1,
+  nome: 'Camiseta',
+  preco: 49.9,
+  estoque: 10,
+  categoria: 'roupa',
+  detalhe: { cor: 'azul', tamanhos: [ 'P', 'M', 'G' ] }
+}</pre>
+
+<p>Dois <code>$set</code> com caminho produziram <strong>um</strong> objeto <code>detalhe</code>, com dois campos dentro. Se você tivesse escrito <code>{ $set: { detalhe: { cor: "azul" } } }</code>, sem o caminho, o resultado seria outro: o objeto <code>detalhe</code> inteiro seria <em>substituído</em>, e o campo <code>tamanhos</code> desapareceria. É o erro que a caixa da seção 3 pede para você consertar.</p>
+
+<p>Trocar um valor já existente no objeto é igual — só muda o valor:</p>
+
+<pre class="term">loja> db.produtos.updateOne({ nome: "Camiseta" }, { $set: { "detalhe.cor": "verde" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.findOne({ nome: "Camiseta" })
+{
+  _id: 1,
+  nome: 'Camiseta',
+  preco: 49.9,
+  estoque: 10,
+  categoria: 'roupa',
+  detalhe: { cor: 'verde' }
+}</pre>
+
+<p>Neste exemplo o objeto tinha só <code>cor</code>, porque partiu de uma ficha limpa. Em produção, trocar <code>"detalhe.cor"</code> mantém os outros campos de <code>detalhe</code> intactos — é justamente a vantagem do caminho.</p>
+
+<hr>
+
+<h2>7. Listas: o índice numérico no caminho</h2>
+
+<p>Listas também aceitam caminho. O número entre pontos é a <strong>posição</strong>, e a contagem começa em <strong>zero</strong>: <code>0</code> é o primeiro item, <code>1</code> o segundo, e assim por diante. O pedido 1 da Ana tem um item só, na posição 0.</p>
+
+<pre class="file" data-file="item-da-lista.js">db.pedidos.updateOne({ _id: 1 }, { $set: { "itens.0.qtd": 2 } })</pre>
+
+<pre class="term">loja> db.pedidos.updateOne({ _id: 1 }, { $set: { "itens.0.qtd": 2 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.pedidos.findOne({ _id: 1 })
+{
+  _id: 1,
+  cliente: 'Ana',
+  status: 'entregue',
+  itens: [ { produto: 'Camiseta', qtd: 2, preco: 49.9 } ]
+}</pre>
+
+<p>A quantidade do item passou de 1 para 2 e o resto do pedido ficou igual. Note que o filtro aqui é <code>{ _id: 1 }</code> — quando você conhece o identificador, ele é o filtro mais seguro que existe, porque não há dois documentos com o mesmo <code>_id</code>.</p>
+
+<p>Se a posição não existir, o MongoDB cria posições vazias com <code>null</code> até chegar lá. Um <code>$set</code> em <code>"itens.5.qtd"</code> num pedido de um item produz uma lista com cinco <code>null</code> e o objeto novo no fim. Funciona, mas quase sempre é sinal de que você deveria estar usando <code>$push</code>.</p>
+
+<hr>
+
+<h2>8. <code>$set</code> numa lista inteira: substitui tudo</h2>
+
+<p>Sem índice, o <code>$set</code> trata a lista como qualquer outro valor: ele troca a lista <strong>inteira</strong> pela que você escreveu. As etiquetas antigas da Carla somem.</p>
+
+<pre class="file" data-file="lista-inteira.js">db.usuarios.updateOne({ nome: "Carla" }, { $set: { tags: ["design", "foto"] } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Carla" }, { $set: { tags: ["design", "foto"] } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.findOne({ nome: "Carla" })
+{
+  _id: 3,
+  nome: 'Carla',
+  idade: 25,
+  cidade: 'São Paulo',
+  tags: [ 'design', 'foto' ]
+}</pre>
+
+<p>A lista antiga era <code>['design']</code>; a nova é <code>['design', 'foto']</code>. Como o <code>'design'</code> foi repetido, parece que "só acrescentou". Não foi: a lista inteira foi trocada. Se a Carla tivesse <code>['design', 'ilustracao']</code> e você mandasse <code>['design', 'foto']</code>, a ilustração desapareceria sem aviso.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Operador</th><th>Aula</th></tr>
+<tr><td>trocar a lista inteira</td><td><code>$set</code> com uma lista</td><td>esta</td></tr>
+<tr><td>acrescentar um item no fim</td><td><code>$push</code></td><td><a href="op-arrays.html">$push, $pull e $addToSet</a></td></tr>
+<tr><td>acrescentar só se não existir</td><td><code>$addToSet</code></td><td><a href="op-arrays.html">$push, $pull e $addToSet</a></td></tr>
+<tr><td>remover um item</td><td><code>$pull</code></td><td><a href="op-arrays.html">$push, $pull e $addToSet</a></td></tr>
+<tr><td>mudar um item pela posição</td><td><code>$set</code> com <code>"lista.N.campo"</code></td><td>esta, seção 7</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:tags: \[ 'design', 'foto' \] cmd:\$set semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo o campo <code>tags</code> da Carla virou um texto. Faça ele voltar a ser uma <strong>lista</strong> com <code>'design'</code> e <code>'foto'</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Carla" }, { $set: { tags: "design" } })
+db.usuarios.findOne({ nome: "Carla" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Carla" }, { $set: { tags: ["design", "foto"] } })
+db.usuarios.findOne({ nome: "Carla" })</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Três erros reais, copiados do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0. Todos os três vêm do <strong>servidor</strong> (<code>MongoServerError</code>): a sintaxe está certa, o pedido é que não faz sentido.</p>
+
+<div class="cenario">
+<strong>Erro 1 — tentar criar um campo dentro de um texto</strong>
+<p>O caminho com ponto só funciona quando o pai é um objeto (ou não existe). Se o pai é texto, não há onde pendurar o filho:</p>
+<pre class="file" data-file="errado.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { "nome.apelido": "Aninha" } })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $set: { "nome.apelido": "Aninha" } })
+Uncaught MongoServerError: Cannot create field 'apelido' in element {nome: "Ana"}</pre>
+<p>"Cannot create field 'apelido' in element {nome: "Ana"}": não é possível criar o campo <code>apelido</code> dentro do elemento <code>nome</code>, que vale <code>"Ana"</code>. Nada foi alterado. Para guardar o apelido, use um campo próprio (<code>{ $set: { apelido: "Aninha" } }</code>) ou transforme <code>nome</code> num objeto — o que exigiria trocar o valor inteiro e ajustar todo código que lê <code>nome</code> como texto.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — usar <code>$</code> no nome do campo</strong>
+<p>Um campo que começa com <code>$</code> é confundido com um operador. O MongoDB recusa:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { $preco: 10 } })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $set: { $preco: 10 } })
+Uncaught MongoServerError: The dollar ($) prefixed field '$preco' in '$preco' is not allowed in the context of an update's replacement document. Consider using an aggregation pipeline with $replaceWith.</pre>
+<p>"The dollar ($) prefixed field '$preco' … is not allowed": campo com cifra no começo não é permitido no documento de uma atualização. A mensagem sugere uma saída avançada (pipeline de agregação com <code>$replaceWith</code>), que é assunto de nível 2. No dia a dia, a correção é simplesmente renomear o campo: <code>preco</code> em vez de <code>$preco</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — dois caminhos que se cruzam no mesmo <code>$set</code></strong>
+<p>Definir o pai e o filho na mesma atualização é ambíguo: o valor do pai apagaria o filho, ou o filho seria sobrescrito? O MongoDB recusa em vez de escolher:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.updateOne({ nome: "Ana" }, { $set: { nome: "Ana Maria", "nome.curto": "Ana" } })</pre>
+<pre class="out">loja&gt; db.usuarios.updateOne({ nome: "Ana" }, { $set: { nome: "Ana Maria", "nome.curto": "Ana" } })
+Uncaught MongoServerError: Updating the path 'nome.curto' would create a conflict at 'nome'</pre>
+<p>"Updating the path 'nome.curto' would create a conflict at 'nome'": atualizar o caminho <code>nome.curto</code> criaria um conflito em <code>nome</code>. A correção é separar em duas chamadas — primeiro o campo novo, depois o pai — ou, melhor, repensar a modelagem: se você precisa de dois níveis, use um objeto desde o começo (<code>nome: { completo: "Ana Maria", curto: "Ana" }</code>) e evite misturar texto com objeto no mesmo campo.</p>
+</div>
+
+<hr>
+
+<h2>10. <code>$set</code>, <code>replaceOne()</code> e <code>$unset</code>: quem usar</h2>
+
+<p>Três operações parecidas, três resultados diferentes. Vale decorar a diferença porque ela decide se você perde dados ou não.</p>
+
+<pre class="file" data-file="tres-jeitos.js">// 1) define UM campo (os outros ficam)
+db.usuarios.updateOne({ nome: "Ana" }, { $set: { cidade: "Campinas" } })
+
+// 2) tira UM campo (os outros ficam)
+db.usuarios.updateOne({ nome: "Ana" }, { $unset: { vip: "" } })
+
+// 3) troca o documento INTEIRO (o que não estiver na lista some)
+db.usuarios.replaceOne({ nome: "Ana" }, { nome: "Ana", cidade: "Campinas" })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz com os campos não citados</th><th>Use quando</th></tr>
+<tr><td><code>$set</code></td><td>continuam como estavam</td><td>você muda um ou alguns valores</td></tr>
+<tr><td><code>$unset</code></td><td>continuam como estavam (o campo citado sai)</td><td>o campo deixou de fazer sentido</td></tr>
+<tr><td><code>replaceOne()</code></td><td><strong>desaparecem</strong></td><td>o documento inteiro mudou de formato</td></tr>
+<tr><td><code>$set</code> com objeto</td><td>o objeto citado é trocado inteiro, sem fusão</td><td>você quer substituir o objeto, não mesclar</td></tr>
+</table>
+</div>
+
+<p>Uma armadilha comum: querer "mesclar" dois objetos com <code>$set</code>. <code>{ $set: { detalhe: { cor: "azul" } } }</code> <strong>não</strong> acrescenta <code>cor</code> ao objeto existente — ele troca o objeto. Para mesclar, use o caminho com ponto, campo por campo.</p>
+
+<div class="trymongosh" data-goal="outre:idade: 26[\s\S]{0,90}cidade: 'Curitiba' cmd:\$set semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo só a cidade da Carla mudou. Defina <strong>cidade</strong> e <strong>idade</strong> (26) no mesmo <code>$set</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ nome: "Carla" }, { $set: { cidade: "Curitiba" } })
+db.usuarios.findOne({ nome: "Carla" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ nome: "Carla" }, { $set: { cidade: "Curitiba", idade: 26 } })
+db.usuarios.findOne({ nome: "Carla" })</pre>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida do <code>$set</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que acontece</th></tr>
+<tr><td><code>{ $set: { campo: valor } }</code></td><td>define o campo, criando se não existir</td></tr>
+<tr><td><code>{ $set: { a: 1, b: 2 } }</code></td><td>define os dois na mesma operação atômica</td></tr>
+<tr><td><code>{ $set: { "pai.filho": valor } }</code></td><td>cria o objeto pai se ele não existir</td></tr>
+<tr><td><code>{ $set: { "lista.0": valor } }</code></td><td>troca o primeiro item da lista</td></tr>
+<tr><td><code>{ $set: { lista: [ … ] } }</code></td><td>substitui a lista inteira</td></tr>
+<tr><td><code>{ $set: { obj: { … } } }</code></td><td>substitui o objeto inteiro (não mescla)</td></tr>
+<tr><td><code>{ $unset: { campo: "" } }</code></td><td>remove o campo</td></tr>
+<tr><td><code>db.col.find(filtro)</code></td><td>a conferência antes e depois da mudança</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. A ficha do Bruno não tem o campo <code>email</code>. O que <code>{ $set: { email: "bruno@loja.com" } }</code> faz?</p><label><input type="radio" name="q1"> dá erro, porque o campo não existe</label><label><input type="radio" name="q1"> apaga a ficha e cria outra só com o e-mail</label><label><input type="radio" name="q1"> cria o campo <code>email</code> no fim do documento</label><label><input type="radio" name="q1"> não faz nada até o campo ser criado com <code>insert</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual é a diferença entre <code>{ $set: { detalhe: { cor: "azul" } } }</code> e <code>{ $set: { "detalhe.cor": "azul" } }</code>?</p><label><input type="radio" name="q2"> nenhuma, os dois dão o mesmo resultado</label><label><input type="radio" name="q2"> o primeiro só funciona em listas</label><label><input type="radio" name="q2"> o segundo apaga o objeto <code>detalhe</code> inteiro</label><label><input type="radio" name="q2"> o primeiro troca o objeto inteiro; o segundo define só o campo <code>cor</code> dentro dele</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que acontece ao rodar <code>{ $set: { tags: "dev" } }</code> num documento em que <code>tags</code> é uma lista?</p><label><input type="radio" name="q3"> a lista inteira vira o texto "dev"</label><label><input type="radio" name="q3"> o texto é acrescentado à lista</label><label><input type="radio" name="q3"> o MongoDB recusa a mudança de tipo</label><label><input type="radio" name="q3"> a lista fica vazia</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.updateOne({ nome: "Ana" }, { <input data-answer="$set">: { cidade: "Campinas" } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$set</code> é um <strong>operador</strong>: ele vai dentro do segundo argumento do <code>updateOne()</code> ou do <code>updateMany()</code>.</li>
+  <li>Ele <strong>define</strong> o campo: cria se não existir (no fim do documento) e troca o valor se existir.</li>
+  <li>Nenhum outro campo é tocado — é a diferença em relação ao <code>replaceOne()</code>.</li>
+  <li>O tipo pode mudar sem aviso: número vira texto, lista vira texto. Confira antes com <code>findOne()</code>.</li>
+  <li>Vários pares no mesmo <code>$set</code> entram juntos, numa operação atômica; <code>modifiedCount</code> conta documentos, não campos.</li>
+  <li>O caminho com ponto (<code>"detalhe.cor"</code>) cria o objeto do meio e preserva os outros campos dele.</li>
+  <li>Em listas, o número é a posição começando em <strong>zero</strong>: <code>"itens.0.qtd"</code>.</li>
+  <li><code>$set</code> com uma lista no valor troca a lista inteira; para acrescentar item, use <code>$push</code> ou <code>$addToSet</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
