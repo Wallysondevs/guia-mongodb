@@ -172,7 +172,7 @@ db.carrinhos.findOne({ cliente: "Ana" }, { itens: 1, _id: 0 })</pre>
 )</pre>
 
 <dl class="anatomy">
-  <dt>{ cliente: "Ana", "itens.sku": "CAN-BRA-UNI" }</dt><dd>o filtro tem <strong>duas</strong> condições: a cliente e a existência do SKU na lista. É essa segunda que o <code>$</code> usa para saber qual item é.</dd>
+  <dt>{ cliente, "itens.sku" }</dt><dd>o filtro tem <strong>duas</strong> condições — <code>{ cliente: "Ana", "itens.sku": "CAN-BRA-UNI" }</code>. É a segunda que o <code>$</code> usa para saber qual item é.</dd>
   <dt>"itens.$.qtd"</dt><dd>o caminho até o campo. <code>itens</code> é a lista, <code>$</code> é o item que casou, <code>qtd</code> é o campo dentro dele. As aspas são obrigatórias por causa dos pontos.</dd>
   <dt>$inc</dt><dd>soma ao valor atual, em vez de trocar. <code>1</code> aumenta; <code>-1</code> diminuiria.</dd>
   <dt>$set: atualizadoEm</dt><dd>carimba a hora da mudança. Sem isso, o TTL da seção 11 não tem como saber o que é carrinho velho.</dd>

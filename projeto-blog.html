@@ -133,7 +133,7 @@
   <dt>db.posts</dt><dd>a coleção dos posts. O comentário entra nela porque, na v1, ele mora dentro do post.</dd>
   <dt>.updateOne(</dt><dd>muda um documento — o primeiro que casar. Se dois posts tiverem o mesmo slug, só um recebe o comentário; por isso o índice único no slug importa.</dd>
   <dt>{ slug: … }</dt><dd>o filtro pelo endereço legível. Poderia ser <code>_id</code>, mas o slug é o que a aplicação tem à mão quando a leitora está na página.</dd>
-  <dt>{ $push: { comentarios: { … } } }</dt><dd>acrescenta o documento ao fim da lista. O item tem de ter o mesmo desenho dos anteriores: <code>autor</code>, <code>texto</code>, <code>criadoEm</code>.</dd>
+  <dt>{ $push: comentarios }</dt><dd>acrescenta o documento ao fim da lista. O item tem de ter o mesmo desenho dos anteriores: <code>autor</code>, <code>texto</code>, <code>criadoEm</code>.</dd>
   <dt>)</dt><dd>fecha a chamada. A resposta traz <code>matchedCount</code> e <code>modifiedCount</code> — se o post não existir, os dois vêm zero.</dd>
 </dl>
 
@@ -247,8 +247,8 @@ loja&gt; db.comentarios.insertMany([
 
 <dl class="anatomy">
   <dt>db.comentarios</dt><dd>a coleção separada. Toda leitura da página começa por ela, e não pelo post.</dd>
-  <dt>.find({ postId, aprovado: true })</dt><dd>o filtro com duas condições (um <strong>E</strong>): do post certo e aprovados. O <code>postId</code> precisa ser <code>ObjectId</code>, não texto.</dd>
-  <dt>{ texto: 1, criadoEm: 1, _id: 0 }</dt><dd>a projeção: só o que a tela mostra. Incluí <code>criadoEm</code> porque é o campo da ordenação — e porque a data aparece no comentário.</dd>
+  <dt>.find({ postId, … })</dt><dd>o filtro com duas condições (um <strong>E</strong>): <code>{ postId, aprovado: true }</code> — do post certo e aprovados. O <code>postId</code> precisa ser <code>ObjectId</code>, não texto.</dd>
+  <dt>projeção</dt><dd><code>{ texto: 1, criadoEm: 1, _id: 0 }</code>: só o que a tela mostra. Incluí <code>criadoEm</code> porque é o campo da ordenação — e porque a data aparece no comentário.</dd>
   <dt>.sort({ criadoEm: -1 })</dt><dd>ordenação decrescente: o mais novo primeiro. <code>-1</code> é decrescente, <code>1</code> é crescente.</dd>
   <dt>.skip(0)</dt><dd>quantos pular. Na primeira página, zero; na segunda, 2 (o tamanho da página). Negativo dá erro.</dd>
   <dt>.limit(2)</dt><dd>quantos trazer. <code>limit(0)</code> <strong>não</strong> significa "nenhum": significa "sem limite".</dd>

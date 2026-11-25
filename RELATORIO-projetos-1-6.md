@@ -118,7 +118,18 @@ errado"). Mensagens reais com `>=` ou `->` dentro de `pre.out` reprovam com
 `BSON field 'skip' value must be >= 0`. Ou se isenta o `pre.out`, ou o §3 diz para escapar. Usei
 `&gt;=` e a mensagem aparece correta na tela.
 
-### 4.3 `skip` negativo não é `SyntaxError`: é `BadValue` do servidor
+### 4.3 `dt` longo no `dl.anatomy` estoura a largura em 375 px (confirmado)
+
+O relatório dos projetos 7 a 12 já apontava isso e eu confirmei nos meus seis arquivos com
+`node tools/testar-navegador.js`: com `<dt>` acima de ~26 caracteres (por exemplo
+`{ cliente: "Ana", "itens.sku": "CAN-BRA-UNI" }`), o `span.anat-parte` empurra a página para
+491–548 px numa janela de 375 px — e o testador lista `table.ref, tbody, tr`, o que engana quem lê o
+relatório: a causa é o `<dt>`, não a tabela. Encurtei todos os `<dt>` para ≤ 26 caracteres e levei a
+expressão completa para o `<dd>`; as seis páginas passaram a medir 375 px. Reforço a sugestão do
+outro relatório: `span.anat-parte { max-width: 100%; overflow-wrap: anywhere }` no `style.css`
+resolveria para todos os autores de uma vez.
+
+### 4.4 `skip` negativo não é `SyntaxError`: é `BadValue` do servidor
 
 Nada a corrigir; é elogio. A mensagem do laboratório
 (`Uncaught MongoServerError[BadValue]: BSON field 'skip' value must be >= 0, actual value '-2'`)

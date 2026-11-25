@@ -213,9 +213,9 @@ db.emprestimos.insertMany([
 
 <dl class="anatomy">
   <dt>db.emprestimos</dt><dd>a coleção das relações. Cada documento é uma linha do caderno, não o estado do livro.</dd>
-  <dt>{ status: "emprestado", … }</dt><dd>a primeira condição: ainda não voltou. Sem ela, entram os que já foram devolvidos, mesmo com prazo vencido.</dd>
+  <dt>{ status, … }</dt><dd>a primeira condição: ainda não voltou. Sem ela, entram os que já foram devolvidos, mesmo com prazo vencido.</dd>
   <dt>prazo: { $lt: … }</dt><dd>a segunda condição: o prazo é <strong>menor</strong> que a data de referência, ou seja, já passou. <code>$lt</code> é "menor que".</dd>
-  <dt>ISODate("2024-06-20T00:00:00Z")</dt><dd>a data de referência, no tipo <code>Date</code>. O <code>Z</code> no fim quer dizer UTC; sem ele, o <code>mongosh</code> interpreta no fuso local.</dd>
+  <dt>ISODate(…)</dt><dd>a data de referência, no tipo <code>Date</code> — aqui, <code>ISODate("2024-06-20T00:00:00Z")</code>. O <code>Z</code> no fim quer dizer UTC; sem ele, o <code>mongosh</code> interpreta no fuso local.</dd>
   <dt>{ livroId: 1, … , _id: 0 }</dt><dd>a projeção: só o que a tela precisa. Datas entre aspas aqui dentro <strong>não</strong> são datas: são texto.</dd>
 </dl>
 

@@ -80,11 +80,11 @@
 
 <dl class="anatomy">
   <dt>new mongoose.Schema({ … })</dt><dd>cria o contrato. O objeto de opções no fim (<code>{ versionKey: false }</code>) desliga o campo <code>__v</code>, que o Mongoose usa para controle de versão interna e que quase nunca é útil numa API.</dd>
-  <dt>nome: { type: String, required: true, trim: true }</dt><dd>texto obrigatório, com espaços das pontas removidos. <code>trim</code> evita " Ana" e "Ana " virarem dois nomes diferentes na busca.</dd>
-  <dt>preco: { type: Number, required: true, min: 0 }</dt><dd>número obrigatório e não negativo. <code>min</code> é validado pelo Mongoose, não pelo banco — quem escrever direto pelo <code>mongosh</code> passa por cima.</dd>
+  <dt>nome: { … }</dt><dd><code>{ type: String, required: true, trim: true }</code>: texto obrigatório, com espaços das pontas removidos. <code>trim</code> evita " Ana" e "Ana " virarem dois nomes diferentes na busca.</dd>
+  <dt>preco: { … }</dt><dd><code>{ type: Number, required: true, min: 0 }</code>: número obrigatório e não negativo. <code>min</code> é validado pelo Mongoose, não pelo banco — quem escrever direto pelo <code>mongosh</code> passa por cima.</dd>
   <dt>enum: ["roupa", "casa"]</dt><dd>lista fechada. Qualquer outro texto é recusado na hora do <code>create</code>, com mensagem clara. É a defesa contra o "Roupa" com maiúscula.</dd>
   <dt>sku: { … unique: true }</dt><dd><strong>não</strong> é validação do Mongoose: é um pedido de índice único no banco. O erro só aparece na gravação, e vem do servidor (<code>E11000</code>).</dd>
-  <dt>criadoEm: { type: Date, default: Date.now }</dt><dd>data preenchida sozinha quando o documento nasce. Se você passar um valor, ele é respeitado — útil em importação.</dd>
+  <dt>criadoEm: { … }</dt><dd><code>{ type: Date, default: Date.now }</code>: data preenchida sozinha quando o documento nasce. Se você passar um valor, ele é respeitado — útil em importação.</dd>
 </dl>
 
 <hr>
@@ -332,12 +332,12 @@ mongoose.connect("mongodb://127.0.0.1:27017/loja")
   .catch((erro) =&gt; { console.error(erro.message); process.exit(1); });</pre>
 
 <dl class="anatomy">
-  <dt>http.createServer(async (req, res) =&gt; { … })</dt><dd>cria o servidor e registra a função que atende <strong>todo</strong> pedido. <code>req</code> traz método, URL e corpo; <code>res</code> é por onde a resposta sai.</dd>
-  <dt>new URL(req.url, "http://127.0.0.1:3000")</dt><dd>transforma <code>/produtos?limite=2</code> em objeto: <code>url.pathname</code> é <code>/produtos</code> e <code>url.searchParams.get("limite")</code> é o texto <code>"2"</code>.</dd>
-  <dt>Number(…) || 10 e Math.min(…, 50)</dt><dd>converte para número, aplica o padrão quando vem vazio e limita o teto. Sem o teto, um cliente pede <code>limite=1000000</code> e derruba a API.</dd>
-  <dt>.skip((pagina - 1) * limite)</dt><dd>pula o que já foi mostrado. Página 1 pula zero; página 2, com limite 10, pula 10.</dd>
+  <dt>http.createServer(…)</dt><dd>cria o servidor e registra a função que atende <strong>todo</strong> pedido. <code>req</code> traz método, URL e corpo; <code>res</code> é por onde a resposta sai.</dd>
+  <dt>new URL(req.url, base)</dt><dd>transforma <code>/produtos?limite=2</code> em objeto: <code>url.pathname</code> é <code>/produtos</code> e <code>url.searchParams.get("limite")</code> é o texto <code>"2"</code>.</dd>
+  <dt>Number(…) || 10</dt><dd>converte para número, aplica o padrão quando vem vazio e limita o teto. Sem o teto, um cliente pede <code>limite=1000000</code> e derruba a API.</dd>
+  <dt>skip((n - 1) * limite)</dt><dd>pula o que já foi mostrado. Página 1 pula zero; página 2, com limite 10, pula 10.</dd>
   <dt>.lean()</dt><dd>devolve objetos simples, prontos para o <code>JSON.stringify</code>, sem a camada do Mongoose.</dd>
-  <dt>responder(res, status, corpo)</dt><dd>escreve o cabeçalho (inclusive o <code>Content-Type</code> com <code>charset=utf-8</code>, que evita acento quebrado) e o corpo JSON.</dd>
+  <dt>responder(…)</dt><dd>escreve o cabeçalho (inclusive o <code>Content-Type</code> com <code>charset=utf-8</code>, que evita acento quebrado) e o corpo JSON.</dd>
 </dl>
 
 <p>Com o servidor no ar, os pedidos abaixo são <code>curl</code> de verdade, e as respostas também:</p>

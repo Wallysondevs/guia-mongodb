@@ -183,7 +183,7 @@ db.catalogo.insertMany([
   <dt>db.catalogo</dt><dd>a coleção onde o produto vai morar. O nome está no plural porque guarda vários documentos.</dd>
   <dt>.insertMany(</dt><dd>o método que insere vários documentos de uma vez. Se um falhar, os seguintes não entram, a menos que você peça <code>{ ordered: false }</code>.</dd>
   <dt>[ … ]</dt><dd>o <strong>array</strong> de documentos: os colchetes são a lista, e cada <code>{ }</code> dentro dela é um produto.</dd>
-  <dt>{ nome: … , variacoes: [ … ] }</dt><dd>o documento do produto. Repare que <code>variacoes</code> é um array de <strong>documentos</strong>, não de textos: cada peça tem os seus próprios campos.</dd>
+  <dt>{ nome, variacoes }</dt><dd>o documento do produto. <code>variacoes</code> é uma lista de <strong>documentos</strong> (<code>[ { tamanho, cor, estoque }, … ]</code>), não de textos: cada peça tem os seus próprios campos.</dd>
   <dt>] )</dt><dd>fecha a lista e a chamada. Se faltar um dos dois, o <code>mongosh</code> mostra <code>...</code> e espera o resto.</dd>
 </dl>
 
@@ -380,7 +380,7 @@ loja&gt; db.catalogo.find({ $text: { $search: "camiseta" } }, { nome: 1, sku: 1,
   <dt>.aggregate(</dt><dd>o método que executa um <strong>pipeline</strong> (esteira) de etapas, em ordem.</dd>
   <dt>[ … ]</dt><dd>a lista de etapas. Cada <code>{ }</code> dentro dela é uma etapa, e a ordem escrita é a ordem executada.</dd>
   <dt>{ $unwind: "$variacoes" }</dt><dd>desmonta a lista: um documento com três variações vira três documentos. O cifrão indica "o campo", não o texto.</dd>
-  <dt>{ $group: { _id: "$variacoes.tamanho", … } }</dt><dd>agrupa pelo tamanho e soma <code>$variacoes.estoque</code> com <code>$sum</code>. O <code>_id</code> aqui é a chave do grupo, não o identificador do documento.</dd>
+  <dt>{ $group: … }</dt><dd>agrupa com <code>{ _id: "$variacoes.tamanho", pecas: { $sum: "$variacoes.estoque" } }</code> e soma o estoque de cada tamanho. O <code>_id</code> aqui é a chave do grupo, não o identificador do documento.</dd>
   <dt>{ $sort: { _id: 1 } }</dt><dd>ordena o resultado pela chave do grupo, em ordem crescente.</dd>
 </dl>
 
