@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Busca em Texto ($text) — achando palavras dentro dos textos | Guia MongoDB</title>
+<meta name="description" content="A busca em texto do MongoDB para quem nunca usou banco: criar o índice de texto, procurar com $text, ordenar por relevância com $meta, frase exata, negação, pesos e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Busca em Texto</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abriu um blog no site da lojinha de camisetas e escreveu cinco posts: como lavar, que estampa dura mais, modelagem oversized, tecido para corrida, tirar mancha de suor. O cliente chega, digita <em>"camiseta"</em> na caixinha de busca e espera ver os posts certos. Se a busca for uma comparação exata — <code>{ titulo: "camiseta" }</code> — não acha nada, porque nenhum título é só isso. Se for <code>$regex</code>, acha, mas erra o plural, erra o acento e lê a coleção inteira a cada tecla. Para esse trabalho existe a <strong>busca em texto</strong>: um índice de palavras, feito uma vez, que responde rápido e sem tropeçar em maiúscula, acento ou plural. Nesta aula você cria esse índice, procura com <code>$text</code>, ordena por relevância e vê a saída real de cada passo.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um índice de texto, comparando com o índice remissivo de um livro.</li>
+  <li>Por que o <code>$regex</code> não resolve busca de palavras, com a prova no <code>explain()</code>.</li>
+  <li>A criar o índice com <code>createIndex({ campo: "text" })</code> e ler o que o <code>getIndexes()</code> mostra.</li>
+  <li>A procurar com <code>{ $text: { $search: "..." } }</code> e a entender o <strong>OU</strong> que ele faz sozinho.</li>
+  <li>A ordenar o resultado por <strong>relevância</strong>, com <code>$meta: "textScore"</code>.</li>
+  <li>A pedir frase exata, a negar uma palavra e a dar <strong>peso</strong> maior ao título.</li>
+  <li>O que muda com <code>$caseSensitive</code>, <code>$diacriticSensitive</code> e <code>default_language</code>.</li>
+  <li>A misturar a busca de texto com um filtro comum e com a agregação.</li>
+  <li>Os quatro erros (e um silêncio) mais comuns, com a mensagem real do MongoDB 8.0.</li>
+  <li>Quando usar <code>$regex</code>, quando usar <code>$text</code> e quando só o Atlas Search resolve.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, na máquina fictícia da Ana (<code>ana@notebook</code>), dentro do banco <code>loja</code>, com o <code>mongosh</code> 2.5.6. O terminal aparece com a largura de 100 colunas, que é o que o guia usa em todas as aulas. As caixas "Experimente" rodam um simulador de <code>mongosh</code> no seu navegador (aula <a href="simulador.html">O Editor do Guia</a>) — e lá dentro, como você vai ver, o índice de texto não existe; explico em cada caixa o que dá para treinar.</p>
+
+<hr>
+
+<h2>1. A ideia: o índice remissivo do livro</h2>
+
+<p>Pegue um livro de receitas daqueles bem grossos. No fim dele existe uma lista em duas colunas: <em>camiseta… 34, 58</em>, <em>algodão… 12, 34</em>. Isso é um <strong>índice remissivo</strong>. Quem montou o livro leu tudo uma vez e anotou em que páginas cada palavra importante aparece. Depois disso, achar um assunto leva segundos: você vai na lista, olha as páginas e abre o livro direto nelas. Ninguém folheia 300 páginas para achar a receita de pão.</p>
+
+<p>O índice de <strong>texto</strong> do MongoDB é esse índice remissivo, só que automático e por documento. Quando você manda criar um índice de texto no campo <code>titulo</code>, o MongoDB lê todos os títulos, <strong>quebra cada um em palavras</strong> (uma operação chamada <em>tokenização</em>), joga tudo para minúscula, tira o acento e guarda a palavra reduzida ao seu <em>radical</em> — a raiz que sobra quando você tira a terminação. "Camisetas", "camiseta" e "CAMISETA" viram a mesma entrada na lista. Depois, buscar é olhar a lista, não o texto.</p>
+
+<p>Repare no que isso <strong>não</strong> é: não é uma busca "inteligente" que entende o que você quis dizer. É uma lista de palavras, e ela só sabe responder "em quais documentos esta palavra aparece". Se o cliente digitar "camiseta azul" e nenhum post tiver a palavra "azul", a resposta honesta é nada. Para erro de digitação, sinônimo e "quase isso", existe o <strong>Atlas Search</strong> (aula <a href="atlas-search.html">Atlas Search</a>), que roda num motor de busca de verdade e não no servidor do MongoDB.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No livro de receitas</th><th>No MongoDB</th></tr>
+<tr><td>O índice remissivo no fim do livro</td><td>O índice de texto (<code>"text"</code>) da coleção</td></tr>
+<tr><td>A lista de palavras em ordem, cada uma com as páginas</td><td>As entradas <code>_fts</code> e <code>_ftsx</code>, que você vê no <code>getIndexes()</code></td></tr>
+<tr><td>A palavra escrita em minúscula e sem acento</td><td>A <em>tokenização</em>: "Algodão" vira <code>algod</code></td></tr>
+<tr><td>"Camisetas" e "camiseta" na mesma entrada</td><td>O <em>radical</em> (stemming) do idioma</td></tr>
+<tr><td>Abrir o livro na página 34</td><td>O servidor pegar o documento pelo <code>_id</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Uma vez montado, sempre rápido</strong>
+<p>O índice é montado na hora do <code>createIndex()</code>, e essa hora pode demorar numa coleção grande — é o único momento caro. Depois disso, cada busca consulta a lista. O preço é o de sempre: o índice ocupa espaço em disco e deixa a inserção um pouco mais lenta, porque cada documento novo precisa ser tokenizado e entrar na lista.</p>
+</div>
+
+<hr>
+
+<h2>2. Por que o <code>$regex</code> não resolve</h2>
+
+<p>A primeira ideia de quem vem da planilha é procurar "pedaço de texto" com <code>$regex</code> (aula <a href="op-regex.html">$regex</a>), que é o "localizar" da planilha. Funciona para o caso fácil, e falha nos dois casos que mais aparecem no mundo real: plural e acento. Antes de qualquer índice, veja a coleção <code>artigos</code> que a Ana criou:</p>
+
+<pre class="file" data-file="blog.js">db.artigos.insertMany([
+  { _id: 1, titulo: "Camiseta de algodão: como lavar",
+    descricao: "Lave à mão em água fria e não use secadora. O algodão encolhe no calor.",
+    tags: ["lavagem", "algodao"], autor: "Ana", data: ISODate("2025-03-02"), curtidas: 42 },
+  { _id: 2, titulo: "Estampa em silk ou DTF",
+    descricao: "A estampa em silk dura mais; o DTF aceita foto colorida, mas sai com o tempo.",
+    tags: ["estampa", "silk"], autor: "Bruno", data: ISODate("2025-03-15"), curtidas: 31 },
+  { _id: 3, titulo: "Camiseta oversized masculina",
+    descricao: "Modelagem larga, ombro caído. Combina com calça jeans e tênis branco.",
+    tags: ["modelagem", "oversized"], autor: "Ana", data: ISODate("2025-04-04"), curtidas: 77 },
+  { _id: 4, titulo: "Tecido dry fit para corrida",
+    descricao: "O dry fit seca rápido. Ideal para corrida e academia.",
+    tags: ["corrida", "tecido"], autor: "Carla", data: ISODate("2025-04-21"), curtidas: 12 },
+  { _id: 5, titulo: "Como tirar mancha de suor",
+    descricao: "Bicarbonato e água fria. Não passe ferro na mancha.",
+    tags: ["lavagem", "mancha"], autor: "Ana", data: ISODate("2025-05-09"), curtidas: 58 }
+])</pre>
+
+<p>Agora a busca que o cliente faria digitando no plural:</p>
+
+<pre class="file" data-file="busca-regex.js">db.artigos.find({ titulo: { $regex: "camisetas", $options: "i" } }, { titulo: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.artigos.find({ titulo: { $regex: "camisetas", $options: "i" } }, { titulo: 1, _id: 0 })
+[ ]</pre>
+
+<p>Lista vazia. Os dois títulos dizem "Camiseta", no singular, e o <code>$regex</code> compara letra por letra: não existe a sequência <code>camisetas</code> em lugar nenhum. A opção <code>i</code> resolve só a maiúscula, não o plural. A mesma coisa acontece com o acento:</p>
+
+<pre class="term">loja> db.artigos.find({ descricao: { $regex: "algodao", $options: "i" } }, { titulo: 1, _id: 0 })
+[ ] « sem acento: nada
+loja> db.artigos.find({ descricao: { $regex: "algodão", $options: "i" } }, { titulo: 1, _id: 0 })
+[ { titulo: 'Camiseta de algodão: como lavar' } ] « com acento: 1</pre>
+
+<p>O cliente que digita rápido, sem acento, não acha o post. E tem o custo escondido: o <code>$regex</code> sem <code>^</code> no começo <strong>não pode usar índice</strong> e obriga o servidor a ler cada documento. O <code>explain("executionStats")</code> (aula <a href="explain.html">explain()</a>) conta essa história em números:</p>
+
+<pre class="term">loja> db.artigos.find({ titulo: { $regex: "camiseta", $options: "i" } }).explain("executionStats")
+COLLSCAN  docsExamined=5  keys=0  n=2</pre>
+
+<p><code>COLLSCAN</code> quer dizer "varredura da coleção": cinco documentos examinados para devolver dois. Com cinco, dá no mesmo. Com cinco <em>milhões</em> — o tamanho de um catálogo de verdade — é a diferença entre um segundo e um minuto, a cada tecla que o cliente digita. É esse problema que o índice de texto veio resolver.</p>
+
+<hr>
+
+<h2>3. Criando o índice de texto</h2>
+
+<p>A criação é um comando só. Você diz <strong>em quais campos</strong> a busca deve olhar, escrevendo <code>"text"</code> no lugar do <code>1</code> ou <code>-1</code> dos índices comuns (aula <a href="indices.html">O que é um Índice</a>):</p>
+
+<pre class="file" data-file="indice.js">db.artigos.createIndex({ titulo: "text", descricao: "text" })</pre>
+
+<dl class="anatomy">
+  <dt>db.artigos</dt><dd>o banco atual (<code>loja</code>) e a coleção que vai ganhar o índice. Índice é sempre de <strong>uma</strong> coleção; não existe índice que atravesse coleções.</dd>
+  <dt>.createIndex</dt><dd>o método que cria o índice. Ele <strong>altera a coleção</strong>, diferente do <code>find()</code>: é uma operação de escrita na estrutura, e por isso precisa de permissão de administração do banco.</dd>
+  <dt>( { … } )</dt><dd>o primeiro argumento é o <strong>mapa de campos</strong>: cada chave é um campo, cada valor é o tipo de índice.</dd>
+  <dt>titulo: "text"</dt><dd>o campo <code>titulo</code> entra na busca como texto. A palavra <code>"text"</code> vai <strong>entre aspas</strong>, porque é o nome do tipo — sem aspas, o JavaScript reclamaria de uma variável que não existe.</dd>
+  <dt>descricao: "text"</dt><dd>o segundo campo do <strong>mesmo</strong> índice. Um índice de texto pode cobrir vários campos, e a busca procura em todos de uma vez. É o equivalente a um índice composto, mas de palavras.</dd>
+</dl>
+
+<pre class="term">loja> db.artigos.createIndex({ titulo: "text", descricao: "text" })
+titulo_text_descricao_text</pre>
+
+<p>A resposta é o <strong>nome</strong> que o MongoDB deu ao índice: os campos na ordem, cada um com o tipo, ligados por <em>underline</em>. Você não escolheu esse nome — ele foi montado sozinho, e é por esse nome que você vai apagar o índice mais tarde. Para ver o que ficou gravado, existe o <code>getIndexes()</code>:</p>
+
+<pre class="term">loja> db.artigos.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { _fts: 'text', _ftsx: 1 },
+    name: 'titulo_text_descricao_text',
+    weights: { descricao: 1, titulo: 1 },
+    default_language: 'english',
+    language_override: 'language',
+    textIndexVersion: 3
+  }
+]</pre>
+
+<p>Duas coisas importantes nessa saída. Primeiro, o índice de texto <strong>não</strong> aparece com os campos que você escreveu: aparece como <code>_fts</code> e <code>_ftsx</code> — "full text search", a estrutura interna onde as palavras ficam guardadas. É por isso que ele é diferente de um índice comum. Segundo, os campos que você pediu aparecem em <code>weights</code>, cada um com peso <code>1</code>: quando todos pesam igual, um acerto no título vale o mesmo que um acerto na descrição. Você muda isso na seção 6.</p>
+
+<p>A linha <code>default_language: 'english'</code> merece atenção: o MongoDB assumiu <strong>inglês</strong>, porque você não disse outra coisa. Isso muda o corte dos radicais, como a seção 7 mostra em detalhe. E <code>language_override: 'language'</code> quer dizer que, se um documento tiver um campo chamado <code>language</code>, o idioma <em>daquele documento</em> tem prioridade — útil num blog com posts em dois idiomas.</p>
+
+<div class="warning">
+<strong>Um índice de texto por coleção</strong>
+<p>Você pode ter <strong>um só</strong> índice de texto por coleção. Ele pode cobrir vários campos, mas não dá para criar um segundo para "buscar em outro campo". Se precisar de dois conjuntos de campos com pesos diferentes, o caminho é incluir todos os campos no mesmo índice e usar <code>weights</code>. A seção 9 mostra a mensagem exata que aparece quando você tenta o segundo.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:\bautor_text\b">
+<p class="try-task"><strong>Missão:</strong> o simulador do site não tem busca de texto de verdade, mas tem o <code>createIndex()</code> e o <code>getIndexes()</code>, com a mesma regra de nome. Crie um índice de texto no campo <code>autor</code> da coleção <code>artigos</code> e mostre a lista de índices: a saída tem de conter <code>autor_text</code>.</p>
+<pre class="script" data-file="mongosh">db.artigos.insertOne({ _id: 1, titulo: "Camiseta de algodão", autor: "Ana" })
+db.artigos.getIndexes()</pre>
+<pre class="solucao" data-file="mongosh">db.artigos.insertOne({ _id: 1, titulo: "Camiseta de algodão", autor: "Ana" })
+db.artigos.createIndex({ autor: "text" })
+db.artigos.getIndexes()</pre>
+</div>
+
+<hr>
+
+<h2>4. A busca com <code>$text</code></h2>
+
+<p>Com o índice pronto, a busca muda de operador. Em vez de <code>{ titulo: valor }</code>, você escreve <code>{ $text: { $search: "palavra" } }</code>:</p>
+
+<pre class="file" data-file="busca.js">db.artigos.find({ $text: { $search: "camiseta" } }, { titulo: 1, _id: 0 })</pre>
+
+<dl class="anatomy">
+  <dt>$text</dt><dd>o <strong>operador de busca de texto</strong>. O cifrão no começo marca que não é um campo chamado "text", e sim um comando. Ele precisa de um índice de texto na coleção; sem índice, é erro (seção 9).</dd>
+  <dt>: { $search: … }</dt><dd>o valor do <code>$text</code> é um <strong>objeto com opções</strong>. A única obrigatória é o <code>$search</code>; as outras (<code>$language</code>, <code>$caseSensitive</code>, <code>$diacriticSensitive</code>) são ajustes.</dd>
+  <dt>$search</dt><dd>a <strong>string procurada</strong> — e note que ela é uma string só, não um objeto. É aqui que você escreve várias palavras, frases entre aspas e o sinal de menos.</dd>
+  <dt>"camiseta"</dt><dd>a palavra. <strong>Sem acento e sem maiúscula não importa</strong>: o índice já normalizou tudo. O plural também casa, porque o radical é o mesmo.</dd>
+  <dt>{ titulo: 1, _id: 0 }</dt><dd>a projeção (aula <a href="projecao.html">Projeção</a>). Não é obrigatória; usei para a saída caber na tela. O <code>_id: 0</code> tira o identificador.</dd>
+</dl>
+
+<pre class="term">loja> db.artigos.find({ $text: { $search: "camiseta" } }, { titulo: 1, _id: 0 })
+[
+  { titulo: 'Camiseta oversized masculina' },
+  { titulo: 'Camiseta de algodão: como lavar' }
+]</pre>
+
+<p>Dois documentos, e o plural do cliente não atrapalhou. Repare que a ordem é o <code>_id</code> 3 antes do 1: <strong>a busca não devolve em ordem de relevância</strong> nem em ordem de data. É a ordem interna do índice, que não serve para nada do ponto de vista de quem lê. Ordenar por relevância é a seção 5.</p>
+
+<p>Se você escrever <strong>duas palavras</strong>, o MongoDB entende <strong>OU</strong>: traz os documentos que têm uma, a outra, ou as duas.</p>
+
+<pre class="term">loja> db.artigos.find({ $text: { $search: "camiseta algodão" } }, { titulo: 1, _id: 0 })
+[
+  { titulo: 'Camiseta de algodão: como lavar' },
+  { titulo: 'Camiseta oversized masculina' }
+]</pre>
+
+<p>Os dois posts têm "camiseta"; só o primeiro tem "algodão". Os dois vieram, como manda o OU. Quem decide a ordem final é você (seção 5) ou a pontuação. E para saber <strong>quantos</strong> são, sem trazer os documentos, o <code>countDocuments()</code> aceita o mesmo filtro (aula <a href="count.html">countDocuments()</a>):</p>
+
+<pre class="term">loja> db.artigos.countDocuments({ $text: { $search: "camiseta" } })
+2</pre>
+
+<p>Agora o mesmo <code>explain()</code> da seção 2, do lado do índice:</p>
+
+<pre class="term">loja> db.artigos.find({ $text: { $search: "camiseta" } }).explain("executionStats")
+TEXT_MATCH  ->  FETCH  docsExamined=2  keys=2  n=2</pre>
+
+<p>Mudou tudo. O estágio virou <code>TEXT_MATCH</code> (casou pela lista de palavras) e depois <code>FETCH</code> (buscou os documentos pelo identificador). <code>docsExamined=2</code>: o servidor abriu <strong>dois</strong> documentos — só os que interessavam — em vez dos cinco da varredura. Numa coleção grande, essa é a diferença que o cliente sente no dedo.</p>
+
+<div class="note">
+<strong>A palavra tem de estar inteira</strong>
+<p>A busca de texto casa <strong>palavras</strong>, não pedaços. Procurar <code>"camis"</code> não acha "Camiseta", porque <code>camis</code> não é uma palavra do índice — é o começo de uma. Para busca por prefixo, o MongoDB tem o Atlas Search; para "contém", o <code>$regex</code> da seção 2. Guarde isso: <strong>busca de texto não é busca de pedaço</strong>, e essa é a confusão número um de quem chega.</p>
+</div>
+
+<hr>
+
+<h2>5. Relevância: ordenando pelo <code>score</code></h2>
+
+<p>Numa busca de verdade, o resultado mais útil vem primeiro. O MongoDB calcula, para cada documento encontrado, uma <strong>nota</strong> (o <code>textScore</code>): quanto mais vezes a palavra aparece, e mais importante é o campo onde ela aparece, maior a nota. Para ver a nota, você pede na projeção com <code>$meta</code>:</p>
+
+<pre class="file" data-file="score.js">db.artigos.find(
+  { $text: { $search: "camiseta" } },
+  { titulo: 1, score: { $meta: "textScore" } }
+).sort({ score: { $meta: "textScore" } })</pre>
+
+<pre class="term">loja> db.artigos.find(
+...   { $text: { $search: "camiseta" } },
+...   { titulo: 1, score: { $meta: "textScore" } }
+... ).sort({ score: { $meta: "textScore" } })
+[
+  { _id: 3, titulo: 'Camiseta oversized masculina', score: 0.6666666666666666 },
+  { _id: 1, titulo: 'Camiseta de algodão: como lavar', score: 0.6 }
+]</pre>
+
+<p>O <code>score</code> não é um campo gravado: é calculado na hora da busca, e só existe se você pedir. O <code>$meta: "textScore"</code> é o pedido — <code>meta</code> em inglês quer dizer "metadado", informação <em>sobre</em> o resultado. E a mesma expressão precisa aparecer <strong>duas vezes</strong>: uma na projeção (para o número aparecer) e outra no <code>sort()</code> (para ordenar por ele). Esquecer a segunda é o erro mais comum; sem ela, a lista sai na ordem interna e o número fica lá, enfeitando sem servir.</p>
+
+<p>Por que 0,666… e 0,6? O cálculo interno combina três coisas: quantas vezes a palavra aparece no documento, quão rara ela é na coleção e o peso do campo. Os dois títulos têm "Camiseta" uma vez e os dois campos pesam igual, então a diferença vem do tamanho do texto: o título mais curto dilui menos o acerto e ganha nota maior. Não tente decorar a fórmula — ela não é documentada como contrato e muda de versão para versão. Use o número como <strong>ordem</strong>, não como nota de prova.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O que aumenta o <code>score</code></th><th>Por quê</th></tr>
+<tr><td>A palavra aparece mais vezes no documento</td><td>Mais evidência de que o documento fala daquilo</td></tr>
+<tr><td>A palavra é rara na coleção</td><td>"camiseta" em 2 de 5 documentos separa pouco; uma palavra em 1 de 5.000 separa muito</td></tr>
+<tr><td>O campo tem peso maior (<code>weights</code>)</td><td>Você decidiu que acerto no título vale mais que na descrição</td></tr>
+<tr><td>A palavra é uma <strong>frase</strong> que aparece inteira</td><td>Casar "água fria" seguido é mais forte que casar as duas soltas</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. Frase exata, negação e pesos</h2>
+
+<p>Tudo o que você escreve dentro de <code>$search</code> é uma <strong>mini linguagem</strong> com três sinais. Vale a pena conhecer os três, porque é com eles que a caixinha de busca do site fica boa.</p>
+
+<p><strong>Frase exata: aspas dentro da string.</strong> Para exigir que as palavras apareçam <em>juntas, nesta ordem</em>, ponha aspas em volta — e, como a string inteira já está entre aspas duplas, escape as de dentro com <code>\"</code>:</p>
+
+<pre class="file" data-file="frase.js">db.artigos.find({ $text: { $search: "\"água fria\"" } }, { titulo: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.artigos.find({ $text: { $search: "\"água fria\"" } }, { titulo: 1, _id: 0 })
+[
+  { titulo: 'Como tirar mancha de suor' },
+  { titulo: 'Camiseta de algodão: como lavar' }
+]</pre>
+
+<p>Os dois posts em que "água fria" aparece lado a lado. Se você buscasse <code>"água fria"</code> sem as aspas internas, viriam também os documentos com só uma das duas palavras — e o post 2, que fala de "foto colorida", não entraria em nenhum dos dois casos.</p>
+
+<p><strong>Negação: o sinal de menos colado na palavra.</strong> Sem espaço entre o menos e a palavra:</p>
+
+<pre class="term">loja> db.artigos.find({ $text: { $search: "camiseta -estampa" } }, { titulo: 1, _id: 0 })
+[
+  { titulo: 'Camiseta oversized masculina' },
+  { titulo: 'Camiseta de algodão: como lavar' }
+]</pre>
+
+<p>Os dois posts com "camiseta" já não tinham "estampa", então o resultado é igual ao da busca simples — mas o filtro está lá, e num catálogo grande ele é o que salva a busca. Cuidado com o espaço: <code>"camiseta - estampa"</code> não é negação, é a palavra "estampa" com um menos solto no meio.</p>
+
+<p><strong>Hífen no meio: o tokenizador decide.</strong> A palavra composta com hífen é tratada como uma unidade:</p>
+
+<pre class="term">loja> db.artigos.find({ $text: { $search: "dry-fit" } }, { titulo: 1, _id: 0 })
+[ { titulo: 'Tecido dry fit para corrida' } ]</pre>
+
+<p>Achou, mesmo o texto gravado tendo espaço e não hífen. O tokenizador quebra "dry fit" em duas palavras e o índice sabe ligar as duas quando você as escreve juntas. É um detalhe confortável: o cliente pode digitar com ou sem hífen.</p>
+
+<p><strong>Peso: <code>weights</code> na criação do índice.</strong> Peso é o "acerto no título vale mais". Só se define <em>ao criar</em>, e como já existe um índice de texto, é preciso apagar e criar de novo:</p>
+
+<pre class="file" data-file="pesos.js">db.artigos.dropIndex("titulo_text_descricao_text")
+db.artigos.createIndex(
+  { titulo: "text", descricao: "text" },
+  { weights: { titulo: 10, descricao: 1 }, name: "busca_texto" }
+)</pre>
+
+<pre class="term">loja> db.artigos.dropIndex("titulo_text_descricao_text")
+{ nIndexesWas: 2, ok: 1 }
+loja> db.artigos.createIndex(
+...   { titulo: "text", descricao: "text" },
+...   { weights: { titulo: 10, descricao: 1 }, name: "busca_texto" }
+... )
+busca_texto
+loja> db.artigos.find({ $text: { $search: "camiseta" } }, { titulo: 1, score: { $meta: "textScore" } }).sort({ score: { $meta: "textScore" } })
+[
+  { _id: 3, titulo: 'Camiseta oversized masculina', score: 6.666666666666666 },
+  { _id: 1, titulo: 'Camiseta de algodão: como lavar', score: 6 }
+]</pre>
+
+<p>As notas multiplicaram por dez, porque as duas ocorrências estão no título. O <code>name: "busca_texto"</code> é opcional, mas útil: com nome curto você não precisa decorar <code>titulo_text_descricao_text</code> na hora de apagar. E note que o <code>dropIndex()</code> devolve <code>{ nIndexesWas: 2, ok: 1 }</code> — o "2" é quantos índices existiam <em>antes</em> da remoção, contando o <code>_id_</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você digita em <code>$search</code></th><th>O MongoDB entende</th><th>Resultado na coleção de 5 posts</th></tr>
+<tr><td><code>"camiseta"</code></td><td>a palavra camiseta (ou camisetas)</td><td>posts 1 e 3</td></tr>
+<tr><td><code>"camiseta algodão"</code></td><td>camiseta <strong>OU</strong> algodão</td><td>posts 1 e 3</td></tr>
+<tr><td><code>"\"água fria\""</code></td><td>a frase exata, nesta ordem</td><td>posts 1 e 5</td></tr>
+<tr><td><code>"camiseta -estampa"</code></td><td>camiseta <strong>E NÃO</strong> estampa</td><td>posts 1 e 3</td></tr>
+<tr><td><code>"dry-fit"</code></td><td>as duas palavras juntas, com ou sem hífen</td><td>post 4</td></tr>
+<tr><td><code>"camis"</code></td><td>a palavra "camis" — que não existe no índice</td><td>nada</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. Maiúsculas, acentos e radicais</h2>
+
+<p>Até aqui, tudo foi tolerante: maiúscula, acento e plural não atrapalharam. Essa tolerância é o <strong>padrão</strong>, e é exatamente o que a busca de um site quer. Mas existem casos em que a diferença importa — um código de produto, um nome próprio, uma palavra que só vale com acento — e aí você aperta o parafuso com duas opções.</p>
+
+<p><code>$caseSensitive: true</code> obriga a caixa a bater:</p>
+
+<pre class="file" data-file="caixa.js">db.artigos.find({ $text: { $search: "camiseta", $caseSensitive: true } }).count()
+db.artigos.find({ $text: { $search: "Camiseta", $caseSensitive: true } }).count()</pre>
+
+<pre class="term">loja> db.artigos.find({ $text: { $search: "camiseta", $caseSensitive: true } }).count()
+0
+loja> db.artigos.find({ $text: { $search: "Camiseta", $caseSensitive: true } }).count()
+2</pre>
+
+<p>Zero com minúscula, dois com maiúscula, porque os títulos estão com C maiúsculo. <code>$diacriticSensitive: true</code> faz o mesmo com o acento:</p>
+
+<pre class="term">loja> db.artigos.find({ $text: { $search: "algodao", $diacriticSensitive: true } }).count()
+0
+loja> db.artigos.find({ $text: { $search: "algodão", $diacriticSensitive: true } }).count()
+1</pre>
+
+<p>Agora o assunto mais escorregadio: o <strong>idioma</strong>. O índice que criamos nas seções 3 a 6 foi feito com <code>default_language: 'english'</code>, o padrão. Em inglês, o corte de radical (o <em>stemming</em>) tira "s", "ing", "ed". Em português, as regras são outras — e o resultado muda de forma que surpreende. Vamos apagar e criar com <code>"portuguese"</code>:</p>
+
+<pre class="file" data-file="idioma.js">db.artigos.dropIndex("busca_texto")
+db.artigos.createIndex({ titulo: "text", descricao: "text" }, { default_language: "portuguese" })</pre>
+
+<pre class="term">loja> db.artigos.dropIndex("busca_texto")
+{ nIndexesWas: 2, ok: 1 }
+loja> db.artigos.createIndex({ titulo: "text", descricao: "text" }, { default_language: "portuguese" })
+titulo_text_descricao_text</pre>
+
+<p>Três buscas, três respostas que valem ouro:</p>
+
+<pre class="term">loja> db.artigos.find({ $text: { $search: "lavar" } }, { titulo: 1, _id: 0 })
+[ { titulo: 'Camiseta de algodão: como lavar' } ]
+loja> db.artigos.find({ $text: { $search: "lavagem" } }, { titulo: 1, _id: 0 })
+[ ]
+loja> db.artigos.find({ $text: { $search: "camisetas" } }, { titulo: 1, _id: 0 })
+[
+  { titulo: 'Camiseta oversized masculina' },
+  { titulo: 'Camiseta de algodão: como lavar' }
+]</pre>
+
+<p>"Lavar" acha; "lavagem" não. Isso parece errado, mas é o corte de radical funcionando: em português, "lavar" vira <code>lav</code> (tira a terminação verbal) e "lavagem" vira <code>lavag</code>. Radicais diferentes, entradas diferentes. Já "camisetas" vira <code>camiset</code>, o mesmo de "camiseta" — por isso o plural continua casando. Conclusão prática: <strong>o radical aproxima plural de singular, mas não aproxima famílias inteiras de palavras</strong>.</p>
+
+<p>Falta um efeito do idioma que ninguém espera: as <strong>palavras vazias</strong> (<em>stopwords</em>). Em português, "como", "para", "de", "e" não entram no índice, porque apareceriam em todo texto e não separariam nada:</p>
+
+<pre class="term">loja> db.artigos.countDocuments({ $text: { $search: "como" } })
+0</pre>
+
+<p>Zero — mesmo o post 1 tendo "como lavar" no título e o post 5 começando com "Como tirar". Se o cliente buscar só "como", ele não acha nada. É por isso que a caixinha de busca de um site bom junta as palavras digitadas e não reclama de resultado vazio: palavra vazia não é assunto.</p>
+
+<div class="warning">
+<strong>Qual idioma escolher?</strong>
+<p>Se o conteúdo é todo em português, <code>default_language: "portuguese"</code> é o certo. Se é misturado, deixe o padrão (<code>english</code>) e marque cada documento com um campo <code>language</code>, que o <code>language_override</code> respeita. E se o texto é código, nome de produto ou sigla, o idioma certo é <code>"none"</code>: sem stemming nenhum, cada palavra fica inteira.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:nome: 'Camiseta'[\s\S]*nome: 'Caneca' semerro">
+<p class="try-task"><strong>Missão:</strong> o simulador não tem <code>$text</code>, mas tem <code>$regex</code> — que é o que a busca de texto faz por baixo: comparar sem ligar para maiúscula. Na coleção <code>produtos</code>, use <code>$regex</code> com a opção <code>"i"</code> para trazer <em>Camiseta</em> e <em>Caneca</em> de uma vez, procurando o pedaço <code>ca</code> no campo <code>nome</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ nome: { $regex: "ca" } }, { _id: 0, nome: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({ nome: { $regex: "ca", $options: "i" } }, { _id: 0, nome: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>8. Busca de texto junto com os outros filtros</h2>
+
+<p>Busca raramente anda sozinha: o cliente procura "camiseta" <em>e</em> quer só os posts da Ana, ou <em>e</em> quer os publicados depois de abril. O <code>$text</code> é mais um campo no objeto de filtro, e a vírgula continua querendo dizer <strong>E</strong>:</p>
+
+<pre class="file" data-file="junto.js">db.artigos.find({ autor: "Ana", $text: { $search: "camiseta" } }, { titulo: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.artigos.find({ autor: "Ana", $text: { $search: "camiseta" } }, { titulo: 1, _id: 0 })
+[
+  { titulo: 'Camiseta oversized masculina' },
+  { titulo: 'Camiseta de algodão: como lavar' }
+]</pre>
+
+<p>Funcionou porque os dois posts que casam com o texto também são da Ana. Se o post 3 fosse do Bruno, ele sumiria — o filtro comum corta o resultado da busca, e essa combinação é o jeito certo de fazer "busca dentro da categoria".</p>
+
+<p>Na agregação (aula <a href="aggregate.html">O Pipeline de Agregação</a>), o <code>$text</code> vai dentro do <code>$match</code>, e só pode estar no <strong>primeiro</strong> estágio — ele precisa do índice, e o índice só existe no começo do caminho:</p>
+
+<pre class="file" data-file="relatorio.js">db.artigos.aggregate([
+  { $match: { $text: { $search: "camiseta lavagem" } } },
+  { $group: { _id: "$autor", total: { $sum: 1 } } },
+  { $sort: { total: -1 } }
+])</pre>
+
+<pre class="term">loja> db.artigos.aggregate([
+...   { $match: { $text: { $search: "camiseta lavagem" } } },
+...   { $group: { _id: "$autor", total: { $sum: 1 } } },
+...   { $sort: { total: -1 } }
+... ])
+[ { _id: 'Ana', total: 2 } ]</pre>
+
+<p>Os documentos que casam com "camiseta" ou "lavagem" são os mesmos dois (1 e 3), ambos da Ana — o resumo é um grupo com total 2. A busca alimenta o relatório. E, se você precisa levar a nota para dentro do pipeline, o caminho é o <code>$addFields</code> com o mesmo <code>$meta</code>:</p>
+
+<pre class="file" data-file="relatorio2.js">db.artigos.aggregate([
+  { $match: { $text: { $search: "camiseta lavagem" } } },
+  { $addFields: { score: { $meta: "textScore" } } },
+  { $sort: { score: -1 } },
+  { $project: { titulo: 1, score: 1 } }
+])</pre>
+
+<pre class="term">loja> db.artigos.aggregate([
+...   { $match: { $text: { $search: "camiseta lavagem" } } },
+...   { $addFields: { score: { $meta: "textScore" } } },
+...   { $sort: { score: -1 } },
+...   { $project: { titulo: 1, score: 1 } }
+... ])
+[
+  { _id: 1, titulo: 'Camiseta de algodão: como lavar', score: 0.6666666666666666 },
+  { _id: 3, titulo: 'Camiseta oversized masculina', score: 0.6666666666666666 }
+]</pre>
+
+<p>Nota igual para os dois — cada um tem uma das duas palavras, no título. E aqui está a diferença de comportamento que confunde: <strong>no <code>find()</code> o <code>$meta</code> vale dentro do <code>sort()</code>; no pipeline</strong>, você primeiro <em>materializa</em> a nota num campo com <code>$addFields</code> e depois ordena por esse campo como qualquer outro.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Quatro tropeços reais, na ordem em que aparecem na vida de quem está começando. As mensagens foram copiadas do <code>mongosh</code> contra o MongoDB 8.0.4, em inglês, como o servidor fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — buscar sem ter criado o índice</strong>
+<p>Você escreve a busca antes de criar o índice, ou troca de coleção no meio do caminho e esquece que o índice é de cada coleção:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.find({ $text: { $search: "Ana" } })</pre>
+<pre class="out">MongoServerError: text index required for $text query</pre>
+<p>"Text index required for <code>$text</code> query" quer dizer: <em>índice de texto obrigatório para consulta <code>$text</code></em>. O servidor não tem como procurar palavras sem a lista de palavras. A correção é criar o índice na coleção certa — e, se a coleção é <code>usuarios</code>, criar lá:</p>
+<pre class="file" data-file="certo1.js">db.usuarios.createIndex({ nome: "text" })</pre>
+<p>Antes de criar, vale conferir com <code>getIndexes()</code> se ele já existe. Criar duas vezes com o mesmo nome não dá erro; criar um <em>segundo</em> índice de texto diferente, sim — é o próximo caso.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — tentar um segundo índice de texto</strong>
+<p>Aqui a mensagem é longa e assusta, mas o motivo é simples: já existe um índice de texto, e a coleção só aceita um:</p>
+<pre class="file" data-file="errado2.js">db.artigos.createIndex({ tags: "text" })</pre>
+<pre class="out">MongoServerError: An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "tags_text", weights: { tags: 1 }, default_language: "english", language_override: "language", textIndexVersion: 3 }, existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "titulo_text_descricao_text", default_language: "portuguese", weights: { descricao: 1, titulo: 1 }, language_override: "language", textIndexVersion: 3 }</pre>
+<p>Traduzindo em pedaços: <em>"já existe um índice equivalente, com nome e opções diferentes"</em>. Em seguida ele mostra o que você pediu (<code>Requested index</code>: o índice de <code>tags</code>, em inglês) e o que já está lá (<code>existing index</code>: o de título e descrição, em português). Note que o MongoDB chama de "equivalente" porque, para ele, todo índice de texto é a mesma estrutura <code>_fts</code>/<code>_ftsx</code>. A correção é uma só: apagar o antigo e criar o novo com todos os campos que você quer cobrir:</p>
+<pre class="file" data-file="certo2.js">db.artigos.dropIndex("titulo_text_descricao_text")
+db.artigos.createIndex({ titulo: "text", descricao: "text", tags: "text" })</pre>
+<p>O custo é real: apagar e recriar reconstrói a lista inteira, e numa coleção grande isso demora. Planeje os campos antes, não depois.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — mandar um número no <code>$search</code></strong>
+<p>O <code>$search</code> quer texto. Se você passar um número — porque veio de um formulário, porque o campo é um código — ele recusa:</p>
+<pre class="file" data-file="errado3.js">db.artigos.find({ $text: { $search: 123 } })</pre>
+<pre class="out">MongoServerError: "$search" had the wrong type. Expected string, found int</pre>
+<p><em>"$search recebeu o tipo errado. Esperava texto, encontrou inteiro."</em> É o mesmo tipo de erro de quem esquece as aspas num campo de texto. A correção é converter antes de enviar:</p>
+<pre class="file" data-file="certo3.js">db.artigos.find({ $text: { $search: "123" } })</pre>
+<p>Vale a mesma regra para o <code>$text</code> inteiro: ele é um objeto com <code>$search</code> dentro, e não uma string solta. <code>find({ $text: "camiseta" })</code> também é erro de tipo.</p>
+</div>
+
+<div class="cenario">
+<strong>O silêncio 4 — a palavra está num campo fora do índice</strong>
+<p>Este não dá erro nenhum, e é o pior: a busca responde vazio e você jura que o dado existe.</p>
+<pre class="file" data-file="errado4.js">db.artigos.find({ $text: { $search: "lavagem" } }, { titulo: 1, _id: 0 })</pre>
+<pre class="out">[ ]</pre>
+<p>Só que "lavagem" está em <code>tags</code>, e o índice cobre <code>titulo</code> e <code>descricao</code>. O <code>$text</code> procura <strong>na lista</strong>, e a lista não tem esse campo. A correção é incluir o campo no índice — e, no caso de um array como <code>tags</code>, ele funciona normalmente: cada item do array entra na lista como uma palavra. Enquanto isso não acontece, esse tipo de pergunta é trabalho do <code>find({ tags: "lavagem" })</code> comum, que casa por igualdade e não precisa de índice de texto.</p>
+</div>
+
+<hr>
+
+<h2>10. <code>$regex</code>, <code>$text</code> ou Atlas Search?</h2>
+
+<p>As três ferramentas respondem perguntas diferentes, e escolher errado custa caro. Resumo honesto, sem enfeite:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>$regex</code></th><th><code>$text</code></th><th>Atlas Search</th></tr>
+<tr><td>Onde roda</td><td>em qualquer MongoDB, inclusive o seu</td><td>em qualquer MongoDB, inclusive o seu</td><td>só no Atlas (nuvem), com o nó de busca ligado</td></tr>
+<tr><td>Acha pedaço de palavra</td><td>sim (<code>camis</code> acha "Camiseta")</td><td>não, só palavra inteira</td><td>sim, inclusive com erro de digitação</td></tr>
+<tr><td>Ignora acento e plural</td><td>não, você escreve as variantes</td><td>sim, pelo radical do idioma</td><td>sim, com analisadores configuráveis</td></tr>
+<tr><td>Ordena por relevância</td><td>não</td><td>sim, pelo <code>textScore</code></td><td>sim, e você escolhe os critérios</td></tr>
+<tr><td>Usa índice</td><td>só com <code>^</code> no começo</td><td>sempre, pelo índice de texto</td><td>índice próprio (Lucene)</td></tr>
+<tr><td>Custo</td><td>zero de estrutura, caro em coleção grande</td><td>um índice por coleção, um pouco mais lento para gravar</td><td>dinheiro: o nó de busca é cobrado à parte</td></tr>
+<tr><td>Bom para</td><td>"contém", placa, código, prefixo</td><td>busca de palavras em textos do dia a dia</td><td>busca de vitrine: sinônimo, erro de digitação, destaque</td></tr>
+</table>
+</div>
+
+<p>A regra de bolso: se a pergunta é <em>"este texto tem este pedaço?"</em>, é <code>$regex</code> — e só em campo pequeno ou coleção pequena. Se é <em>"quais documentos falam desta palavra?"</em>, é <code>$text</code>. Se é <em>"o cliente digitou 'camizeta oversized' e precisa achar de qualquer jeito"</em>, é Atlas Search, e a próxima aula mostra como. Nada impede combinar: o mesmo <code>find()</code> aceita <code>$text</code> e <code>$regex</code> em campos diferentes, desde que o <code>$text</code> esteja no nível de cima do filtro.</p>
+
+<div class="note">
+<strong>O que o <code>$text</code> não faz</strong>
+<p>Não corrige erro de digitação; não entende sinônimo ("camiseta" não acha "blusa"); não busca prefixo; não dá destaque no trecho encontrado; não sabe ordenar por "mais vendido" junto com relevância (você ordena por um critério só). Cada uma dessas ausências é um recurso do Atlas Search — e cada uma é motivo suficiente para o projeto migrar quando a loja cresce.</p>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida do <code>$text</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Peça</th><th>O que faz</th><th>Exemplo</th></tr>
+<tr><td><code>createIndex({ c: "text" })</code></td><td>cria o índice de texto no campo <code>c</code></td><td><code>db.artigos.createIndex({ titulo: "text" })</code></td></tr>
+<tr><td><code>weights</code></td><td>dá peso maior a um campo na hora da nota</td><td><code>{ weights: { titulo: 10, descricao: 1 } }</code></td></tr>
+<tr><td><code>default_language</code></td><td>idioma do corte de radical e das palavras vazias</td><td><code>{ default_language: "portuguese" }</code></td></tr>
+<tr><td><code>name</code></td><td>nome do índice, para não decorar o automático</td><td><code>{ name: "busca_texto" }</code></td></tr>
+<tr><td><code>$text: { $search: "x" }</code></td><td>busca a palavra <code>x</code> nos campos indexados</td><td><code>find({ $text: { $search: "camiseta" } })</code></td></tr>
+<tr><td><code>"a b"</code></td><td>duas palavras: <strong>OU</strong></td><td><code>{ $search: "camiseta algodão" }</code></td></tr>
+<tr><td><code>"\"a b\""</code></td><td>frase exata, nesta ordem</td><td><code>{ $search: "\"água fria\"" }</code></td></tr>
+<tr><td><code>"a -b"</code></td><td>tem <code>a</code> e <strong>não</strong> tem <code>b</code></td><td><code>{ $search: "camiseta -estampa" }</code></td></tr>
+<tr><td><code>$caseSensitive</code></td><td>diferencia maiúscula de minúscula</td><td><code>{ $search: "Camiseta", $caseSensitive: true }</code></td></tr>
+<tr><td><code>$diacriticSensitive</code></td><td>diferencia letra com acento</td><td><code>{ $search: "algodão", $diacriticSensitive: true }</code></td></tr>
+<tr><td><code>$language</code></td><td>idioma desta busca, ignorando o do índice</td><td><code>{ $search: "camisa", $language: "es" }</code></td></tr>
+<tr><td><code>{ $meta: "textScore" }</code></td><td>a nota de relevância do documento</td><td><code>{ score: { $meta: "textScore" } }</code></td></tr>
+<tr><td><code>sort({ score: { $meta: "textScore" } })</code></td><td>ordena do mais relevante para o menos</td><td>—</td></tr>
+<tr><td><code>getIndexes()</code></td><td>mostra o índice e o <code>default_language</code> em uso</td><td><code>db.artigos.getIndexes()</code></td></tr>
+<tr><td><code>dropIndex("nome")</code></td><td>apaga o índice de texto (só um existe por vez)</td><td><code>db.artigos.dropIndex("busca_texto")</code></td></tr>
+</table>
+</div>
+
+<p>Um número para levar: no laboratório, o índice de texto da coleção de cinco posts ocupou <code>20480</code> bytes, contra <code>4096</code> do <code>_id_</code>. Em cinco documentos, isso é cinco vezes o tamanho do índice comum. A lista de palavras não é de graça — ela é feita para ser consultada milhões de vezes, e paga o próprio custo na primeira busca séria.</p>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que é preciso antes de usar <code>{ $text: { $search: "…" } }</code> numa coleção?</p><label><input type="radio" name="q1"> nada, o <code>$text</code> cria o índice sozinho</label><label><input type="radio" name="q1"> um índice de texto naquela coleção, criado com <code>createIndex({ campo: "text" })</code></label><label><input type="radio" name="q1"> um índice único no campo</label><label><input type="radio" name="q1"> ligar o Atlas Search</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. A busca <code>{ $text: { $search: "camiseta algodão" } }</code> devolve documentos com…</p><label><input type="radio" name="q2"> as duas palavras obrigatoriamente</label><label><input type="radio" name="q2"> a frase "camiseta algodão" em sequência</label><label><input type="radio" name="q2"> uma <strong>ou</strong> outra palavra (OU lógico)</label><label><input type="radio" name="q2"> nenhum, porque falta o <code>$and</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Por que <code>{ $search: "lavagem" }</code> devolveu <code>[ ]</code> mesmo existindo "lavagem" em <code>tags</code>?</p><label><input type="radio" name="q3"> porque o índice cobre só <code>titulo</code> e <code>descricao</code>; o campo <code>tags</code> ficou de fora</label><label><input type="radio" name="q3"> porque "lavagem" é palavra vazia</label><label><input type="radio" name="q3"> porque o índice estava em inglês</label><label><input type="radio" name="q3"> porque <code>$text</code> não aceita palavras no plural</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.artigos.find({ <input data-answer="$text">: { <input data-answer="$search">: "camiseta" } }, { titulo: 1, score: { $meta: "textScore" } }).sort({ score: { $meta: "textScore" } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>A busca em texto usa um <strong>índice de palavras</strong>, como o índice remissivo de um livro: montado uma vez, consultado muitas.</li>
+  <li><code>$regex</code> acha pedaço de palavra, mas erra plural e acento e faz <code>COLLSCAN</code> sem <code>^</code>.</li>
+  <li><code>db.artigos.createIndex({ titulo: "text", descricao: "text" })</code> cria o índice e devolve o nome automático <code>titulo_text_descricao_text</code>.</li>
+  <li><strong>Um</strong> índice de texto por coleção, cobrindo quantos campos você quiser.</li>
+  <li><code>$text: { $search: "…" }</code> procura palavras inteiras; duas palavras significam <strong>OU</strong>.</li>
+  <li>Relevância se pede com <code>$meta: "textScore"</code> na projeção <strong>e</strong> no <code>sort()</code>.</li>
+  <li>Aspas internas pedem frase exata; <code>-palavra</code> nega; <code>weights</code> dá peso ao título (só na criação do índice).</li>
+  <li><code>$caseSensitive</code>, <code>$diacriticSensitive</code> e <code>default_language</code> decidem o que é "igual"; em português, <code>"lavagem"</code> e <code>"lavar"</code> têm radicais diferentes.</li>
+  <li>Erro clássico: <code>text index required for $text query</code>. Silêncio clássico: buscar em campo que não está no índice devolve <code>[ ]</code>.</li>
+  <li>Erro de digitação, sinônimo e prefixo ficam para o Atlas Search — a próxima aula.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

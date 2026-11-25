@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Atlas Search — busca de vitrine com erro de digitação | Guia MongoDB</title>
+<meta name="description" content="Atlas Search para quem nunca usou banco: índice de busca, estágio $search, fuzzy, autocomplete e compound, o que só roda no Atlas e o que dá para testar no seu MongoDB.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Atlas Search</span></h1>
+
+<p class="intro">A <strong>Ana</strong> olhou o relatório da lojinha de camisetas e viu o que ninguém quer ver: muita gente usou a busca do site e saiu sem clicar em nada. Ela leu os termos digitados: <em>"camizeta"</em>, <em>"camiseta over"</em>, <em>"camseta oversized"</em>. Nenhum desses termos existe nos títulos dos produtos — a busca em texto da aula anterior responde <code>[ ]</code> para todos, e a cliente vai embora. Para esse problema existe o <strong>Atlas Search</strong>: um motor de busca de verdade montado ao lado do banco, que acha com erro de digitação, completa a palavra enquanto a pessoa digita e ordena por relevância com os critérios que você escolher. Ele tem um preço e uma limitação grande — <strong>só roda no MongoDB Atlas</strong>, o serviço de nuvem — e esta aula é honesta sobre isso do começo ao fim.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o Atlas Search faz que o <code>$text</code> e o <code>$regex</code> não fazem.</li>
+  <li>Por que ele <strong>só</strong> existe no Atlas, e a mensagem real que aparece fora dele.</li>
+  <li>O que é o <em>índice de busca</em>, e a diferença entre <code>dynamic</code> e <code>explicit</code>.</li>
+  <li>A anatomia do estágio <code>$search</code>: <code>index</code>, o operador e o <code>path</code>.</li>
+  <li>Os operadores que importam: <code>text</code>, <code>phrase</code>, <code>autocomplete</code>, <code>wildcard</code> e <code>fuzzy</code>.</li>
+  <li>Como juntar condições com <code>compound</code> (<code>must</code>, <code>should</code>, <code>filter</code>).</li>
+  <li>O que o cliente <em>vê</em>: <code>highlight</code> e o <code>score</code>.</li>
+  <li>O que dá para treinar no seu MongoDB, sem Atlas, com a saída real.</li>
+  <li>Quando vale pagar, quando o <code>$text</code> resolve e quando o <code>$regex</code> ainda serve.</li>
+</ul>
+</div>
+
+<div class="warning">
+<strong>Antes de tudo: o que aqui é ilustrativo</strong>
+<p>Metade desta aula mostra código que <strong>não roda</strong> no MongoDB comum nem no simulador do site — ele precisa do Atlas. Nada aqui foi inventado: onde não foi possível rodar, o texto diz que é ilustrativo, e as saídas que você vê em <code>pre.term</code> foram colhidas num <strong>MongoDB 8.0.4 de verdade</strong>, num servidor comum, mostrando exatamente o que acontece quando não existe Atlas Search. Onde o código é do Atlas, ele aparece como código — sem saída fingida embaixo.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: o vendedor que entende o cliente</h2>
+
+<p>Numa livraria de bairro, o vendedor que conhece a prateleira não precisa do título exato. O cliente diz "aquele livro do gaúcho que fala de fazenda" e ele responde "ah, o <em>Continente</em>?". Ele erra o nome, o vendedor acerta o livro. Do outro lado, o <strong>catálogo de papel</strong> não erra nem acerta: se você não disser o título exato na ordem exata, ele não acha.</p>
+
+<p>A busca em texto do MongoDB (aula <a href="text-search.html">Busca em Texto</a>) é o catálogo: lista de palavras, comparação exata, sem tolerância. O <strong>Atlas Search</strong> é o vendedor: além da lista de palavras, ele guarda <em>quase-palavras</em>, sabe que "camizeta" está a duas letras de "camiseta", sabe que "over" é o começo de "oversized" e sabe que uma palavra no título vale mais que no meio de um parágrafo. Quem faz esse trabalho é um programa separado — um motor chamado <strong>Lucene</strong>, o mesmo tipo de motor que o Google e quase toda loja grande usam. Ele fica do lado do banco, lê as mudanças e mantém a própria lista.</p>
+
+<p>A consequência prática é a que mais importa para você, que está começando: <strong>não é o MongoDB que muda, é um componente a mais</strong>. O banco continua sendo o banco; você continua escrevendo JavaScript no <code>mongosh</code> ou no seu programa; o que entra é um estágio novo, o <code>$search</code>, e um índice que se cria pela interface do Atlas. E como é um componente a mais, ele também custa a mais — e é o único pedaço desta aula que não existe na sua máquina.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na livraria</th><th>No MongoDB</th></tr>
+<tr><td>O catálogo de papel, que exige o título exato</td><td>O <code>$text</code>, com a lista de palavras do índice</td></tr>
+<tr><td>O vendedor que entende "aquele do gaúcho"</td><td>O <code>$search</code> do Atlas Search</td></tr>
+<tr><td>A memória do vendedor, sempre atualizada</td><td>O índice de busca, sincronizado com a coleção</td></tr>
+<tr><td>A loja onde ele trabalha</td><td>O cluster do Atlas (fora daqui, na nuvem)</td></tr>
+<tr><td>O tempo que ele leva para aprender o estoque</td><td>O tempo de construir o índice e de sincronizar cada mudança</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Onde ele roda: a mensagem que você vai ver sem Atlas</h2>
+
+<p>Comece pelo teste que dói. O laboratório desta aula é um <code>mongod</code> comum, do mesmo jeito que o da Ana em <code>ana@notebook</code>. Se você mandar um pipeline com <code>$search</code> nele, o servidor responde com uma mensagem longa — e essa mensagem é a coisa mais útil desta seção:</p>
+
+<pre class="file" data-file="atlas.js">db.artigos.aggregate([{ $search: { text: { query: "camiseta", path: "titulo" } } }])</pre>
+
+<pre class="term">loja> db.artigos.aggregate([{ $search: { text: { query: "camiseta", path: "titulo" } } }])
+MongoServerError: Using $search and $vectorSearch aggregation stages requires additional configuration. Please connect to Atlas or an AtlasCLI local deployment to enable.For more information on how to connect, see https://dochub.mongodb.org/core/atlas-cli-deploy-local-reqs.</pre>
+
+<p>Traduzindo por partes: <em>"Usar os estágios de agregação <code>$search</code> e <code>$vectorSearch</code> exige configuração adicional. Conecte-se ao Atlas, ou a uma implantação local feita pelo Atlas CLI, para habilitar."</em> Duas informações importantes escondidas ali:</p>
+
+<ul>
+  <li>o <code>$search</code> <strong>não é um operador de filtro</strong> — é um <em>estágio</em> de agregação, ou seja, vive dentro de um <code>aggregate()</code> e não dentro de um <code>find()</code>;</li>
+  <li>existe um caminho de teste local (uma implantação criada pelo <strong>Atlas CLI</strong>), que sobe o componente de busca junto com o banco. <strong>Não testei esse caminho aqui</strong>, porque ele baixa e roda o motor de busca, e esta máquina não tem esse componente instalado. Se você quiser tentar, o endereço que a mensagem dá é o ponto de partida — e a mensagem é do próprio MongoDB, não minha.</li>
+</ul>
+
+<p>Note também o que a mensagem <strong>não</strong> diz: ela não reclama da sua sintaxe. O pipeline está bem escrito; o que falta é o motor. Isso é típico de recurso de nuvem: o comando é válido, o serviço é que não está ali. Guarde esse formato de mensagem, porque você vai reencontrá-la em toda aula de recurso exclusivo do Atlas.</p>
+
+<div class="note">
+<strong>Ilustrativo: o que muda no Atlas</strong>
+<p>No Atlas, o mesmo pipeline devolve documentos. A diferença é que o Atlas tem, ligado ao cluster, um <strong>nó de busca</strong> — um servidor separado que roda o Lucene e responde ao <code>$search</code>. Sem esse nó, o estágio não tem com quem conversar. É por isso que "criar o índice de busca" e "ligar o nó de busca" são dois passos distintos na interface do Atlas.</p>
+</div>
+
+<hr>
+
+<h2>3. O índice de busca: <code>dynamic</code> ou <code>explicit</code></h2>
+
+<p>Antes de buscar, o Atlas Search precisa de um <strong>índice de busca</strong>, que é diferente do índice do banco. O do banco guarda documentos para achar rápido; o de busca guarda <em>palavras</em> para achar por texto. No Atlas, ele se cria pela interface (a aba <em>Atlas Search</em> da coleção) ou por um comando, e a definição é um documento JSON:</p>
+
+<pre class="file" data-file="indice-busca.json">{
+  "name": "busca_padrao",
+  "definition": {
+    "mappings": { "dynamic": true }
+  }
+}</pre>
+
+<p><code>dynamic: true</code> é o "faça sozinho": o Atlas lê o primeiro documento da coleção, descobre quais campos existem e indexa todos, adivinhando o tipo de cada um (texto vira texto, número vira número, data vira data). É o jeito mais rápido de começar e o que a documentação recomenda para quem está aprendendo. O custo aparece depois: campo que não interessa também entra no índice, e cada campo indexado ocupa espaço e tempo de sincronização — sem falar que o índice passa a mudar sozinho quando alguém inventa um campo novo.</p>
+
+<p>A alternativa é dizer campo por campo o que indexar, com <code>dynamic: false</code>:</p>
+
+<pre class="file" data-file="indice-explicito.json">{
+  "name": "busca_produtos",
+  "definition": {
+    "mappings": {
+      "dynamic": false,
+      "fields": {
+        "titulo":    { "type": "string", "analyzer": "lucene.portuguese" },
+        "descricao": { "type": "string", "analyzer": "lucene.portuguese" },
+        "preco":     { "type": "number" },
+        "data":      { "type": "date" }
+      }
+    }
+  }
+}</pre>
+
+<p>Aqui cada campo tem um <strong>tipo</strong> e, quando é texto, um <strong>analisador</strong> (<em>analyzer</em>): o programa que decide como o texto é quebrado em palavras e reduzido. <code>lucene.portuguese</code> aplica as regras do português (tira plural, tira acento, remove palavras vazias) — é o primo rico do <code>default_language: "portuguese"</code> que você viu na aula anterior. Existem dezenas: <code>standard</code>, <code>simple</code>, <code>whitespace</code>, <code>keyword</code> (o texto inteiro vira uma palavra só) e analisadores por idioma.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Definição</th><th>O que faz</th><th>Quando usar</th></tr>
+<tr><td><code>"dynamic": true</code></td><td>indexa todos os campos, adivinhando o tipo</td><td>protótipo, coleção pequena, não sabe ainda o que buscar</td></tr>
+<tr><td><code>"dynamic": false</code></td><td>indexa só os campos listados em <code>fields</code></td><td>produção: menos espaço, menos surpresa</td></tr>
+<tr><td><code>"type": "string"</code></td><td>campo de texto, quebrado em palavras pelo analisador</td><td>título, descrição, nome</td></tr>
+<tr><td><code>"type": "number"</code></td><td>campo numérico, para filtro e faixa</td><td>preço, estoque, nota</td></tr>
+<tr><td><code>"type": "date"</code></td><td>campo de data, para faixa e ordenação</td><td>data do pedido, publicado em</td></tr>
+<tr><td><code>"analyzer": "lucene.portuguese"</code></td><td>quebra e reduz o texto com regras do português</td><td>conteúdo em português</td></tr>
+<tr><td><code>"analyzer": "lucene.keyword"</code></td><td>o valor inteiro é uma palavra só</td><td>SKU, código de barras, tag exata</td></tr>
+<tr><td><code>"type": "autocomplete"</code></td><td>campo preparado para completar o que se digita</td><td>caixinha de busca com sugestões</td></tr>
+</table>
+</div>
+
+<p>Existe ainda o <strong>índice de busca padrão</strong>, que o Atlas cria sozinho quando você usa <code>$search</code> sem dizer <code>index</code> num cluster novo. Funciona, mas você não sabe o que tem dentro — e "não sei o que tem dentro" é o começo de todo problema de busca que ninguém consegue explicar depois.</p>
+
+<hr>
+
+<h2>4. O estágio <code>$search</code>: a anatomia</h2>
+
+<p>Agora a peça central. Dentro de um <code>aggregate()</code>, o <code>$search</code> ocupa o <strong>primeiro</strong> lugar do pipeline e recebe um objeto com o índice e o operador:</p>
+
+<pre class="file" data-file="vitrine.js">db.produtos.aggregate([
+  {
+    $search: {
+      index: "busca_produtos",
+      text: { query: "camiseta oversized", path: "titulo" }
+    }
+  },
+  { $limit: 5 },
+  { $project: { _id: 0, titulo: 1, preco: 1, score: { $meta: "searchScore" } } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$search</dt><dd>o <strong>estágio de busca</strong>. Só pode ser o primeiro do pipeline — antes dele não pode haver <code>$match</code>, porque é ele que conversa com o motor de busca. Diferente do <code>$text</code>, que era um operador dentro do filtro.</dd>
+  <dt>index</dt><dd>o <strong>nome do índice de busca</strong>, o mesmo <code>"name"</code> que você deu na definição JSON. Se você omitir essa linha, o Atlas usa o índice chamado <code>default</code> — e aí uma busca pode funcionar num ambiente e falhar em outro, porque os índices são por cluster.</dd>
+  <dt>text</dt><dd>o <strong>operador</strong>. Aqui é "procurar estas palavras nestes campos". Existem outros: <code>phrase</code>, <code>autocomplete</code>, <code>wildcard</code>, <code>regex</code>, <code>compound</code>. É o equivalente ao papel que o <code>$search</code> do <code>$text</code> fazia, só que com muito mais opções.</dd>
+  <dt>query</dt><dd>o <strong>texto digitado pelo cliente</strong>. Aceita várias palavras e aplica o analisador nos dois lados — no que está gravado e no que você mandou —, e é aí que mora a tolerância.</dd>
+  <dt>path</dt><dd>qual <strong>campo indexado</strong> deve ser consultado. É uma string (ou uma lista de strings). Errar o nome do campo aqui não dá erro: dá resultado vazio, exatamente como no <code>$text</code>.</dd>
+  <dt>$meta: "searchScore"</dt><dd>a <strong>nota</strong> do resultado. Parente do <code>textScore</code>, mas com nome diferente — e é comum quem vem do <code>$text</code> escrever <code>textScore</code> aqui e receber nulo.</dd>
+</dl>
+
+<p>Repare no que <strong>não</strong> mudou: o resto do pipeline é o mesmo de sempre. <code>$limit</code> (aula <a href="agg-sort-limit.html">$sort, $limit e $skip</a>), <code>$project</code>, <code>$group</code>, <code>$lookup</code> — tudo continua igual, depois do <code>$search</code>. Você aprendeu agregação e ela vale aqui inteira; só o primeiro estágio é novo. Isso é o que torna o Atlas Search barato de aprender para quem já sabe o pipeline.</p>
+
+<hr>
+
+<h2>5. Os operadores que importam</h2>
+
+<p>Dentro do <code>$search</code>, o operador é a chave do objeto. Estes cinco resolvem quase tudo o que uma loja precisa:</p>
+
+<pre class="file" data-file="operadores.js">// 1) text: as palavras, com tolerância do analisador
+{ text: { query: "camiseta algodão", path: ["titulo", "descricao"] } }
+
+// 2) phrase: as palavras juntas, nesta ordem
+{ phrase: { query: "água fria", path: "descricao" } }
+
+// 3) autocomplete: o começo de uma palavra, para a caixinha de sugestão
+{ autocomplete: { query: "cami", path: "titulo" } }
+
+// 4) wildcard: curinga dentro do texto (* e ?)
+{ wildcard: { query: "camis*", path: "titulo", allowAnalyzedField: true } }
+
+// 5) compound: junta várias condições
+{ compound: {
+    must:   [ { text: { query: "camiseta", path: "titulo" } } ],
+    filter: [ { range: { path: "preco", lte: 60 } } ],
+    should: [ { text: { query: "algodão", path: "descricao" } } ]
+} }</pre>
+
+<dl class="anatomy">
+  <dt>compound</dt><dd>o operador que <strong>agrupa</strong> os outros. É o mais usado em produção, porque busca de vitrine nunca é uma condição só.</dd>
+  <dt>must</dt><dd>o que é <strong>obrigatório</strong> e <strong>conta para a nota</strong>. É o "tem de ter" da busca.</dd>
+  <dt>filter</dt><dd>o que é obrigatório mas <strong>não</strong> conta para a nota. É onde entram preço, categoria, estoque — cortar por preço não deve mudar a ordem de quem é mais relevante.</dd>
+  <dt>should</dt><dd>o que é <strong>opcional</strong> e soma pontos. É aí que "algodão" ajuda a subir o produto sem excluir os outros de algodão nenhum.</dd>
+  <dt>mustNot</dt><dd>o que <strong>exclui</strong>. Equivale ao sinal de menos do <code>$text</code>, com nome mais claro.</dd>
+  <dt>minimumShouldMatch</dt><dd>quantas condições de <code>should</code>, no mínimo, precisam valer. Com 3 opções e mínimo 1, o produto aparece se acertar ao menos uma.</dd>
+</dl>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>Pergunta que responde</th><th>Exemplo de uso na loja</th></tr>
+<tr><td><code>text</code></td><td>quais documentos têm estas palavras?</td><td>busca principal da caixinha</td></tr>
+<tr><td><code>phrase</code></td><td>quais têm esta expressão inteira?</td><td>"camiseta oversized" como nome de modelo</td></tr>
+<tr><td><code>autocomplete</code></td><td>quais começam com isto?</td><td>sugestões enquanto a pessoa digita</td></tr>
+<tr><td><code>wildcard</code></td><td>quais casam com este padrão com <code>*</code>?</td><td>SKU <code>CAM-*</code>, código de produto</td></tr>
+<tr><td><code>regex</code></td><td>quais casam com esta expressão regular?</td><td>caso raro em que o padrão é complexo</td></tr>
+<tr><td><code>range</code></td><td>quais estão entre dois valores?</td><td>preço de 40 a 80</td></tr>
+<tr><td><code>near</code></td><td>quais estão perto de um ponto?</td><td>"lojas a menos de 5 km"</td></tr>
+<tr><td><code>equals</code></td><td>qual tem exatamente este valor?</td><td>categoria <code>"roupa"</code>, campo booleano</td></tr>
+<tr><td><code>compound</code></td><td>quais combinam as anteriores?</td><td>a busca de verdade, com filtro e reforço</td></tr>
+<tr><td><code>moreLikeThis</code></td><td>quais são parecidos com este documento?</td><td>"produtos semelhantes a este"</td></tr>
+<tr><td><code>facet</code></td><td>quais valores existem e quantos são?</td><td>os filtros laterais com contagem</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. Fuzzy: o cliente que digita errado</h2>
+
+<p>Volte aos termos do relatório da Ana: "camizeta". O que o MongoDB comum faz com isso? Testei as duas ferramentas que você já conhece, no laboratório:</p>
+
+<pre class="file" data-file="erro-digitacao.js">db.artigos.find({ titulo: { $regex: "camizeta", $options: "i" } }, { titulo: 1, _id: 0 })
+db.artigos.find({ $text: { $search: "camizeta" } }, { titulo: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.artigos.find({ titulo: { $regex: "camizeta", $options: "i" } }, { titulo: 1, _id: 0 })
+[ ]
+loja> db.artigos.find({ $text: { $search: "camizeta" } }, { titulo: 1, _id: 0 })
+[ ]</pre>
+
+<p>Vazio nos dois. O <code>$regex</code> procura a sequência de letras exata; o <code>$text</code> procura a palavra no índice, e "camizeta" não está lá. Para o banco comum, a cliente digitou uma palavra que não existe. Para o Atlas Search, ela digitou "camiseta" com dois erros, e o operador que resolve isso é o <code>fuzzy</code>:</p>
+
+<pre class="file" data-file="fuzzy.js">{ text: {
+    query: "camizeta",
+    path: "titulo",
+    fuzzy: { maxEdits: 2, prefixLength: 1 }
+} }</pre>
+
+<p><code>maxEdits</code> é quantas letras podem estar erradas, faltando ou sobrando. <code>2</code> cobre "camizeta" (troca de s por z e falta de s). <code>prefixLength</code> é quantas letras do começo precisam estar certas — com <code>1</code>, a primeira letra tem de bater. Esse número é uma decisão de negócio, não de informática: quanto mais tolerante, mais resultado aparece e mais lixo entra. Comece com <code>maxEdits: 1</code> e aumente só se o relatório de buscas vazias continuar alto.</p>
+
+<div class="warning">
+<strong>Fuzzy tem preço</strong>
+<p>Comparar cada palavra com todas as variantes possíveis é caro. <code>maxEdits: 2</code> numa base grande pode custar dez vezes mais que uma busca normal. O <code>prefixLength</code> existe justamente para baratear: ele corta o trabalho antes de começar. E nunca use fuzzy em campo de código de produto — <code>AB-123</code> com uma letra de tolerância acha <code>AB-124</code>, que é outro produto.</p>
+</div>
+
+<hr>
+
+<h2>7. Autocomplete: o começo da palavra</h2>
+
+<p>"camiseta over" — o cliente parou de digitar no meio. No MongoDB comum, o jeito de achar o começo de uma palavra é o <code>$regex</code> <strong>ancorado</strong> no início, com <code>^</code>. A âncora não é detalhe: sem ela, o servidor lê cada documento; com ela, ele pode usar índice. Veja a diferença de comportamento no laboratório:</p>
+
+<pre class="file" data-file="prefixo.js">db.artigos.find({ titulo: { $regex: "^Ca", $options: "i" } }, { titulo: 1, _id: 0 })
+db.artigos.find({ titulo: { $regex: "ca", $options: "i" } }, { titulo: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.artigos.find({ titulo: { $regex: "^Ca", $options: "i" } }, { titulo: 1, _id: 0 })
+[
+  { titulo: 'Camiseta de algodão: como lavar' },
+  { titulo: 'Camiseta oversized masculina' }
+]
+loja> db.artigos.find({ titulo: { $regex: "ca", $options: "i" } }, { titulo: 1, _id: 0 })
+[
+  { titulo: 'Camiseta de algodão: como lavar' },
+  { titulo: 'Camiseta oversized masculina' }
+]</pre>
+
+<p>Nesta coleção, o resultado é o mesmo — os dois títulos começam com "Ca". A diferença está no <em>caminho</em>: na primeira, o servidor pode usar o índice do campo e parar cedo; na segunda, ele varre tudo. Numa coleção de mil produtos, é a diferença entre responder enquanto a pessoa digita e responder depois que ela desistiu.</p>
+
+<p>O Atlas Search faz o mesmo com o operador <code>autocomplete</code>, mas sem <code>$regex</code> e com um truque próprio: o campo é indexado como <strong>n-gramas de borda</strong> (<em>edge n-grams</em>) — pedaços do começo da palavra, tipo <code>c</code>, <code>ca</code>, <code>cam</code>, <code>cami</code>, <code>camis</code>. Buscar "cami" vira uma consulta direta a um desses pedaços, não uma comparação letra por letra. É mais rápido e mais previsível, e cobra o preço no tamanho do índice: cada palavra gera vários pedaços.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Quero…</th><th>No MongoDB comum</th><th>No Atlas Search</th></tr>
+<tr><td>palavra inteira, com plural e acento</td><td><code>$text</code></td><td><code>text</code></td></tr>
+<tr><td>começo de palavra (sugestão)</td><td><code>$regex</code> com <code>^</code></td><td><code>autocomplete</code></td></tr>
+<tr><td>pedaço no meio da palavra</td><td><code>$regex</code> sem âncora (lento)</td><td><code>wildcard</code> ou <code>regex</code></td></tr>
+<tr><td>erro de digitação</td><td>não tem</td><td><code>fuzzy: { maxEdits: 1 }</code></td></tr>
+<tr><td>as palavras juntas, nesta ordem</td><td><code>"\"frase\""</code> no <code>$search</code></td><td><code>phrase</code></td></tr>
+<tr><td>reforçar o título e filtrar preço</td><td>só ordenando por <code>textScore</code></td><td><code>compound</code> com <code>must</code> e <code>filter</code></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:nome: 'Camiseta' semerro">
+<p class="try-task"><strong>Missão:</strong> no simulador não há <code>$search</code>, mas dá para treinar a ideia do <code>wildcard</code>: procurar um <strong>pedaço</strong> do nome, sem ligar para maiúscula. Na coleção <code>produtos</code>, traga o produto cujo nome contém <code>cam</code>, usando <code>$regex</code> com a opção <code>"i"</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ nome: "cam" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({ nome: { $regex: "cam", $options: "i" } })</pre>
+</div>
+
+<hr>
+
+<h2>8. O que o cliente vê: destaque e nota</h2>
+
+<p>Busca boa não é só achar: é <strong>mostrar por que achou</strong>. No Atlas Search, o estágio <code>$search</code> tem uma opção <code>highlight</code> que devolve, junto com o documento, os trechos com as palavras encontradas marcadas — é o negrito amarelo da vitrine:</p>
+
+<pre class="file" data-file="destaque.js">db.produtos.aggregate([
+  {
+    $search: {
+      index: "busca_produtos",
+      text: { query: "algodão", path: "descricao" },
+      highlight: { path: "descricao" }
+    }
+  },
+  { $limit: 3 },
+  { $project: { titulo: 1, destaques: { $meta: "searchHighlights" } } }
+])</pre>
+
+<p>O resultado traz um campo extra, <code>destaques</code>, com a lista de trechos e as posições das palavras que casaram. Você não recebe HTML pronto — recebe as posições, e o seu site decide se pinta de amarelo, de verde ou de nada. Isso é proposital: o banco não sabe do seu CSS.</p>
+
+<p>A <strong>nota</strong> é o outro pedaço visível, e no Atlas Search você pode influenciá-la. No <code>compound</code>, cada <code>must</code> e cada <code>should</code> tem um <code>score</code> com <code>boost</code>: multiplicar a nota de uma condição faz o resultado que a cumpre subir:</p>
+
+<pre class="file" data-file="boost.js">{ compound: {
+    must: [ { text: { query: "camiseta", path: "titulo" } } ],
+    should: [
+      { text: { query: "algodão", path: "descricao", score: { boost: { value: 3 } } } },
+      { text: { query: "promoção", path: "tags",   score: { boost: { value: 1 } } } }
+    ]
+} }</pre>
+
+<p>"Algodão" vale três vezes mais que "promoção" na hora de ordenar. Compare com o que você tinha no <code>$text</code>: lá o peso era fixo por campo (<code>weights</code>), decidido na criação do índice; aqui o peso é <strong>por consulta</strong> — você pode mudar a cada busca, conforme a campanha do mês. Essa flexibilidade é uma das razões de o Atlas Search existir.</p>
+
+<hr>
+
+<h2>9. Testando sem Atlas: o que dá para treinar hoje</h2>
+
+<p>Seria injusto terminar a aula sem mostrar o que você <em>pode</em> rodar agora, na sua máquina, e que já prepara o terreno. Três coisas treinam a cabeça certa:</p>
+
+<p><strong>1. O pipeline depois do <code>$search</code> é o mesmo.</strong> Tudo o que vem depois — <code>$limit</code>, <code>$project</code>, <code>$sort</code> — roda no seu MongoDB comum. Aqui, um pipeline equivalente ao da seção 4, mas usando <code>$text</code> no lugar do <code>$search</code>, com a nota arredondada:</p>
+
+<pre class="file" data-file="ensaio.js">db.artigos.aggregate([
+  { $match: { $text: { $search: "camiseta" } } },
+  { $addFields: { score: { $meta: "textScore" } } },
+  { $sort: { score: -1 } },
+  { $limit: 2 },
+  { $project: { _id: 0, titulo: 1, score: { $round: ["$score", 2] } } }
+])</pre>
+
+<pre class="term">loja> db.artigos.aggregate([
+...   { $match: { $text: { $search: "camiseta" } } },
+...   { $addFields: { score: { $meta: "textScore" } } },
+...   { $sort: { score: -1 } },
+...   { $limit: 2 },
+...   { $project: { _id: 0, titulo: 1, score: { $round: ["$score", 2] } } }
+... ])
+[
+  { titulo: 'Camiseta oversized masculina', score: 0.67 },
+  { titulo: 'Camiseta de algodão: como lavar', score: 0.67 }
+]</pre>
+
+<p>Saída real, colhida no laboratório. Trocar a primeira linha por um <code>$search</code> é literalmente tudo o que muda quando você migrar — o <code>$addFields</code> com <code>$meta: "textScore"</code> vira <code>$meta: "searchScore"</code> e o <code>$match</code> sai. O resto fica igual, e você já sabe escrever o resto.</p>
+
+<p><strong>2. O prefixo ancorado.</strong> Já viu na seção 7: <code>$regex</code> com <code>^</code> é o primo pobre do <code>autocomplete</code>, e serve para validar a ideia antes de pagar por um cluster.</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Caneca' semerro">
+<p class="try-task"><strong>Missão:</strong> a vitrine mostra 4 produtos por página, e o <code>$search</code> não muda a paginação: depois dele vem <code>$skip</code> e <code>$limit</code>. No simulador, ordene os produtos do mais caro para o mais barato, mostre só <code>nome</code> e traga a <strong>segunda</strong> linha da lista (a página 2 de 1 item). Hoje o código abaixo traz a primeira.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({}, { _id: 0, nome: 1 }).sort({ preco: -1 }).limit(1)</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({}, { _id: 0, nome: 1 }).sort({ preco: -1 }).skip(1).limit(1)</pre>
+</div>
+
+<p><strong>3. O <code>$regex</code> que ignora acento.</strong> Se o requisito do cliente é só "achar sem acento", uma expressão com classes de caracteres resolve sem Atlas nenhum — mais feio de escrever, mas zero de custo:</p>
+
+<pre class="file" data-file="acento.js">db.artigos.find({ titulo: { $regex: "algod[aã]o", $options: "i" } }, { titulo: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.artigos.find({ titulo: { $regex: "algod[aã]o", $options: "i" } }, { titulo: 1, _id: 0 })
+[ { titulo: 'Camiseta de algodão: como lavar' } ]</pre>
+
+<p>Funciona, e é o que muita gente faz antes de migrar. O problema é que você vai precisar de uma dessas para cada letra acentuada, e a expressão vira um monstro ilegível. A regra honesta: <strong>use <code>$regex</code> até doer; quando doer, o Atlas Search é o próximo passo</strong>.</p>
+
+<hr>
+
+<h2>10. Quanto custa e quando vale</h2>
+
+<p>O Atlas Search não vem de graça, e o custo não é do tamanho do banco: é do <strong>nó de busca</strong>, um servidor separado que você liga e paga por hora. O plano gratuito do Atlas (<code>M0</code>) permite criar índices de busca para <em>testar</em>, com limites de tamanho e de uso — é o suficiente para esta aula e para o protótipo da Ana, não para a loja em festa de Natal. Em produção, o nó de busca é escolhido por tamanho (memória), e o índice tem de caber nele; se não couber, a busca começa a falhar e o log diz que o índice não está pronto.</p>
+
+<p>Então a pergunta certa não é "é melhor?", é <strong>"eu preciso disto agora?"</strong>. Uma tabela para decidir sem drama:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação da loja</th><th>Ferramenta</th><th>Por quê</th></tr>
+<tr><td>Menos de 1.000 produtos, busca por nome exato</td><td><code>find({ nome: ... })</code> ou <code>$text</code></td><td>Não há problema a resolver ainda</td></tr>
+<tr><td>Busca por palavra com plural e acento, sem erro de digitação</td><td><code>$text</code></td><td>Resolve, sem custo extra, no mesmo servidor</td></tr>
+<tr><td>Cliente digita errado e vai embora (o caso da Ana)</td><td>Atlas Search com <code>fuzzy</code></td><td>É o único que tolera erro de digitação</td></tr>
+<tr><td>Caixinha com sugestões enquanto digita</td><td><code>autocomplete</code></td><td>Feito para isso, e sem `$regex` lento</td></tr>
+<tr><td>Vitrine com filtros laterais e contagem</td><td><code>facet</code> + <code>compound</code></td><td>Conta os valores e filtra numa passada só</td></tr>
+<tr><td>Busca em 5 idiomas no mesmo catálogo</td><td>analisadores por campo</td><td>Cada campo com o analisador do seu idioma</td></tr>
+<tr><td>Precisa rodar no seu servidor, offline, sem nuvem</td><td><code>$text</code> (o Search não vai)</td><td>Atlas Search é serviço de nuvem, ponto</td></tr>
+</table>
+</div>
+
+<p>E um alerta de arquitetura, que vale mais que qualquer tabela: <strong>o índice de busca é uma cópia</strong>. Ele não substitui a coleção; ele é alimentado por ela e fica atrás por alguns milissegundos. Um produto recém-cadastrado pode não aparecer na busca imediatamente. Se o seu negócio exige "cadastrou, achou", você vai precisar mostrar o resultado da busca <em>e</em> uma linha do tipo "acabamos de cadastrar isto" — ou aceitar o atraso e avisar o usuário. Nenhuma ferramenta de busca do mundo resolve isso sem contar essa verdade ao cliente.</p>
+
+<hr>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Três erros reais, colhidos no <code>mongosh</code> contra o MongoDB 8.0.4 sem Atlas. Os dois primeiros são de <strong>sintaxe</strong> — o servidor recusa antes de procurar o motor de busca. O terceiro é o que mais aparece em forum: alguém tentando ver o índice de busca pelo <code>mongosh</code> comum.</p>
+
+<div class="cenario">
+<strong>Erro 1 — usar <code>$search</code> dentro de um <code>find()</code></strong>
+<p>É o tropeço número um de quem leu a aula por cima: o <code>$search</code> não é operador de filtro, é estágio de agregação. No <code>find()</code>, o MongoDB reclama de operador desconhecido:</p>
+<pre class="file" data-file="errado1.js">db.artigos.find({ $search: { text: { query: "camiseta" } } })</pre>
+<pre class="out">MongoServerError: unknown top level operator: $search. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.</pre>
+<p><em>"Operador desconhecido no nível de cima: $search."</em> A parte seguinte é uma dica genérica do MongoDB para quem começou o nome de um campo com cifrão. A correção é mudar de método: <code>db.artigos.aggregate([{ $search: … }])</code>, com o estágio no começo do pipeline.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — a maiúscula no nome do estágio</strong>
+<p>Estágio de agregação é <strong>sensível à caixa</strong>: <code>$search</code> e <code>$Search</code> não são a mesma coisa.</p>
+<pre class="file" data-file="errado2.js">db.artigos.aggregate([{ $Search: { text: { query: "camiseta" } } }])</pre>
+<pre class="out">MongoServerError: Unrecognized pipeline stage name: '$Search'</pre>
+<p><em>"Nome de estágio não reconhecido: '$Search'"</em>. A mensagem é honesta e direta — se o nome do estágio está errado, ele não existe. E note a armadilha: a mensagem fala de <strong>estágio desconhecido</strong>, não de Atlas. Um <code>$Search</code> com maiúscula falha até no Atlas, porque o problema é a grafia, não o serviço. Copie os nomes exatamente como estão na documentação.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — querer ver o índice de busca pelo <code>mongosh</code> comum</strong>
+<p>Você criou o índice no Atlas e quer conferir se está lá, então usa o comando de listagem de índices de busca. Sem Atlas, a resposta é a mesma família de mensagem da seção 2, agora citando os <em>comandos</em> de banco:</p>
+<pre class="file" data-file="errado3.js">db.artigos.aggregate([{ $listSearchIndexes: {} }])</pre>
+<pre class="out">MongoServerError: Using Atlas Search Database Commands and the $listSearchIndexes aggregation stage requires additional configuration. Please connect to Atlas or an AtlasCLI local deployment to enable. For more information on how to connect, see https://dochub.mongodb.org/core/atlas-cli-deploy-local-reqs.</pre>
+<p><em>"Usar os comandos de banco do Atlas Search e o estágio $listSearchIndexes exige configuração adicional."</em> Ou seja: nem a busca nem a <strong>lista de índices de busca</strong> existem no <code>mongod</code> comum. A conferência do índice é feita no painel do Atlas (aba <em>Atlas Search</em> da coleção, onde aparece o status <em>Building</em> ou <em>Ready</em>) — e é bom saber disso antes de perder uma tarde procurando um comando que não vai existir na sua máquina.</p>
+</div>
+
+<p>Sobra um quarto caso, que já apareceu na seção 6 e não dá erro: <strong>buscar "camizeta"</strong> devolve <code>[ ]</code> e a tela fica limpa. É o pior dos quatro, porque parece que a loja está vazia. Se você não pode pagar o Atlas Search ainda, a defesa é ter um plano B explícito na interface: quando a busca volta vazia, ofereça as categorias e os produtos mais vendidos. Isso não é gambiarra — é o mínimo que o cliente espera de uma loja.</p>
+
+<hr>
+
+<h2>12. Referência rápida do <code>$search</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Peça</th><th>O que faz</th><th>Onde vive</th></tr>
+<tr><td><code>$search</code></td><td>o estágio de busca</td><td>primeiro estágio do <code>aggregate()</code></td></tr>
+<tr><td><code>index: "nome"</code></td><td>qual índice de busca usar</td><td>dentro do <code>$search</code></td></tr>
+<tr><td><code>text</code></td><td>palavras, com tolerância do analisador</td><td>operador</td></tr>
+<tr><td><code>phrase</code></td><td>expressão inteira, na ordem</td><td>operador</td></tr>
+<tr><td><code>autocomplete</code></td><td>começo de palavra, para sugestão</td><td>operador</td></tr>
+<tr><td><code>wildcard</code></td><td>padrão com <code>*</code> e <code>?</code></td><td>operador</td></tr>
+<tr><td><code>fuzzy</code></td><td>tolera erro de digitação (<code>maxEdits</code>)</td><td>opção do <code>text</code></td></tr>
+<tr><td><code>compound</code></td><td>junta condições (<code>must</code>, <code>should</code>, <code>filter</code>)</td><td>operador</td></tr>
+<tr><td><code>score: { boost: { value: n } }</code></td><td>multiplica a nota de uma condição</td><td>dentro de <code>compound</code></td></tr>
+<tr><td><code>highlight</code></td><td>devolve os trechos encontrados</td><td>opção do <code>$search</code></td></tr>
+<tr><td><code>$meta: "searchScore"</code></td><td>a nota do resultado</td><td>na projeção</td></tr>
+<tr><td><code>$meta: "searchHighlights"</code></td><td>os trechos marcados</td><td>na projeção</td></tr>
+<tr><td><code>dynamic: true</code></td><td>indexa todos os campos sozinho</td><td>definição do índice</td></tr>
+<tr><td><code>dynamic: false</code> + <code>fields</code></td><td>indexa só o que você listar</td><td>definição do índice</td></tr>
+<tr><td><code>mongosh</code> em servidor comum</td><td>o <code>$search</code> não existe: erro de configuração</td><td>toda máquina sem Atlas</td></tr>
+</table>
+</div>
+
+<div class="note">
+<strong>Como levar esta aula para o Atlas sem susto</strong>
+<p>Crie um cluster <code>M0</code> (gratuito), suba a coleção com <code>insertMany()</code>, crie o índice com <code>dynamic: true</code>, espere o status ficar <em>ready</em> (leva de segundos a alguns minutos) e rode o pipeline da seção 4 na aba de agregação. Só depois de ver o resultado com os seus olhos troque para <code>dynamic: false</code> e escolha os campos — assim, quando a busca parar de achar algo, você saberá que foi você que tirou o campo do índice, e não um mistério.</p>
+</div>
+
+<div class="trymongosh" data-goal="cmd:aggregate outre:nome: 'Caneca', peso: 2 semerro">
+<p class="try-task"><strong>Missão:</strong> o <code>boost</code> do Atlas Search muda a nota de cada condição. No simulador, treine a mesma ideia com <code>$addFields</code> e <code>$cond</code>: monte um pipeline que dá <code>peso: 2</code> aos produtos da categoria <code>"casa"</code> e <code>peso: 1</code> aos outros, ordena pelo peso (do maior para o menor) e mostra só <code>nome</code> e <code>peso</code>. A saída tem de trazer a Caneca com <code>peso: 2</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ categoria: "casa" }, { _id: 0, nome: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([
+  { $addFields: { peso: { $cond: [{ $eq: ["$categoria", "casa"] }, 2, 1] } } },
+  { $sort: { peso: -1 } },
+  { $project: { nome: 1, peso: 1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Onde o <code>$search</code> do Atlas Search pode aparecer?</p><label><input type="radio" name="q1"> dentro de um <code>find()</code>, como filtro</label><label><input type="radio" name="q1"> em qualquer posição do pipeline</label><label><input type="radio" name="q1"> como <strong>primeiro</strong> estágio de um <code>aggregate()</code></label><label><input type="radio" name="q1"> dentro de um <code>updateOne()</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Qual operador faz "camizeta" achar "camiseta"?</p><label><input type="radio" name="q2"> <code>phrase</code></label><label><input type="radio" name="q2"> <code>text</code> com <code>fuzzy: { maxEdits: 2 }</code></label><label><input type="radio" name="q2"> <code>autocomplete</code></label><label><input type="radio" name="q2"> <code>$regex</code> sem âncora</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. No <code>compound</code>, qual a diferença entre <code>filter</code> e <code>must</code>?</p><label><input type="radio" name="q3"> os dois são obrigatórios, mas <code>filter</code> não conta para a nota</label><label><input type="radio" name="q3"> <code>filter</code> é opcional e <code>must</code> é obrigatório</label><label><input type="radio" name="q3"> <code>filter</code> só aceita número</label><label><input type="radio" name="q3"> não há diferença nenhuma</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.aggregate([ { <input data-answer="$search">: { index: "busca_produtos", text: { query: "camiseta", path: "titulo", fuzzy: { maxEdits: <input data-answer="2"> } } } }, { $limit: 5 } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Atlas Search é um <strong>motor de busca (Lucene)</strong> ao lado do banco, e só existe no <strong>Atlas</strong> (ou numa implantação local feita pelo Atlas CLI, que não testamos aqui).</li>
+  <li>Fora do Atlas, o <code>$search</code> responde: <em>Using $search and $vectorSearch aggregation stages requires additional configuration…</em></li>
+  <li>Ele <strong>não é operador de filtro</strong>: é o primeiro estágio do <code>aggregate()</code>.</li>
+  <li>O índice de busca é outro índice, com <code>dynamic: true</code> (faz sozinho) ou <code>dynamic: false</code> (campo por campo, com analisador).</li>
+  <li>Anatomia: <code>{ $search: { index, text: { query, path } } }</code>; a nota é <code>$meta: "searchScore"</code>.</li>
+  <li><code>compound</code> junta tudo: <code>must</code> (obrigatório e pontua), <code>filter</code> (obrigatório, não pontua), <code>should</code> (opcional e pontua), <code>mustNot</code> (exclui).</li>
+  <li><code>fuzzy</code> resolve erro de digitação — e é o que <code>$regex</code> e <code>$text</code> <strong>não</strong> fazem: os dois devolvem <code>[ ]</code> para "camizeta".</li>
+  <li><code>autocomplete</code> completa o começo da palavra; sem Atlas, o parente pobre é <code>$regex</code> com <code>^</code>.</li>
+  <li>Treine o que der hoje: o pipeline depois do <code>$search</code> é o mesmo que você já sabe, e o <code>$text</code> cobre a maior parte dos casos.</li>
+  <li>Custa um nó de busca separado, e o índice é uma <strong>cópia</strong> que atrasa alguns milissegundos.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
