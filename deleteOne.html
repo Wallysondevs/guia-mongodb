@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB deleteOne() — apagar um documento | Guia MongoDB</title>
+<meta name="description" content="O deleteOne() do MongoDB do zero: apagar um documento pelo filtro, entender deletedCount, o perigo do filtro vazio, findOneAndDelete e os erros reais traduzidos.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">deleteOne()</span></h1>
+
+<p class="intro">O <strong>Bruno</strong> pediu para sair da lista de e-mails da lojinha, e a <strong>Ana</strong> precisa tirar a ficha dele da gaveta. Não é "marcar como inativo": é apagar. No MongoDB, apagar um documento é trabalho do <code>deleteOne()</code> (<em>delete</em> = remover, <em>one</em> = um). O comando é curto — um filtro e pronto — e devolve uma resposta ainda mais curta, com um único número. É essa simplicidade que engana: não há lixeira, não há desfazer, e um filtro mal escrito apaga a ficha errada com a maior tranquilidade.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>deleteOne()</code> faz e o que ele <strong>não</strong> faz (não é o mesmo que <code>$unset</code>).</li>
+  <li>A anatomia do comando, com o filtro como único argumento obrigatório.</li>
+  <li>Como apagar um documento identificado pelo nome e conferir o resultado.</li>
+  <li>Por que só <strong>um</strong> documento sai, mesmo quando o filtro casa com vários.</li>
+  <li>Como ler <code>deletedCount</code> — e por que 0 não é erro.</li>
+  <li>O perigo do filtro vazio <code>{}</code>, que apaga o primeiro que encontrar.</li>
+  <li>Como apagar e ver o que saiu, com <code>findOneAndDelete()</code>.</li>
+  <li>A diferença entre apagar o documento e remover um campo.</li>
+  <li>Os três erros reais: comando sem argumento, filtro em texto e operador inexistente.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>), pelo <code>mongosh</code>. Cada exemplo parte do banco padrão do guia. As caixas "Experimente" rodam o mesmo banco num simulador do navegador.</p>
+
+<hr>
+
+<h2>1. A ideia: a ficha que sai da gaveta</h2>
+
+<p>No fichário, remover não é riscar: é tirar a ficha e jogar no cesto. Quem abre a gaveta depois não encontra nem a ficha nem o risco — simplesmente não há mais nada ali. E o cesto, num banco de dados, <strong>não tem volta</strong>: não existe "restaurar" a não ser que você tenha uma cópia (backup) ou tenha guardado o documento em outro lugar antes.</p>
+
+<p>A diferença em relação ao <code>$unset</code> é de tamanho: o <code>$unset</code> arranca uma etiqueta e deixa a ficha; o <code>deleteOne()</code> leva a ficha inteira. Já a diferença em relação ao <code>updateOne()</code> com um campo <code>ativo: false</code> é de filosofia: apagar é definitivo, desativar é reversível. Muitas lojas preferem desativar, para manter o histórico de compras ligado ao cliente.</p>
+
+<p>Na dúvida, faça a pergunta da Ana: "daqui a seis meses, alguém vai querer saber que esta pessoa existiu?". Se a resposta for sim, o caminho é marcar como inativo, não apagar. Se for não — um teste, um cadastro duplicado, um e-mail que voltou — apagar é o certo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>Tirar a ficha da gaveta e jogar no cesto</td><td><code>deleteOne()</code></td></tr>
+<tr><td>Arrancar só a etiqueta "vip"</td><td><code>$unset</code> (aula <a href="op-unset.html">$unset</a>)</td></tr>
+<tr><td>Escrever "não usar mais" na ficha</td><td><code>$set: { ativo: false }</code></td></tr>
+<tr><td>Esvaziar a gaveta inteira</td><td><code>deleteMany({})</code> (aula <a href="deleteMany.html">deleteMany()</a>)</td></tr>
+<tr><td>"tirei uma ficha"</td><td><code>{ acknowledged: true, deletedCount: 1 }</code></td></tr>
+</table>
+</div>
+
+<div class="warning">
+<strong>Não existe desfazer</strong>
+<p>Nem <kbd>Ctrl</kbd>+<kbd>Z</kbd>, nem "lixeira", nem lixeira com prazo. Um documento apagado só volta de um backup (aulas de <code>mongodump</code> e <code>mongorestore</code>, no nível 2). Antes de apagar em produção, leia a ficha e guarde uma cópia.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do <code>deleteOne()</code></h2>
+
+<pre class="file" data-file="apagar-bruno.js">db.usuarios.deleteOne({ nome: "Bruno" })</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco atual, <code>loja</code>. O comando só enxerga as coleções desse banco.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) de onde a ficha vai sair. Nome errado aqui não dá erro: o comando "não acha nada" e devolve <code>deletedCount: 0</code>.</dd>
+  <dt>.deleteOne</dt><dd>o método de remoção de <strong>um</strong> documento. O "One" é uma proteção: no máximo uma ficha sai por chamada.</dd>
+  <dt>( … )</dt><dd>os parênteses recebem o <strong>filtro</strong>, que é o único argumento obrigatório. Não existe "lista de campos" aqui: ou o documento sai inteiro, ou fica.</dd>
+  <dt>{ nome: "Bruno" }</dt><dd>o <strong>filtro</strong>: qual ficha. Igual ao do <code>find()</code> — campo, dois-pontos, valor. Se casar com vários, só o primeiro é removido.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.deleteOne({ nome: "Bruno" })
+{ acknowledged: true, deletedCount: 1 }
+loja> db.usuarios.find()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>A resposta é uma linha: <code>{ acknowledged: true, deletedCount: 1 }</code>. <code>deletedCount</code> é quantos documentos foram removidos — 1, porque o filtro apontava um. Compare com o recibo do <code>updateOne()</code>, que tinha cinco campos: apagar é mais simples porque não há nada para devolver.</p>
+
+<p>Note o que <strong>não</strong> aparece na resposta: o documento que foi apagado. Se você quer vê-lo, precisa ler <em>antes</em> de apagar — ou usar o <code>findOneAndDelete()</code> da seção 6.</p>
+
+<hr>
+
+<h2>3. Só o primeiro: o filtro que casa com vários</h2>
+
+<p>É o mesmo comportamento do <code>updateOne()</code>, com uma consequência mais dramática. O filtro <code>{ cidade: "São Paulo" }</code> casa com Ana e Carla; o comando apaga <strong>uma</strong> delas — a primeira na ordem de armazenamento — e deixa a outra.</p>
+
+<pre class="file" data-file="um-paulista.js">db.usuarios.deleteOne({ cidade: "São Paulo" })</pre>
+
+<pre class="term">loja> db.usuarios.deleteOne({ cidade: "São Paulo" })
+{ acknowledged: true, deletedCount: 1 }
+loja> db.usuarios.find()
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja> db.usuarios.countDocuments({ cidade: "São Paulo" })
+1</pre>
+
+<p>A Ana saiu; a Carla ficou. A contagem final prova: sobrou uma paulista. Isso é o que mais assusta em quem vem de planilha — a impressão é que o comando "escolheu" quem apagar. Ele não escolhe: ele segue a ordem natural da coleção, que na prática é a ordem de inserção. Sem um índice, não há garantia de qual documento vem primeiro; com um filtro que casa com vários, o resultado é imprevisível.</p>
+
+<p>A conclusão prática é dura e simples: <strong>o filtro de um <code>deleteOne()</code> deve apontar para um documento só</strong>. Use o <code>_id</code> quando puder, ou um campo único (e-mail, CPF, código). Se o filtro casa com mais de um, você está usando o comando errado — ou precisa de um critério mais específico.</p>
+
+<p>O jeito mais seguro de apagar é em dois passos: primeiro <code>findOne(filtro)</code> para ver <em>quem</em> é, depois <code>deleteOne({ _id: doc._id })</code>. O <code>_id</code> nunca casa com dois documentos, então não há surpresa sobre quem saiu. Custa uma consulta a mais e salva o dia de quem trabalha com dados de cliente. Um filtro por nome parece inocente até o dia em que existem duas Marias.</p>
+
+<div class="trymongosh" data-goal="outre:'Carla' cmd:deleteOne.{1,40}Bruno semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo apaga a Carla. Faça ele apagar o <strong>Bruno</strong>, de modo que a lista final mostre a Carla, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.deleteOne({ nome: "Carla" })
+db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.deleteOne({ nome: "Bruno" })
+db.usuarios.find()</pre>
+</div>
+
+<hr>
+
+<h2>4. <code>deletedCount</code>: o único número da resposta</h2>
+
+<p>O <code>deleteOne()</code> responde com dois campos e nada mais. <code>acknowledged</code> é a confirmação do servidor; <code>deletedCount</code> é quantos documentos saíram. Como o comando apaga no máximo um, esse número só pode ser <strong>0</strong> ou <strong>1</strong>.</p>
+
+<p>Zero quer dizer que o filtro não achou ninguém — e <strong>não é erro</strong>. Nome com acento diferente, coleção digitada no singular, cidade que ninguém tem: todos produzem o mesmo <code>deletedCount: 0</code>, com a maior tranquilidade.</p>
+
+<pre class="file" data-file="ninguem.js">db.usuarios.deleteOne({ nome: "Zeca" })</pre>
+
+<pre class="term">loja> db.usuarios.deleteOne({ nome: "Zeca" })
+{ acknowledged: true, deletedCount: 0 }
+loja> db.usuarios.countDocuments()
+3</pre>
+
+<p>Três documentos antes, três depois. Para a Ana, isso é um alívio quando ela erra o nome; é um problema quando ela <em>acha</em> que apagou e não apagou. O hábito certo é sempre conferir o número: um script de limpeza que roda quinze <code>deleteOne()</code> e não olha os <code>deletedCount</code> pode estar apagando nada há semanas.</p>
+
+<p>O caso da coleção inexistente é igual: apagar de uma coleção que não existe devolve <code>deletedCount: 0</code>, sem criar a coleção e sem erro.</p>
+
+<pre class="term">loja> db.clientes.deleteOne({ nome: "Ana" })
+{ acknowledged: true, deletedCount: 0 }
+loja> show collections
+pedidos
+produtos
+usuarios</pre>
+
+<p>Repare no <code>show collections</code>: a coleção <code>clientes</code> não foi criada pelo comando. No MongoDB, uma coleção só nasce quando recebe o primeiro documento — uma remoção em coleção vazia não deixa rastro.</p>
+
+<p>Junte as duas coisas e você tem a regra de leitura do <code>deletedCount</code>: ele responde "quantos saíram", não "por que não saiu nenhum". Se veio zero, o problema está no filtro (campo errado, valor com acento diferente, tipo diferente) ou no nome da coleção. O caminho é investigar com <code>find()</code> usando exatamente o mesmo filtro: se o <code>find()</code> acha o documento e o <code>deleteOne()</code> devolve zero, você está olhando para outra coleção.</p>
+
+<hr>
+
+<h2>5. O filtro vazio <code>{}</code>: o primeiro que aparecer</h2>
+
+<p>Um objeto vazio casa com todos os documentos, e o <code>deleteOne()</code> apaga o primeiro. Sem aviso, sem confirmação, sem dizer qual foi.</p>
+
+<pre class="file" data-file="primeiro.js">db.usuarios.deleteOne({})</pre>
+
+<pre class="term">loja> db.usuarios.deleteOne({})
+{ acknowledged: true, deletedCount: 1 }
+loja> db.usuarios.find()
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>A Ana desapareceu. O recibo é idêntico ao de uma remoção correta — <code>deletedCount: 1</code> — e não há nada nele que indique qual documento saiu. É o pior tipo de erro: o que parece sucesso.</p>
+
+<p>Se você precisa remover "qualquer um" (num teste, por exemplo), leia antes com <code>findOne()</code> e use o <code>_id</code> que veio. Um filtro vazio em <code>deleteOne()</code> é quase sempre um bug esperando acontecer.</p>
+
+<div class="note">
+<strong>O que o comando não faz</strong>
+<p>O <code>deleteOne()</code> remove o documento e as entradas dele nos índices, mas não remove a coleção, não remove os índices criados nela e não toca em nenhuma outra coleção. Se a coleção ficar vazia, ela continua existindo (com zero documentos) até alguém rodar <code>drop()</code> — aula <a href="drop.html">drop() e dropDatabase()</a>.</p>
+</div>
+
+<div class="trymongosh" data-goal="out:1 cmd:deleteOne\( semerro">
+<p class="try-task"><strong>Missão:</strong> existem dois paulistas (Ana e Carla). O código abaixo usa <code>deleteMany()</code> e apaga os dois. Troque para <code>deleteOne()</code>, de modo que a contagem final de paulistas seja <strong>1</strong>, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.deleteMany({ cidade: "São Paulo" })
+db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.deleteOne({ cidade: "São Paulo" })
+db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<h2>6. Apagar e ver o que saiu: <code>findOneAndDelete()</code></h2>
+
+<p>Como o <code>deleteOne()</code> não devolve o documento, existe um comando irmão que devolve: o <code>findOneAndDelete()</code>. Ele acha o primeiro que casar, remove e entrega o documento removido na resposta — ótimo para registrar em log o que foi apagado.</p>
+
+<pre class="file" data-file="ver-o-que-saiu.js">db.usuarios.findOneAndDelete({ nome: "Carla" })</pre>
+
+<pre class="term">loja> db.usuarios.findOneAndDelete({ nome: "Carla" })
+{
+  _id: 3,
+  nome: 'Carla',
+  idade: 25,
+  cidade: 'São Paulo',
+  tags: [ 'design' ]
+}
+loja> db.usuarios.countDocuments()
+2</pre>
+
+<p>A resposta é o documento inteiro, como era antes de sair. Se nada casar, a resposta é <code>null</code> e nada é apagado:</p>
+
+<pre class="term">loja> db.usuarios.findOneAndDelete({ nome: "Zeca" })
+null
+loja> db.usuarios.countDocuments()
+3</pre>
+
+<p>Esse <code>null</code> é a mesma informação que <code>deletedCount: 0</code>, em outro formato. A vantagem do <code>findOneAndDelete()</code> é poder gravar o documento apagado numa coleção de histórico antes de perder tudo:</p>
+
+<pre class="file" data-file="historico.js">const saindo = db.usuarios.findOneAndDelete({ nome: "Bruno" })
+if (saindo) {
+  db.usuarios_removidos.insertOne({ quando: new Date(), documento: saindo })
+}</pre>
+
+<p>Esse trecho é o "cesto com etiqueta": a ficha sai da gaveta, mas fica registrada em outro lugar. É a única forma de apagar com alguma rede de proteção — e o guia recomenda em qualquer coleção que tenha dado de cliente.</p>
+
+<hr>
+
+<h2>7. Apagar documento × remover campo × desativar</h2>
+
+<p>Três coisas parecidas, três resultados diferentes. Confundir uma com a outra é a origem de muitos "sumiu tudo".</p>
+
+<pre class="file" data-file="tres-coisas.js">// 1) apagar o documento inteiro
+db.usuarios.deleteOne({ nome: "Bruno" })
+
+// 2) remover um campo, mantendo o documento
+db.usuarios.updateOne({ nome: "Bruno" }, { $unset: { vip: "" } })
+
+// 3) desativar, mantendo tudo
+db.usuarios.updateOne({ nome: "Bruno" }, { $set: { ativo: false } })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>deleteOne()</code></th><th><code>$unset</code></th><th><code>$set: ativo false</code></th></tr>
+<tr><td>O documento continua existindo?</td><td>não</td><td>sim</td><td>sim</td></tr>
+<tr><td>Dá para desfazer?</td><td>não</td><td>não (o valor se perde)</td><td>sim (basta voltar para <code>true</code>)</td></tr>
+<tr><td>O <code>_id</code> se perde?</td><td>sim</td><td>não</td><td>não</td></tr>
+<tr><td>Quando usar</td><td>cadastro indevido, teste, duplicata</td><td>dado que não se aplica mais</td><td>cliente que "saiu" mas pode voltar</td></tr>
+</table>
+</div>
+
+<p>A terceira opção é a mais comum em lojas de verdade: o cliente que pediu para sair da lista continua existindo, com <code>ativo: false</code>, e o <code>find()</code> do dia a dia filtra por <code>{ ativo: true }</code>. Apagar de verdade fica para os casos em que a lei manda apagar (LGPD) — e, nesse caso, você precisa apagar também os pedidos, ou perderá a referência.</p>
+
+<div class="trymongosh" data-goal="outre:'entregue' cmd:deleteOne.{1,40}_id: 2 semerro">
+<p class="try-task"><strong>Missão:</strong> o pedido 2 foi cancelado. O código abaixo apaga o pedido <em>entregue</em>. Apague o pedido de <code>_id: 2</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.deleteOne({})
+db.pedidos.find()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.deleteOne({ _id: 2 })
+db.pedidos.find()</pre>
+</div>
+
+<hr>
+
+<h2>7. O que fica órfão quando você apaga</h2>
+
+<p>Apagar um documento não é um evento isolado: outros documentos podem apontar para ele. Na loja, cada pedido guarda o nome do cliente (<code>cliente: 'Ana'</code>). Se a Ana for apagada da coleção <code>usuarios</code>, os pedidos dela continuam lá, apontando para um nome que não existe mais — e nenhuma tela vai avisar.</p>
+
+<pre class="file" data-file="orfao.js">// apaga a cliente
+db.usuarios.deleteOne({ nome: "Ana" })
+
+// o pedido continua existindo, apontando para quem não está mais na coleção
+db.pedidos.find({ cliente: "Ana" })</pre>
+
+<p>O MongoDB <strong>não tem chave estrangeira</strong> como os bancos de tabela: ele não impede que você apague a cliente nem limpa os pedidos por você. Quem mantém a coerência é o seu código — ou uma transação (nível 2). Em modelagem, isso é uma decisão: se o pedido precisa sobreviver à cliente, ele deve guardar os dados necessários (nome, endereço) em vez de só a referência.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O que você apaga</th><th>O que pode ficar inconsistente</th><th>Como conferir</th></tr>
+<tr><td>um usuário</td><td>pedidos com <code>cliente</code> apontando para ele</td><td><code>db.pedidos.countDocuments({ cliente: "Ana" })</code></td></tr>
+<tr><td>um produto</td><td>itens de pedido com o nome do produto</td><td><code>db.pedidos.countDocuments({ "itens.produto": "Caneca" })</code></td></tr>
+<tr><td>um pedido</td><td>nada, na maioria dos modelos</td><td><code>db.pedidos.countDocuments()</code></td></tr>
+</table>
+</div>
+
+<p>Antes de apagar, rode essa contagem. Se ela não for zero, decida: apagar os dependentes também, desativar em vez de apagar, ou guardar uma cópia do documento que vai sair. A pior escolha é não decidir — e descobrir seis meses depois que metade dos pedidos aponta para o vazio.</p>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>Três erros reais, copiados do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.</p>
+
+<div class="cenario">
+<strong>Erro 1 — chamar o comando sem filtro nenhum</strong>
+<p>O shell nem tenta falar com o servidor, porque conhece a assinatura do método:</p>
+<pre class="file" data-file="errado.js">db.usuarios.deleteOne()</pre>
+<pre class="out">loja&gt; db.usuarios.deleteOne()
+Uncaught MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Collection.deleteOne)</pre>
+<p>"Missing required argument at position 0": falta o argumento da posição 0 — o filtro. Isso é uma proteção: o comando não pode ser chamado sem dizer o que apagar. Para apagar sem critério, o MongoDB exige que você escreva o objeto vazio <code>{}</code> — e aí a escolha é consciente.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — passar o filtro como texto</strong>
+<p>O reflexo de quem quer "apagar o Bruno" e escreve o nome solto:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.deleteOne("Bruno")</pre>
+<pre class="out">loja&gt; db.usuarios.deleteOne("Bruno")
+Uncaught MongoServerError[TypeMismatch]: BSON field 'delete.deletes.q' is the wrong type 'string', expected type 'object'</pre>
+<p>"BSON field 'delete.deletes.q' is the wrong type 'string', expected type 'object'": o campo <code>q</code> (de <em>query</em>, a consulta) do comando <code>delete</code> veio como texto e deveria ser objeto. A mensagem fala em BSON porque é assim que os dados viajam até o servidor. A correção é embrulhar o valor num objeto — <code>{ nome: "Bruno" }</code> — porque o banco precisa saber <em>em qual campo</em> procurar.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — operador que não existe no filtro</strong>
+<p>Um <code>$</code> digitado errado vira um operador desconhecido:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.deleteOne({ nome: { $foo: "Ana" } })</pre>
+<pre class="out">loja&gt; db.usuarios.deleteOne({ nome: { $foo: "Ana" } })
+Uncaught MongoServerError: unknown operator: $foo</pre>
+<p>"unknown operator: $foo": operador desconhecido. O MongoDB lista os operadores válidos na documentação (<code>$eq</code>, <code>$gt</code>, <code>$in</code>, <code>$exists</code>…), e <code>$foo</code> não é um deles. Como o filtro é inválido, <strong>nada é apagado</strong> — o erro acontece antes de qualquer remoção. É um dos raros casos em que o erro protege você.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de apagar um documento</h2>
+
+<p>Há três caminhos, e a escolha depende de você precisar do documento depois ou não.</p>
+
+<pre class="file" data-file="formas.js">// 1) o comando direto
+db.usuarios.deleteOne({ nome: "Bruno" })
+
+// 2) apagar e receber o documento
+db.usuarios.findOneAndDelete({ nome: "Bruno" })
+
+// 3) ler, guardar e apagar (o mais seguro)
+const doc = db.usuarios.findOne({ nome: "Bruno" })
+if (doc) db.usuarios.deleteOne({ _id: doc._id })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Devolve o documento?</th><th>Quando usar</th></tr>
+<tr><td><code>deleteOne()</code></td><td>não, só o número</td><td>você já conferiu e não precisa do conteúdo</td></tr>
+<tr><td><code>findOneAndDelete()</code></td><td>sim</td><td>você quer registrar o que saiu</td></tr>
+<tr><td>ler + apagar pelo <code>_id</code></td><td>sim (na leitura)</td><td>há regras antes de apagar (permissão, saldo)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida do <code>deleteOne()</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que acontece</th></tr>
+<tr><td><code>db.col.deleteOne(filtro)</code></td><td>apaga o primeiro documento que casar</td></tr>
+<tr><td><code>db.col.deleteOne({ _id: 1 })</code></td><td>apaga exatamente aquele documento</td></tr>
+<tr><td><code>db.col.deleteOne({})</code></td><td>apaga o primeiro que encontrar (perigoso)</td></tr>
+<tr><td><code>db.col.findOneAndDelete(filtro)</code></td><td>apaga e devolve o documento</td></tr>
+<tr><td><code>deletedCount: 0</code></td><td>nada casou; nada foi apagado</td></tr>
+<tr><td><code>deletedCount: 1</code></td><td>um documento saiu</td></tr>
+<tr><td><code>db.col.countDocuments()</code></td><td>a conferência de quantos sobraram</td></tr>
+<tr><td><code>db.col.deleteMany(filtro)</code></td><td>a versão que apaga todos os que casarem</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O filtro do <code>deleteOne()</code> casa com três documentos. O que acontece?</p><label><input type="radio" name="q1"> os três são apagados</label><label><input type="radio" name="q1"> dá erro, porque o filtro é ambíguo</label><label><input type="radio" name="q1"> só o primeiro é apagado</label><label><input type="radio" name="q1"> o comando apaga e depois insere de novo</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O comando respondeu <code>deletedCount: 0</code>. O que isso quer dizer?</p><label><input type="radio" name="q2"> houve um erro no servidor</label><label><input type="radio" name="q2"> um documento foi apagado</label><label><input type="radio" name="q2"> a coleção foi apagada</label><label><input type="radio" name="q2"> nenhum documento casou com o filtro</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual é a diferença entre <code>deleteOne()</code> e <code>$unset</code>?</p><label><input type="radio" name="q3"> o <code>deleteOne()</code> apaga o documento inteiro; o <code>$unset</code> remove só um campo</label><label><input type="radio" name="q3"> os dois apagam o documento</label><label><input type="radio" name="q3"> o <code>$unset</code> apaga a coleção</label><label><input type="radio" name="q3"> o <code>deleteOne()</code> só funciona com o filtro vazio</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="deleteOne">({ nome: "Bruno" })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>deleteOne(filtro)</code> apaga <strong>no máximo um</strong> documento — o primeiro que casar com o filtro.</li>
+  <li>A resposta traz só <code>acknowledged</code> e <code>deletedCount</code>: 0 ou 1.</li>
+  <li><code>deletedCount: 0</code> não é erro: significa que o filtro não achou ninguém (ou a coleção não existe).</li>
+  <li>O filtro vazio <code>{}</code> apaga o primeiro documento da coleção, sem avisar qual.</li>
+  <li>Não existe desfazer; a volta só vem de backup ou de uma cópia guardada por você.</li>
+  <li><code>findOneAndDelete()</code> apaga e devolve o documento — útil para gravar histórico.</li>
+  <li>Apagar o documento é diferente de remover um campo (<code>$unset</code>) e de desativar (<code>$set: ativo false</code>).</li>
+  <li>Filtro em texto ou com operador inexistente dá erro antes de apagar qualquer coisa.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
