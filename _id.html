@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB _id — o identificador único de cada documento | Guia MongoDB</title>
+<meta name="description" content="O campo _id do MongoDB para quem nunca usou banco: por que todo documento tem identificador, o que é um ObjectId, como usar _id de texto ou número e o erro E11000.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">_id</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abriu a planilha de clientes da lojinha de camisetas e levou um susto: havia duas linhas chamadas <em>Ana</em>. Qual delas era a cliente que comprou a camiseta azul? A planilha não sabia dizer, porque nada ali distinguia uma linha da outra. No MongoDB esse problema não existe: <strong>todo documento nasce com um campo <code>_id</code></strong> (lê-se "índice id", de <em>identifier</em>, identificador), um valor único que nenhum outro documento da coleção pode repetir. Nesta aula você vê de onde esse valor vem, o que tem dentro dele, como usar um <code>_id</code> que você mesmo escolhe e o que acontece quando dois documentos tentam o mesmo número.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o <code>_id</code> e por que ele é obrigatório em toda coleção.</li>
+  <li>O que acontece quando você insere um documento sem escrever o <code>_id</code>.</li>
+  <li>O que é um <code>ObjectId</code> e o que os 24 caracteres dele guardam.</li>
+  <li>Como usar um <code>_id</code> seu: número, texto ou data.</li>
+  <li>Como buscar um documento pelo <code>_id</code> — e por que o tipo do valor importa.</li>
+  <li>Por que o <code>_id</code> não pode ser alterado depois de gravado.</li>
+  <li>O erro <code>E11000 duplicate key</code>, o mais comum de todos.</li>
+  <li>Como o <code>_id</code> guarda a ordem de criação dos documentos.</li>
+  <li>Como esconder o <code>_id</code> na hora de mostrar o resultado.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador e conferem com o servidor para tudo o que este guia ensina.</p>
+
+<hr>
+
+<h2>1. A ideia: a etiqueta que nunca se repete</h2>
+
+<p>Pense no fichário de uma clínica. Cada paciente tem uma ficha, e cada ficha leva uma etiqueta com um número: 0001, 0002, 0003. Quando a recepção precisa falar do paciente, não diz "a ficha do José" — diz "a ficha 0042". Por quê? Porque nome se repete. Numa cidade grande existem dezenas de Josés, e a clínica não pode confundir o exame de um com o do outro.</p>
+
+<p>A etiqueta resolve porque é <strong>única</strong>. Não importa quantas fichas entrem: cada número novo é diferente de todos os anteriores. E resolve também porque é <strong>estável</strong>: o número 0042 é do José para sempre, mesmo que ele mude de endereço, de telefone ou de plano de saúde. O que muda é o conteúdo da ficha; a etiqueta fica.</p>
+
+<p>O <code>_id</code> é essa etiqueta. Todo documento (a ficha) de toda coleção (a gaveta) tem uma, e o MongoDB se recusa a guardar duas etiquetas iguais na mesma gaveta. Repare na palavra "mesma gaveta": o <code>_id</code> é único <strong>dentro da coleção</strong>. Um documento com <code>_id: 1</code> em <code>usuarios</code> e outro com <code>_id: 1</code> em <code>produtos</code> convivem sem problema, porque são gavetas diferentes.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na clínica</th><th>No MongoDB</th></tr>
+<tr><td>A gaveta de fichas de pacientes</td><td>A coleção <code>clientes</code></td></tr>
+<tr><td>Uma ficha de papel</td><td>Um documento (um objeto JSON)</td></tr>
+<tr><td>A etiqueta numerada no canto da ficha</td><td>O campo <code>_id</code></td></tr>
+<tr><td>O arquivo que impede duas fichas com o mesmo número</td><td>O índice único <code>_id_</code>, criado junto com a coleção</td></tr>
+<tr><td>Procurar a ficha 0042 na gaveta</td><td><code>db.clientes.findOne({ _id: 42 })</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>O <code>_id</code> é o único campo que o MongoDB exige</strong>
+<p>Um documento pode ter zero outros campos — <code>{}</code> é aceito — mas o MongoDB sempre acrescenta um <code>_id</code> antes de gravar. É a única regra de estrutura que vale para toda coleção, e é por isso que ela aparece em todas as aulas do guia.</p>
+</div>
+
+<hr>
+
+<h2>2. Todo documento tem um <code>_id</code></h2>
+
+<p>Na aula <a href="primeiro-documento.html">O Primeiro Documento</a>, a Ana criou a coleção <code>clientes</code> com três fichas e escolheu os <code>_id</code> à mão: 1, 2 e 3. Se você busca a primeira delas, o <code>_id</code> vem no começo do resultado:</p>
+
+<pre class="file" data-file="mongosh">db.clientes.findOne({ nome: "Ana" })</pre>
+
+<pre class="term">loja> db.clientes.findOne({ nome: "Ana" })
+{ _id: 1, nome: 'Ana', cidade: 'São Paulo' }</pre>
+
+<p>O <code>_id</code> aparece <strong>antes</strong> dos outros campos, mesmo que você o tenha escrito por último no <code>insertOne()</code>. O MongoDB guarda o <code>_id</code> sempre na primeira posição, e é assim que você reconhece, de bate-pronto, qual é o identificador da ficha. Os outros campos vêm na ordem em que foram gravados.</p>
+
+<p>Uma consequência que surpreende quem vem de planilha: <strong>o <code>_id</code> não é um número de linha</strong>. Na planilha, se você apaga a linha 2, a antiga linha 3 vira linha 2 e tudo desce. No MongoDB não existe "linha": um documento apagado leva o <code>_id</code> dele embora e não afeta os vizinhos. Por isso o <code>_id: 2</code> continua sendo do Bruno mesmo depois de a Ana apagar a Carla.</p>
+
+<hr>
+
+<h2>3. Inserir sem <code>_id</code>: o MongoDB cria por você</h2>
+
+<p>Você não é obrigado a inventar o identificador. Se o documento chega sem <code>_id</code>, o próprio MongoDB cria um e devolve o valor na resposta do <code>insertOne()</code>:</p>
+
+<pre class="file" data-file="mongosh">db.clientes.insertOne({ nome: "Dora", cidade: "Santos" })</pre>
+
+<pre class="term">loja> db.clientes.insertOne({ nome: "Dora", cidade: "Santos" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076794f034e7940a89b03d')
+}</pre>
+
+<p>Duas informações na resposta. <code>acknowledged: true</code> quer dizer "o servidor confirmou que gravou" (em inglês, <em>acknowledge</em> é "dar ciência"). E <code>insertedId</code> traz o identificador que foi usado — no caso, um <code>ObjectId</code>, o tipo padrão do MongoDB.</p>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco de dados atual, o que está aberto na sessão. Aqui, <code>loja</code>.</dd>
+  <dt>.clientes</dt><dd>a coleção (a gaveta) onde o documento vai entrar. Se ela não existir, o MongoDB a cria na hora — não é preciso criar a gaveta antes.</dd>
+  <dt>.insertOne</dt><dd>o método que <strong>insere um</strong> documento ("insert" = inserir; "one" = um). Existe também o <code>insertMany()</code>, para vários de uma vez (aula <a href="insertMany.html">insertMany()</a>).</dd>
+  <dt>( )</dt><dd>os parênteses chamam o método. É dentro deles que vai o documento.</dd>
+  <dt>{ nome: "Dora", cidade: "Santos" }</dt><dd>o documento em si: um objeto com os pares <code>campo: valor</code>. Nenhum <code>_id</code> aqui — é justamente o caso desta seção.</dd>
+  <dt>insertedId</dt><dd>o campo da <strong>resposta</strong>, não do documento. Ele mostra o <code>_id</code> que o MongoDB escolheu, para você poder usar o valor depois.</dd>
+</dl>
+
+<p>Se você rodar o mesmo comando de novo, o <code>insertedId</code> será <strong>outro</strong>. Cada inserção ganha um identificador novo, e é isso que garante a unicidade sem você pensar no assunto. Na próxima seção você vê o que tem dentro desse valor estranho.</p>
+
+<div class="trymongosh" data-goal="cmd:insertOne outre:insertedId: ObjectId\(' semerro">
+<p class="try-task"><strong>Missão:</strong> a coleção <code>clientes</code> está vazia. Insira uma ficha para a Dora, moradora de Santos, <strong>sem escrever <code>_id</code></strong>, e veja o identificador que o MongoDB inventa na resposta.</p>
+<pre class="script" data-file="mongosh">db.clientes.find()</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertOne({ nome: "Dora", cidade: "Santos" })</pre>
+</div>
+
+<hr>
+
+<h2>4. A anatomia de um <code>ObjectId</code></h2>
+
+<p><code>ObjectId</code> ("identificador de objeto") é o tipo que o MongoDB usa quando você não escolhe um <code>_id</code>. Ele parece um texto de 24 letras e números, mas não é texto: é um valor binário de <strong>12 bytes</strong> escrito em hexadecimal (base 16, onde cada byte vira dois caracteres de <code>0</code> a <code>f</code>). Vamos abrir um:</p>
+
+<pre class="file" data-file="mongosh">ObjectId("65f43840b3ac4138d189b03d")</pre>
+
+<pre class="term">loja> ObjectId("65f43840b3ac4138d189b03d")
+ObjectId('65f43840b3ac4138d189b03d')</pre>
+
+<p>O <code>mongosh</code> mostra o valor do mesmo jeito que você o escreveu, entre aspas simples. Agora a parte que interessa: esses 24 caracteres não são um número aleatório jogado ali. Eles contam uma história, em três pedaços:</p>
+
+<dl class="anatomy">
+  <dt>65f43840</dt><dd>os <strong>8 primeiros caracteres</strong> (4 bytes) são a data e a hora em que o identificador foi criado, contada em segundos desde 1º de janeiro de 1970. Não é a data em texto: é um número. Você pode traduzi-lo com <code>.getTimestamp()</code> — está logo abaixo.</dd>
+  <dt>b3ac4138d1</dt><dd>os <strong>10 caracteres seguintes</strong> (5 bytes) são um valor aleatório, sorteado uma vez quando o processo do MongoDB (o <code>mongod</code>) começou. Servem para que dois servidores diferentes não gerem o mesmo número.</dd>
+  <dt>89b03d</dt><dd>os <strong>6 últimos caracteres</strong> (3 bytes) são um contador que começa em zero e soma um a cada <code>ObjectId</code> criado por aquele processo. É o que garante que dois documentos criados no mesmo segundo, na mesma máquina, recebam valores diferentes.</dd>
+</dl>
+
+<p>Traduzindo a primeira parte para uma data legível:</p>
+
+<pre class="file" data-file="mongosh">ObjectId("65f43840b3ac4138d189b03d").getTimestamp()</pre>
+
+<pre class="term">loja> ObjectId("65f43840b3ac4138d189b03d").getTimestamp()
+ISODate('2024-03-15T12:00:00.000Z')</pre>
+
+<p><code>getTimestamp()</code> quer dizer "pegue a marca de tempo" (<em>timestamp</em>). A resposta vem como <code>ISODate</code>, o tipo de data do MongoDB, no formato internacional <code>AAAA-MM-DDTHH:MM:SS.mmmZ</code>, sempre em UTC (o <code>Z</code> no fim é o fuso zero, de Londres). 12:00 em UTC são 9 horas da manhã em São Paulo, porque aqui o fuso é três horas atrás. A aula <a href="tipos-bson.html">Tipos de Dados</a> explica as datas com calma.</p>
+
+<div class="note">
+<strong>Por que não um contador 1, 2, 3…?</strong>
+<p>Porque um banco de dados pode rodar em vários servidores ao mesmo tempo, cada um recebendo inserções. Um contador único exigiria que os servidores combinassem o próximo número a cada inserção — uma conversa a mais em cada gravação, e uma fila quando dois chegassem juntos. O <code>ObjectId</code> evita a conversa: cada servidor sorteia um pedaço aleatório próprio e conta sozinho. A chance de dois sorteios iguais é desprezível, e a gravação não espera ninguém.</p>
+</div>
+
+<hr>
+
+<h2>5. <code>_id</code> próprio: texto, número, data</h2>
+
+<p>Você pode escolher o <code>_id</code>. Basta escrevê-lo no documento — e o MongoDB respeita a sua escolha, sem trocar por um <code>ObjectId</code>:</p>
+
+<pre class="file" data-file="mongosh">db.clientes.insertOne({ _id: "ped-2024-01", nome: "Dora", status: "pendente" })</pre>
+
+<pre class="term">loja> db.clientes.insertOne({ _id: "ped-2024-01", nome: "Dora", status: "pendente" })
+{ acknowledged: true, insertedId: 'ped-2024-01' }</pre>
+
+<p>Também vale um número, como a Ana fez nas três primeiras fichas, ou até um documento:</p>
+
+<pre class="file" data-file="mongosh">db.clientes.insertOne({ _id: ObjectId("65f43840b3ac4138d189b03d"), nome: "Dora" })</pre>
+
+<pre class="term">loja> db.clientes.insertOne({ _id: ObjectId("65f43840b3ac4138d189b03d"), nome: "Dora" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('65f43840b3ac4138d189b03d')
+}</pre>
+
+<p>Não existe tipo "certo" para o <code>_id</code>; existe o tipo que combina com o seu caso. A tabela abaixo é o resumo do que a prática mostra:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Tipo de <code>_id</code></th><th>Exemplo</th><th>Quando faz sentido</th><th>Cuidado</th></tr>
+<tr><td><code>ObjectId</code> (o padrão)</td><td><code>ObjectId('65f43840…')</code></td><td>quase sempre: você não tem um número próprio e quer que o banco resolva</td><td>é feio de ditar por telefone; para o cliente, use outro campo</td></tr>
+<tr><td>Número inteiro</td><td><code>1</code>, <code>2</code>, <code>3</code></td><td>importação de planilha ou de sistema antigo que já tinha número</td><td>você passa a ter de controlar o próximo número livre</td></tr>
+<tr><td>Texto</td><td><code>"ped-2024-01"</code></td><td>quando o código já existe no mundo real (nota fiscal, matrícula, SKU)</td><td>cuidado com maiúsculas: <code>"PED-2024-01"</code> é outro documento</td></tr>
+<tr><td>Data</td><td><code>ISODate('2024-03-15')</code></td><td>coleções em que só pode existir um documento por dia (um resumo diário)</td><td>duas gravações no mesmo dia colidem de propósito</td></tr>
+</table>
+</div>
+
+<p>Uma regra vale para todos: o <code>_id</code> <strong>não pode ser uma lista</strong>. O MongoDB recusa com uma mensagem específica (seção 11). E, seja qual for o tipo escolhido, ele precisa ser único na coleção — é o assunto da seção 8.</p>
+
+<div class="trymongosh" data-goal="cmd:insertOne out:insertedId: 'ped-2024-01' semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana quer que o número do pedido seja o próprio identificador. Insira um documento com <strong><code>_id</code> de texto igual a <code>ped-2024-01</code></strong>, nome <code>Dora</code> e status <code>pendente</code>, e confira o <code>insertedId</code>.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertOne({ nome: "Dora", status: "pendente" })</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertOne({ _id: "ped-2024-01", nome: "Dora", status: "pendente" })</pre>
+</div>
+
+<hr>
+
+<h2>6. Buscar por <code>_id</code>: o valor tem de casar</h2>
+
+<p>Como o <code>_id</code> é único, buscar por ele é a forma mais rápida e mais segura de achar <strong>um</strong> documento. Mas há uma pegadinha de tipo: <code>1</code> (número) e <code>"1"</code> (texto) são valores diferentes para o MongoDB. As três fichas da Ana têm <code>_id</code> numérico, então:</p>
+
+<pre class="file" data-file="mongosh">db.clientes.find({ _id: 1 })</pre>
+
+<pre class="term">loja> db.clientes.find({ _id: 1 })
+[ { _id: 1, nome: 'Ana', cidade: 'São Paulo' } ]</pre>
+
+<p>Agora o mesmo pedido com o número entre aspas, como quem digitou com pressa:</p>
+
+<pre class="file" data-file="mongosh">db.clientes.find({ _id: "1" })</pre>
+
+<pre class="term">loja> db.clientes.find({ _id: "1" })
+
+loja> </pre>
+
+<p>Nada. Nem erro, nem aviso: uma lista vazia, que o <code>mongosh</code> mostra como uma linha em branco. O MongoDB comparou o texto <code>"1"</code> com o número <code>1</code> e concluiu, corretamente, que são coisas diferentes. Essa confusão entre <code>1</code> e <code>"1"</code> é a causa número um de "sumiu o documento!" em quem está começando. A aula <a href="filtro.html">Filtro { campo: valor }</a> volta ao assunto com calma.</p>
+
+<p>Com <code>ObjectId</code> acontece o mesmo. Guarde o valor numa variável quando ele vier da tela, e passe a variável ao filtro:</p>
+
+<pre class="file" data-file="buscar-por-id.js">const id = ObjectId("65f43840b3ac4138d189b03d")
+db.clientes.findOne({ _id: id })</pre>
+
+<p>Esse cuidado evita o segundo erro mais comum: colar os 24 caracteres como texto e receber uma lista vazia de volta.</p>
+
+<hr>
+
+<h2>7. O <code>_id</code> não muda: é imutável</h2>
+
+<p>Uma etiqueta de ficha pode ser trocada? Em tese sim, com uma nova etiqueta por cima. No MongoDB, não: depois de gravado, o <code>_id</code> é <strong>imutável</strong> (não muda). Se você tentar alterá-lo com <code>updateOne()</code>, o servidor recusa:</p>
+
+<pre class="file" data-file="mongosh">db.clientes.updateOne({ _id: 1 }, { $set: { _id: 9 } })</pre>
+
+<pre class="term">loja> db.clientes.updateOne({ _id: 1 }, { $set: { _id: 9 } })
+MongoServerError: Performing an update on the path '_id' would modify the immutable field '_id'</pre>
+
+<p>A mensagem, em inglês, diz: "fazer uma atualização no caminho <code>_id</code> modificaria o campo imutável <code>_id</code>". O motivo é de segurança. O <code>_id</code> é a chave que o índice usa para achar o documento; se ele pudesse mudar, todo índice da coleção teria de ser refeito a cada alteração, e duas atualizações simultâneas poderiam mover dois documentos para o mesmo endereço. Bloquear a troca é mais barato e mais previsível.</p>
+
+<p>Se o identificador está errado, o caminho é <strong>remover e inserir de novo</strong> — com o novo <code>_id</code> — e isso você aprende em <a href="deleteOne.html">deleteOne()</a>. O resto do documento (nome, cidade, tags) pode ser atualizado à vontade com <code>$set</code> (aula <a href="op-set.html">$set</a>), sem tocar no <code>_id</code>.</p>
+
+<hr>
+
+<h2>8. Dois documentos com o mesmo <code>_id</code>: o erro E11000</h2>
+
+<p>O MongoDB mantém, em toda coleção, um índice único chamado <code>_id_</code>. Ele é criado junto com a coleção e não pode ser removido. A função desse índice é justamente impedir repetição. Quando você tenta gravar um <code>_id</code> que já existe, o servidor devolve o erro <code>E11000</code>:</p>
+
+<pre class="file" data-file="mongosh">db.clientes.insertOne({ _id: 1, nome: "Zeca" })</pre>
+
+<pre class="term">loja> db.clientes.insertOne({ _id: 1, nome: "Zeca" })
+MongoServerError: E11000 duplicate key error collection: loja.clientes index: _id_ dup key: { _id: 1 }</pre>
+
+<p>Vale ler a mensagem por partes, porque ela aparece em quase todo projeto real:</p>
+
+<dl class="anatomy">
+  <dt>MongoServerError</dt><dd>quem reclamou: o <strong>servidor</strong> (<code>mongod</code>), não o shell. Erros de sintaxe, ao contrário, vêm do <code>mongosh</code> e nem chegam lá.</dd>
+  <dt>E11000</dt><dd>o <strong>código</strong> do erro. É esse número que você vai procurar na documentação e nos fóruns. "Duplicate key" quer dizer "chave duplicada".</dd>
+  <dt>loja.clientes</dt><dd>onde aconteceu: banco <code>loja</code>, coleção <code>clientes</code>.</dd>
+  <dt>index: _id_</dt><dd>qual índice barrou a gravação. <code>_id_</code> é o nome padrão do índice do <code>_id</code>.</dd>
+  <dt>{ _id: 1 }</dt><dd>o <strong>valor repetido</strong>: já existe um documento com <code>_id: 1</code> nesta coleção.</dd>
+</dl>
+
+<p>Nada foi gravado. O <code>insertOne()</code> falhou inteiro, e a coleção continua com as três fichas originais. É importante saber disso: o MongoDB não "grava pela metade" quando o <code>_id</code> colide.</p>
+
+<hr>
+
+<h2>9. <code>_id</code> e a ordem de criação</h2>
+
+<p>Como a primeira parte do <code>ObjectId</code> é a hora da criação, ordenar uma coleção pelo <code>_id</code> é o mesmo que ordená-la <strong>pela ordem em que os documentos nasceram</strong>. É o jeito mais barato de responder "o que foi cadastrado primeiro?" sem precisar de um campo de data. Veja três lançamentos inseridos fora de ordem cronológica de propósito:</p>
+
+<pre class="file" data-file="mongosh">db.lancamentos.find({}, { descricao: 1 }).sort({ _id: 1 })</pre>
+
+<pre class="term">loja> db.lancamentos.find({}, { descricao: 1 }).sort({ _id: 1 })
+[
+  { _id: ObjectId('65f43840b3ac4138d189b03d'), descricao: 'Caneca' },
+  { _id: ObjectId('65f55f90b3ac4138d189b03e'), descricao: 'Adesivo' },
+  { _id: ObjectId('65f736a8b3ac4138d189b03f'), descricao: 'Camiseta' }
+]</pre>
+
+<p>O <code>sort({ _id: 1 })</code> coloca em ordem crescente de identificador — e, como o começo do identificador é a data, em ordem de criação: Caneca (15 de março), Adesivo (16) e Camiseta (17). O <code>1</code> significa "do menor para o maior"; o <code>-1</code> inverteria. A aula <a href="sort.html">sort()</a> mostra o resto.</p>
+
+<p>O contrário também vale: <strong>não confie na ordem "natural"</strong> da coleção. Sem <code>sort()</code>, o MongoDB devolve os documentos na ordem em que o motor os encontra, que costuma ser a de inserção mas não é garantida — e muda quando um documento é atualizado ou removido. Se a ordem importa para a Ana, ela pede <code>sort()</code>.</p>
+
+<p>Uma ressalva: com <code>_id</code> numérico escolhido à mão (1, 2, 3), a ordem do <code>_id</code> só reflete a criação se você tiver numerado na ordem certa. E, se dois documentos foram criados no mesmo segundo, o desempate fica com o contador de 3 bytes no fim — que respeita a ordem dentro do mesmo processo, mas não entre servidores diferentes. Para "quando foi criado" com precisão, o campo de data próprio é mais confiável (aula <a href="tipos-bson.html">Tipos de Dados</a>).</p>
+
+<hr>
+
+<h2>10. O <code>_id</code> sempre volta na busca — e como escondê-lo</h2>
+
+<p>Por padrão, todo <code>find()</code> devolve o <code>_id</code>, mesmo que você peça só um campo:</p>
+
+<pre class="file" data-file="mongosh">db.clientes.find({}, { nome: 1 }).limit(1)</pre>
+
+<pre class="term">loja> db.clientes.find({}, { nome: 1 }).limit(1)
+[ { _id: 1, nome: 'Ana' } ]</pre>
+
+<p>O segundo argumento do <code>find()</code> é a <strong>projeção</strong> ("projection", o que você quer ver), e nela o <code>_id</code> é a única exceção: ele entra no resultado a menos que você peça para deixá-lo de fora com <code>_id: 0</code>. Isso é conveniente — você quase sempre precisa do identificador para atualizar o documento depois — e é chato quando você quer mostrar uma lista limpa na tela. A solução é uma linha:</p>
+
+<pre class="file" data-file="mongosh">db.clientes.find({}, { nome: 1, _id: 0 }).limit(1)</pre>
+
+<pre class="term">loja> db.clientes.find({}, { nome: 1, _id: 0 }).limit(1)
+[ { nome: 'Ana' } ]</pre>
+
+<p>A aula <a href="projecao.html">Projeção (só alguns campos)</a> é inteira sobre esse segundo argumento. Por enquanto, guarde a regra: <strong><code>_id: 0</code> esconde; qualquer outro <code>0</code> também esconde, mas misturar <code>1</code> e <code>0</code> no mesmo objeto dá erro</strong>.</p>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Os quatro tropeços abaixo são os que mais aparecem em quem está começando com <code>_id</code>. As mensagens foram copiadas do <code>mongosh</code> rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala.</p>
+
+<div class="cenario">
+<strong>Erro 1 — repetir um <code>_id</code> que já existe</strong>
+<p>A Ana quis inserir um cliente novo e reaproveitou o número 1, que já era da Ana original:</p>
+<pre class="file" data-file="errado.js">db.clientes.insertOne({ _id: 1, nome: "Zeca" })</pre>
+<pre class="out">MongoServerError: E11000 duplicate key error collection: loja.clientes index: _id_ dup key: { _id: 1 }</pre>
+<p><code>E11000</code> é "chave duplicada". Repare que o servidor informa o valor que colidiu (<code>{ _id: 1 }</code>). <strong>Como consertar:</strong> ou tire o <code>_id</code> e deixe o MongoDB criar um <code>ObjectId</code>, ou escolha um valor que ainda não exista. Para conferir antes, use <code>db.clientes.findOne({ _id: 1 })</code>: se voltar um documento, o número está ocupado.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — tentar mudar o <code>_id</code> com <code>$set</code></strong>
+<p>Trocar o identificador de um documento já gravado:</p>
+<pre class="file" data-file="errado2.js">db.clientes.updateOne({ _id: 1 }, { $set: { _id: 9 } })</pre>
+<pre class="out">MongoServerError: Performing an update on the path '_id' would modify the immutable field '_id'</pre>
+<p>"Immutable" é "imutável", o que não pode ser mudado. O erro é do servidor e não tem contorno: <code>_id</code> não se altera. <strong>Como consertar:</strong> remova o documento errado (<a href="deleteOne.html">deleteOne()</a>) e insira outro com o <code>_id</code> correto. Se o problema é o <em>número</em> do pedido aparecer para o cliente, use um campo comum em vez do <code>_id</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — buscar com o tipo errado: não dá erro, dá vazio</strong>
+<p>O pior dos quatro, porque a tela não acusa nada. As fichas foram gravadas com <code>_id</code> numérico, e a busca usa texto:</p>
+<pre class="file" data-file="errado3.js">db.clientes.find({ _id: "1" })</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>Uma linha em branco é a lista vazia do <code>mongosh</code>. <strong>Como consertar:</strong> tire as aspas (<code>{ _id: 1 }</code>) ou converta o valor para número antes de montar o filtro. Se o <code>_id</code> é <code>ObjectId</code>, escreva <code>ObjectId("65f43840…")</code> em volta dos 24 caracteres. Na dúvida, veja como o campo foi gravado com <code>db.clientes.findOne()</code> e copie o formato.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — usar uma lista como <code>_id</code></strong>
+<p>Parece uma boa ideia para "chave composta" (cliente + data), mas o MongoDB não aceita:</p>
+<pre class="file" data-file="errado4.js">db.clientes.insertOne({ _id: [1, 2], nome: "Dora" })</pre>
+<pre class="out">MongoServerError: The '_id' value cannot be of type array</pre>
+<p>"O valor de <code>_id</code> não pode ser do tipo lista". <strong>Como consertar:</strong> use um documento (<code>{ _id: { cliente: 1, dia: "2024-03-15" } }</code>), que é aceito e comparado campo por campo, ou junte os pedaços num texto (<code>"1-2024-03-15"</code>). O documento funciona, mas é mais difícil de digitar e de indexar; na maioria dos casos, um texto resolve melhor.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que acontece</th></tr>
+<tr><td><code>insertOne({ nome: "Dora" })</code></td><td>o MongoDB cria um <code>ObjectId</code> e devolve em <code>insertedId</code></td></tr>
+<tr><td><code>insertOne({ _id: 7, nome: "Dora" })</code></td><td>usa o número 7 como identificador</td></tr>
+<tr><td><code>insertOne({ _id: "ped-01", … })</code></td><td>usa o texto como identificador</td></tr>
+<tr><td><code>findOne({ _id: 7 })</code></td><td>busca pelo identificador: o tipo do valor tem de casar</td></tr>
+<tr><td><code>find({}, { _id: 0 })</code></td><td>mostra todos os campos menos o <code>_id</code></td></tr>
+<tr><td><code>sort({ _id: 1 })</code></td><td>ordem de criação (crescente) quando o <code>_id</code> é <code>ObjectId</code></td></tr>
+<tr><td><code>ObjectId("65f43840…").getTimestamp()</code></td><td>a data e hora embutidas no identificador</td></tr>
+<tr><td><code>updateOne(…, { $set: { _id: 9 } })</code></td><td>erro: o <code>_id</code> é imutável</td></tr>
+<tr><td><code>insertOne({ _id: [1, 2] })</code></td><td>erro: <code>_id</code> não pode ser lista</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem</th><th>Causa provável</th><th>Como resolver</th></tr>
+<tr><td><code>E11000 duplicate key error … index: _id_</code></td><td>o <code>_id</code> já existe na coleção</td><td>deixe o MongoDB criar, ou escolha outro valor</td></tr>
+<tr><td><code>would modify the immutable field '_id'</code></td><td><code>$set</code> no <code>_id</code></td><td>remova e insira de novo</td></tr>
+<tr><td>Lista vazia na busca por <code>_id</code></td><td>tipo diferente (texto × número, texto × <code>ObjectId</code>)</td><td>copie o formato do valor gravado</td></tr>
+<tr><td><code>The '_id' value cannot be of type array</code></td><td>lista usada como <code>_id</code></td><td>use texto ou um documento</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o MongoDB faz quando você insere um documento sem <code>_id</code>?</p><label><input type="radio" name="q1"> recusa a inserção, porque o <code>_id</code> é obrigatório</label><label><input type="radio" name="q1"> cria um <code>ObjectId</code> e devolve o valor em <code>insertedId</code></label><label><input type="radio" name="q1"> usa o primeiro campo do documento como identificador</label><label><input type="radio" name="q1"> numera de 1 em diante, na ordem da coleção</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Uma coleção tem fichas com <code>_id</code> numérico. O que <code>db.clientes.find({ _id: "1" })</code> devolve?</p><label><input type="radio" name="q2"> o documento de <code>_id: 1</code>, porque o MongoDB converte o texto</label><label><input type="radio" name="q2"> um erro de tipo</label><label><input type="radio" name="q2"> uma lista vazia: texto e número são valores diferentes</label><label><input type="radio" name="q2"> todos os documentos</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que os 8 primeiros caracteres de um <code>ObjectId</code> guardam?</p><label><input type="radio" name="q3"> a data e hora da criação, em segundos desde 1970</label><label><input type="radio" name="q3"> o nome da coleção onde o documento foi gravado</label><label><input type="radio" name="q3"> um número aleatório sorteado a cada documento</label><label><input type="radio" name="q3"> o total de documentos da coleção</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.clientes.find({}, { nome: 1, <input data-answer="_id">: 0 })</div></div>
+
+<h3>Missão final: três fichas com etiqueta própria</h3>
+
+<div class="trymongosh" data-goal="cmd:_id: &quot;cli-1&quot; outre:_id: 'cli-3' semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana quer copiar as três fichas para a coleção <code>clientes</code> com identificadores <strong>de texto</strong> <code>cli-1</code>, <code>cli-2</code> e <code>cli-3</code> (nesta ordem), e depois listar a coleção para conferir. Use <code>insertMany()</code> com uma lista de documentos.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertMany([
+  { nome: "Ana" },
+  { nome: "Bruno" },
+  { nome: "Carla" }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertMany([
+  { _id: "cli-1", nome: "Ana" },
+  { _id: "cli-2", nome: "Bruno" },
+  { _id: "cli-3", nome: "Carla" }
+])
+db.clientes.find()</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Todo documento tem um <code>_id</code>, único <strong>dentro da coleção</strong> — em outra coleção o mesmo valor pode existir.</li>
+  <li>Sem <code>_id</code> no documento, o MongoDB cria um <code>ObjectId</code> e devolve o valor em <code>insertedId</code>.</li>
+  <li>O <code>ObjectId</code> tem 12 bytes: 4 de data/hora, 5 aleatórios do processo e 3 de contador. <code>getTimestamp()</code> mostra a data.</li>
+  <li>Você pode escolher o <code>_id</code>: número, texto ou documento. Lista não é aceita.</li>
+  <li>Na busca por <code>_id</code>, o tipo do valor tem de ser o mesmo do gravado: <code>1</code> não casa com <code>"1"</code>.</li>
+  <li>O <code>_id</code> é <strong>imutável</strong>: para trocar, remova o documento e insira outro.</li>
+  <li><code>E11000 duplicate key</code> é a colisão de <code>_id</code>; nada é gravado quando ela acontece.</li>
+  <li>Ordenar por <code>_id</code> de <code>ObjectId</code> é ordenar por data de criação; a ordem natural da coleção não é garantida.</li>
+  <li>O <code>_id</code> sempre aparece no resultado, a não ser que a projeção peça <code>_id: 0</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

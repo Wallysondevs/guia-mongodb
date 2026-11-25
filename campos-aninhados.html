@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB documentos aninhados — campos dentro de campos | Guia MongoDB</title>
+<meta name="description" content="Documentos aninhados no MongoDB para quem nunca usou banco: agrupar campos dentro de endereco, filtrar com a notação de ponto endereco.cidade e atualizar sem apagar o resto.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">documentos aninhados</span></h1>
+
+<p class="intro">A <strong>Ana</strong> precisou guardar o endereço dos clientes e, na planilha antiga, criou quatro colunas: <em>rua</em>, <em>numero</em>, <em>cidade</em> e <em>cep</em>. Funcionou até o dia em que uma cliente pediu para entregar metade do pedido no trabalho — e a planilha não tinha onde guardar o segundo endereço sem inventar <em>rua2</em>, <em>cidade2</em>, <em>cep2</em>. No MongoDB, um documento pode ter <strong>um documento dentro dele</strong>: o endereço inteiro fica agrupado num campo só, e dois endereços são dois grupos. Nesta aula você aprende a montar esse aninhamento, a <strong>entrar</strong> nele com a notação de ponto (<code>"endereco.cidade"</code>) e a evitar o erro que apaga dados sem avisar.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um documento aninhado e por que ele é melhor que <em>cidade2</em>, <em>cidade3</em>.</li>
+  <li>A notação de ponto <code>"endereco.cidade"</code> — e por que ela vai entre aspas.</li>
+  <li>Como filtrar por um campo que está dentro de outro.</li>
+  <li>Por que <code>{ endereco: { cidade: … } }</code> não acha nada (a comparação do grupo inteiro).</li>
+  <li>Como projetar só um pedaço do aninhamento.</li>
+  <li>Aninhamento de três níveis: <code>"entrega.endereco.cidade"</code>.</li>
+  <li>Atualizar um campo de dentro com <code>$set</code> — sem apagar os irmãos.</li>
+  <li>A diferença entre campo ausente e campo <code>null</code> dentro do grupo.</li>
+  <li>Quando aninhar e quando separar em outra coleção.</li>
+  <li>Os erros reais: o ponto sem aspas, o grupo que não casa e a troca que apaga.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), no banco <code>loja</code> com o shell <code>mongosh</code>. A coleção <code>clientes</code> usada aqui tem três fichas: Ana (São Paulo), Bruno (Rio de Janeiro) e Carla (São Paulo), cada uma com um grupo <code>endereco</code>.</p>
+
+<hr>
+
+<h2>1. A ideia: a ficha com uma ficha dentro</h2>
+
+<p>Pense num envelope de carta. Você não escreve "rua das Acácias" solto no envelope, ao lado do selo: existe um bloco, o <strong>endereço</strong>, com rua, número, cidade e CEP juntos. O carteiro lê o bloco inteiro. Se a pessoa tem dois endereços, você não escreve "rua2" no mesmo envelope — você usa um segundo bloco, ou um segundo envelope.</p>
+
+<p>No MongoDB o bloco é um <strong>documento dentro do documento</strong>, e o nome do bloco é o nome do campo. Em vez de quatro campos soltos que só fazem sentido juntos, você tem um campo <code>endereco</code> cujo valor é outro objeto. A vantagem aparece na leitura: qualquer coisa que precise do endereço inteiro (imprimir uma etiqueta, mandar para a transportadora) pega <code>endereco</code> e pronto, sem juntar quatro pedaços.</p>
+
+<p>Repare que a mudança não é de "formato bonito". É de <strong>significado</strong>. Na planilha, nada impede alguém de digitar a cidade na coluna da rua; no documento aninhado, os campos estão presos ao bloco a que pertencem. E, quando a Ana quiser dois endereços, o segundo vira outro bloco (<code>enderecoEntrega</code>) ou uma lista de endereços (aula <a href="arrays-campos.html">Arrays Dentro do Documento</a>) — sem inventar coluna nova.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na planilha</th><th>No MongoDB</th></tr>
+<tr><td>Quatro colunas: rua, numero, cidade, cep</td><td>Um campo <code>endereco</code> com quatro campos dentro</td></tr>
+<tr><td>Coluna "cidade"</td><td><code>endereco.cidade</code></td></tr>
+<tr><td>Não dá para ter dois endereços sem criar colunas novas</td><td>Dois blocos, ou uma lista de blocos</td></tr>
+<tr><td>Filtrar por cidade é filtrar a coluna</td><td>Filtrar é <code>{ "endereco.cidade": "São Paulo" }</code></td></tr>
+<tr><td>Apagar a cidade é apagar o conteúdo da célula</td><td>Apagar a cidade é <code>$unset</code> em <code>"endereco.cidade"</code> (aula <a href="op-unset.html">$unset</a>)</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Um nível, dois níveis, três — mas não vinte</strong>
+<p>O MongoDB aceita aninhamento profundo (o limite é o tamanho do documento, 16 MB). Isso não quer dizer que você deva. Cada nível a mais é um ponto a mais no filtro e uma chance a mais de digitar errado. Na prática, dois níveis resolvem quase tudo: <code>endereco.cidade</code> e <code>pedido.itens</code>.</p>
+</div>
+
+<hr>
+
+<h2>2. Como é um documento aninhado</h2>
+
+<p>A coleção <code>clientes</code> da Ana foi gravada assim: cada ficha tem <code>nome</code>, um grupo <code>endereco</code> e, quando existe, um grupo <code>contato</code>. Veja a coleção inteira:</p>
+
+<pre class="file" data-file="clientes.js">db.clientes.find()</pre>
+
+<pre class="term">loja> db.clientes.find()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    endereco: {
+      rua: 'das Acácias',
+      numero: 12,
+      cidade: 'São Paulo',
+      cep: '01234-000'
+    },
+    contato: { email: 'ana@notebook', telefone: null }
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    endereco: {
+      rua: 'das Palmeiras',
+      numero: 340,
+      cidade: 'Rio de Janeiro',
+      cep: '20000-000'
+    }
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    endereco: { rua: 'do Sol', numero: 8, cidade: 'São Paulo', cep: '04567-000' },
+    contato: { email: 'carla@notebook' }
+  }
+]</pre>
+
+<p>Três detalhes que valem ouro:</p>
+
+<ul>
+  <li>O grupo aparece <strong>entre chaves</strong> e com recuo, para o olho ver onde começa e onde termina. Isso é só formatação do <code>mongosh</code>: no disco, o valor é um objeto como outro qualquer.</li>
+  <li>Quando o grupo <strong>cabe numa linha</strong> (até três campos, mais ou menos), o <code>mongosh</code> mostra tudo em uma linha — foi o que aconteceu com o endereço da Carla, que tem os mesmos quatro campos. O formato muda; o conteúdo, não.</li>
+  <li>O Bruno não tem <code>contato</code>; a Carla tem, mas sem <code>telefone</code>. Campo que não existe <strong>não é mostrado</strong>, e isso vai importar na seção 9.</li>
+</ul>
+
+<p>Para gravar uma ficha dessas, você aninha na hora do <code>insertOne()</code>:</p>
+
+<pre class="file" data-file="inserir.js">db.clientes.insertOne({
+  nome: "Dora",
+  endereco: { rua: "das Flores", numero: 5, cidade: "Santos", cep: "11000-000" }
+})</pre>
+
+<p>A vírgula depois do fecha-chaves de <code>endereco</code> é o que separa o grupo do campo seguinte. Se ela faltar, o <code>mongosh</code> recusa o comando antes de enviar ao servidor — é erro de sintaxe, não de banco.</p>
+
+<hr>
+
+<h2>3. O ponto: como falar com o campo de dentro</h2>
+
+<p>Aqui está o coração da aula. O campo <code>cidade</code> não está no topo do documento: está <em>dentro</em> de <code>endereco</code>. Para o MongoDB, o caminho até ele se escreve com um <strong>ponto</strong>, como um endereço de site: <code>endereco.cidade</code>. A primeira parte é o grupo; depois do ponto, o campo dentro do grupo.</p>
+
+<pre class="file" data-file="por-cidade.js">db.clientes.find({ "endereco.cidade": "São Paulo" })</pre>
+
+<pre class="term">loja> db.clientes.find({ "endereco.cidade": "São Paulo" })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    endereco: {
+      rua: 'das Acácias',
+      numero: 12,
+      cidade: 'São Paulo',
+      cep: '01234-000'
+    },
+    contato: { email: 'ana@notebook', telefone: null }
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    endereco: { rua: 'do Sol', numero: 8, cidade: 'São Paulo', cep: '04567-000' },
+    contato: { email: 'carla@notebook' }
+  }
+]</pre>
+
+<dl class="anatomy">
+  <dt>"endereco.cidade"</dt><dd>o <strong>caminho</strong> até o campo, entre <strong>aspas duplas</strong>. O ponto diz "dentro de". As aspas são obrigatórias porque, sem elas, o JavaScript tentaria calcular <code>endereco.cidade</code> antes de o MongoDB ver o filtro — e o resultado seria um erro de sintaxe (seção 11).</dd>
+  <dt>:</dt><dd>a ligação entre o caminho e o valor procurado. Dois-pontos, nunca sinal de igual.</dd>
+  <dt>"São Paulo"</dt><dd>o valor. Texto entre aspas, com o acento do jeito que foi gravado. O ponto <strong>não</strong> é o separador decimal de um número: ele é sempre o caminho.</dd>
+  <dt>{ }</dt><dd>o objeto do filtro, como em qualquer <code>find()</code>. A diferença é só que a chave agora tem um ponto dentro.</dd>
+</dl>
+
+<p>A leitura do comando é: "procure os documentos em que o campo <code>cidade</code>, dentro do campo <code>endereco</code>, vale <em>São Paulo</em>". O MongoDB devolve a ficha inteira, com o endereço completo — o filtro escolhe o documento, não recorta o campo. Quem recorta é a projeção (seção 6).</p>
+
+<div class="trymongosh" data-goal="cmd:find\(\{\s*&quot;endereco\.cidade&quot; out:endereco: { cidade: 'São Paulo' } semerro">
+<p class="try-task"><strong>Missão:</strong> a coleção <code>clientes</code> é criada abaixo com a Ana em São Paulo e o Bruno no Rio. Complete o script para trazer <strong>só a Ana</strong>, filtrando pela cidade que está <em>dentro</em> de <code>endereco</code>.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertMany([
+  { _id: 1, nome: "Ana", endereco: { cidade: "São Paulo" } },
+  { _id: 2, nome: "Bruno", endereco: { cidade: "Rio de Janeiro" } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertMany([
+  { _id: 1, nome: "Ana", endereco: { cidade: "São Paulo" } },
+  { _id: 2, nome: "Bruno", endereco: { cidade: "Rio de Janeiro" } }
+])
+db.clientes.find({ "endereco.cidade": "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<h2>4. O ponto precisa de aspas — sempre</h2>
+
+<p>É o primeiro erro de todo mundo, e vale entender por que acontece. Quando o <code>mongosh</code> lê <code>{ endereco.cidade: "São Paulo" }</code>, ele não vê um filtro: vê um objeto JavaScript em que a chave é uma <strong>expressão</strong> (<code>endereco.cidade</code>), e chave de objeto não pode ser expressão. Por isso o erro:</p>
+
+<pre class="file" data-file="errado.js">db.clientes.find({ endereco.cidade: "São Paulo" })</pre>
+
+<pre class="term">loja> db.clientes.find({ endereco.cidade: "São Paulo" })
+SyntaxError: Unexpected token, expected "," (1:27)</pre>
+
+<p>A mensagem diz "token inesperado, esperava uma vírgula", e aponta a coluna 27 — exatamente o ponto. O <code>mongosh</code> mostra ainda um trecho do comando com um acento circunflexo embaixo da coluna problemática, para você achar o lugar sem contar letra por letra. <strong>Como consertar:</strong> ponha o caminho entre aspas, <code>"endereco.cidade"</code>. Com aspas, ele deixa de ser expressão e passa a ser texto — e o MongoDB entende o texto como caminho.</p>
+
+<div class="note">
+<strong>Por que o MongoDB escolheu o ponto, e não a barra ou a seta?</strong>
+<p>Porque o ponto já significa "dentro de" em quase toda linguagem de programação (<code>console.log</code>, <code>db.clientes</code>). Usar o mesmo sinal para "campo dentro de documento" é uma escolha de consistência. O preço é esse conflito com o JavaScript, resolvido pelas aspas.</p>
+</div>
+
+<hr>
+
+<h2>5. O grupo inteiro também pode ser comparado — e aí mora uma armadilha</h2>
+
+<p>Se você escrever <code>{ endereco: { … } }</code>, sem ponto, o MongoDB entende outra coisa: "o campo <code>endereco</code> é <strong>exatamente igual</strong> a este objeto". A comparação é rígida: os mesmos campos, os mesmos valores e <strong>na mesma ordem</strong>. Veja o que acontece ao pedir um grupo com um campo só:</p>
+
+<pre class="file" data-file="grupo-parcial.js">db.clientes.find({ endereco: { cidade: "São Paulo" } })</pre>
+
+<pre class="term">loja> db.clientes.find({ endereco: { cidade: "São Paulo" } })
+
+loja> </pre>
+
+<p>Nada. O endereço da Ana tem quatro campos; o objeto do filtro tem um. Não são iguais, então não casa. Agora o grupo completo, com os quatro campos na ordem em que foram gravados:</p>
+
+<pre class="file" data-file="grupo-exato.js">db.clientes.find({ endereco: { rua: "das Acácias", numero: 12, cidade: "São Paulo", cep: "01234-000" } })</pre>
+
+<pre class="term">loja> db.clientes.find({ endereco: { rua: "das Acácias", numero: 12, cidade: "São Paulo", cep: "01234-000" } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    endereco: {
+      rua: 'das Acácias',
+      numero: 12,
+      cidade: 'São Paulo',
+      cep: '01234-000'
+    },
+    contato: { email: 'ana@notebook', telefone: null }
+  }
+]</pre>
+
+<p>Achou. Mas mude a <strong>ordem</strong> dos mesmos quatro campos e o resultado volta a ser vazio:</p>
+
+<pre class="file" data-file="grupo-fora-de-ordem.js">db.clientes.find({ endereco: { cidade: "São Paulo", rua: "das Acácias", numero: 12, cep: "01234-000" } })</pre>
+
+<pre class="term">loja> db.clientes.find({ endereco: { cidade: "São Paulo", rua: "das Acácias", numero: 12, cep: "01234-000" } })
+
+loja> </pre>
+
+<p>Mesmos dados, ordem diferente, nenhum resultado. É por isso que este guia recomenda <strong>sempre o ponto</strong> quando você quer filtrar por um campo de dentro: o ponto não liga para ordem nem para os campos que você não citou. A comparação do grupo inteiro existe e tem uso — conferir se um documento é idêntico a um modelo, por exemplo — mas não é a ferramenta do dia a dia.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>O MongoDB entende</th><th>Resultado nesta coleção</th></tr>
+<tr><td><code>{ "endereco.cidade": "São Paulo" }</code></td><td>a cidade dentro de endereco é São Paulo</td><td>Ana e Carla</td></tr>
+<tr><td><code>{ endereco: { cidade: "São Paulo" } }</code></td><td>o grupo endereco é exatamente esse objeto</td><td>nenhum</td></tr>
+<tr><td><code>{ endereco: { rua: …, numero: …, cidade: …, cep: … } }</code></td><td>o grupo é exatamente esse, na mesma ordem</td><td>Ana</td></tr>
+<tr><td><code>{ "endereco.numero": 12 }</code></td><td>o número dentro de endereco é 12</td><td>Ana</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. Mostrar só um pedaço do aninhamento</h2>
+
+<p>O segundo argumento do <code>find()</code> — a projeção — aceita o mesmo caminho com ponto. Você escolhe se quer o grupo inteiro ou só um campo dele:</p>
+
+<pre class="file" data-file="projetar.js">db.clientes.find({}, { endereco: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.clientes.find({}, { endereco: 1, _id: 0 })
+[
+  {
+    endereco: {
+      rua: 'das Acácias',
+      numero: 12,
+      cidade: 'São Paulo',
+      cep: '01234-000'
+    }
+  },
+  {
+    endereco: {
+      rua: 'das Palmeiras',
+      numero: 340,
+      cidade: 'Rio de Janeiro',
+      cep: '20000-000'
+    }
+  },
+  {
+    endereco: { rua: 'do Sol', numero: 8, cidade: 'São Paulo', cep: '04567-000' }
+  }
+]</pre>
+
+<p>Agora só a cidade, que é o que a Ana precisa para contar quantos clientes tem por cidade:</p>
+
+<pre class="file" data-file="projetar-cidade.js">db.clientes.find({}, { nome: 1, "endereco.cidade": 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.clientes.find({}, { nome: 1, "endereco.cidade": 1, _id: 0 })
+[
+  { nome: 'Ana', endereco: { cidade: 'São Paulo' } },
+  { nome: 'Bruno', endereco: { cidade: 'Rio de Janeiro' } },
+  { nome: 'Carla', endereco: { cidade: 'São Paulo' } }
+]</pre>
+
+<p>Repare que o resultado mantém a <strong>estrutura</strong>: não sai <code>cidade: 'São Paulo'</code> no topo, sai <code>endereco: { cidade: 'São Paulo' }</code>. O MongoDB preserva o caminho, para você não perder de vista de onde o valor veio. Se você quiser o formato achatado, o caminho é a agregação com <code>$project</code> (aula <a href="agg-project.html">agg-project</a>) — outro assunto, outro custo.</p>
+
+<p>E vale a mesma regra da aula <a href="projecao.html">Projeção</a>: dentro de um mesmo objeto de projeção, não misture <code>1</code> e <code>0</code> (fora o <code>_id</code>), ou o servidor recusa.</p>
+
+<hr>
+
+<h2>7. Três níveis: o caminho cresce</h2>
+
+<p>Um pedido pode ter um endereço de entrega, e o endereço tem cidade. São três níveis: <code>entrega</code> → <code>endereco</code> → <code>cidade</code>. O caminho é só continuar pondo pontos, sempre entre aspas:</p>
+
+<pre class="file" data-file="tres-niveis.js">db.pedidos.find({ "entrega.endereco.cidade": "Santos" }, { cliente: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.pedidos.find({ "entrega.endereco.cidade": "Santos" }, { cliente: 1, _id: 0 })
+[ { cliente: 'Carla' } ]</pre>
+
+<p>O mesmo vale para projetar (<code>{ "entrega.endereco.cidade": 1 }</code>), para atualizar (<code>$set: { "entrega.endereco.cidade": "Santos" }</code>) e para remover. O ponto é o mesmo transporte em todas as operações: ele atravessa um nível por vez. Se em algum nível o campo não existir, o caminho simplesmente não casa — não há erro.</p>
+
+<div class="warning">
+<strong>Muitos níveis custam caro para consultar</strong>
+<p>Cada nível é um passo a mais para o índice e para quem lê o código. Um caminho de cinco níveis (<code>"a.b.c.d.e"</code>) funciona, mas ninguém lembra a ordem na hora de escrever. Se você chegou a quatro, provavelmente o certo é separar parte do conteúdo em outra coleção — a seção 10 fala disso.</p>
+</div>
+
+<hr>
+
+<h2>8. Atualizar um campo de dentro sem apagar os irmãos</h2>
+
+<p>Aqui está a armadilha que mais dói, porque não dá erro: <strong>o <code>$set</code> troca o valor inteiro do campo que você nomeia</strong>. Se você nomeia <code>endereco</code>, troca o endereço todo. Se nomeia <code>"endereco.cidade"</code>, troca só a cidade. Compare os dois:</p>
+
+<pre class="file" data-file="set-com-ponto.js">db.clientes.updateOne({ _id: 1 }, { $set: { "endereco.cidade": "Santos" } })</pre>
+
+<pre class="term">loja> db.clientes.updateOne({ _id: 1 }, { $set: { "endereco.cidade": "Santos" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}</pre>
+
+<p><code>matchedCount: 1</code> quer dizer "um documento casou com o filtro"; <code>modifiedCount: 1</code>, "um documento foi realmente alterado". Agora o documento:</p>
+
+<pre class="file" data-file="conferir.js">db.clientes.findOne({ _id: 1 })</pre>
+
+<pre class="term">loja> db.clientes.findOne({ _id: 1 })
+{
+  _id: 1,
+  nome: 'Ana',
+  endereco: {
+    rua: 'das Acácias',
+    numero: 12,
+    cidade: 'Santos',
+    cep: '01234-000'
+  },
+  contato: { email: 'ana@notebook', telefone: null }
+}</pre>
+
+<p>Só a cidade mudou; rua, número e CEP continuam lá. Agora a versão sem ponto, que parece igual e não é:</p>
+
+<pre class="file" data-file="set-sem-ponto.js">db.clientes.updateOne({ _id: 1 }, { $set: { endereco: { cidade: "Santos" } } })</pre>
+
+<pre class="term">loja> db.clientes.updateOne({ _id: 1 }, { $set: { endereco: { cidade: "Santos" } } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}</pre>
+
+<pre class="file" data-file="conferir2.js">db.clientes.findOne({ _id: 1 })</pre>
+
+<pre class="term">loja> db.clientes.findOne({ _id: 1 })
+{ _id: 1, nome: 'Ana', endereco: { cidade: 'Santos' }, contato: { email: 'ana@notebook', telefone: null } }</pre>
+
+<p>Rua, número e CEP <strong>sumiram</strong> — e a resposta da atualização foi idêntica à anterior: <code>modifiedCount: 1</code>, sem aviso nenhum. O MongoDB fez exatamente o que você pediu: trocou o valor do campo <code>endereco</code> pelo objeto novo. Ele não tem como adivinhar que você queria juntar.
+
+A regra é curta: <strong>para mexer em um pedaço, use o caminho com ponto; para trocar o bloco todo, use o nome do bloco — sabendo que o resto vai embora.</strong></p>
+
+<div class="trymongosh" data-goal="cmd:&quot;endereco\.cidade&quot; out:numero: 12 outre:endereco: \{ rua: 'das Acácias' semerro">
+<p class="try-task"><strong>Missão:</strong> o script abaixo troca o endereço da Ana por um objeto com um campo só, e rua/número/CEP desaparecem. Corrija o <code>$set</code> para mudar <strong>apenas a cidade</strong> para <code>Santos</code>, mantendo os outros campos do endereço.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertMany([
+  { _id: 1, nome: "Ana", endereco: { rua: "das Acácias", numero: 12, cidade: "São Paulo" } }
+])
+db.clientes.updateOne({ _id: 1 }, { $set: { endereco: { cidade: "Santos" } } })
+db.clientes.findOne({ _id: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertMany([
+  { _id: 1, nome: "Ana", endereco: { rua: "das Acácias", numero: 12, cidade: "São Paulo" } }
+])
+db.clientes.updateOne({ _id: 1 }, { $set: { "endereco.cidade": "Santos" } })
+db.clientes.findOne({ _id: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>9. Campo ausente, campo <code>null</code> e campo vazio</h2>
+
+<p>Dentro de um grupo, três situações parecem iguais e não são: o campo <strong>não existe</strong> (o Bruno não tem <code>contato</code>), o campo existe com <strong><code>null</code></strong> (a Ana tem <code>contato.telefone: null</code>) e o campo existe com <strong>texto vazio</strong> (<code>""</code>). Para o MongoDB, <code>null</code> e "não existe" se comportam de forma parecida na busca por igualdade:</p>
+
+<pre class="file" data-file="telefone-null.js">db.clientes.find({ "contato.telefone": null })</pre>
+
+<pre class="term">loja> db.clientes.find({ "contato.telefone": null })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    endereco: {
+      rua: 'das Acácias',
+      numero: 12,
+      cidade: 'São Paulo',
+      cep: '01234-000'
+    },
+    contato: { email: 'ana@notebook', telefone: null }
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    endereco: {
+      rua: 'das Palmeiras',
+      numero: 340,
+      cidade: 'Rio de Janeiro',
+      cep: '20000-000'
+    }
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    endereco: { rua: 'do Sol', numero: 8, cidade: 'São Paulo', cep: '04567-000' },
+    contato: { email: 'carla@notebook' }
+  }
+]</pre>
+
+<p>Três documentos voltaram: a Ana porque o telefone é <code>null</code> de verdade; o Bruno e a Carla porque o caminho <code>contato.telefone</code> não existe neles, e "não existe" também casa com <code>null</code>. Se a pergunta é "quem <strong>tem</strong> o campo", use <code>$exists</code> (aula <a href="op-exists.html">$exists</a>), que separa os dois casos:</p>
+
+<pre class="file" data-file="dora.js">db.clientes.insertOne({ _id: 4, nome: "Dora" })</pre>
+
+<p>Depois de inserir uma cliente sem endereço nenhum, a pergunta "quem não tem cidade?" é respondida assim:</p>
+
+<pre class="file" data-file="sem-cidade.js">db.clientes.find({ "endereco.cidade": { $exists: false } }, { nome: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.clientes.find({ "endereco.cidade": { $exists: false } }, { nome: 1, _id: 0 })
+[ { nome: 'Dora' } ]</pre>
+
+<p>A Dora é a única que aparece: ela não tem o caminho <code>endereco.cidade</code>, enquanto as outras três têm. Guarde a diferença: <strong>igualdade com <code>null</code> pega os dois casos; <code>$exists</code> distingue.</strong> Nesta aula, o que importa é que o caminho com ponto funciona igual quando o grupo está ausente: ele simplesmente não encontra nada.</p>
+
+<hr>
+
+<h2>10. Aninhar ou separar em outra coleção?</h2>
+
+<p>Toda decisão de estrutura tem um custo. Aninhar é ótimo quando os dados <strong>são lidos juntos</strong> e mudam juntos: o endereço do cliente só faz sentido com o cliente. Você lê uma ficha e tem tudo; uma atualização grava tudo de uma vez, sem risco de ficar metade.</p>
+
+<p>O custo aparece quando o grupo é <strong>grande</strong> ou <strong>repetido</strong>. Um documento tem limite de 16 MB. Se cada cliente carregar todos os pedidos dentro de si, um cliente antigo pode estourar esse limite — e o pedido deixa de ser algo que se consulta por conta própria ("todos os pedidos pendentes de hoje") para virar um pedaço escondido dentro de cada ficha. Nesse caso, o pedido vira documento em outra coleção, guardando só o <code>_id</code> do cliente.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Aninhe</th><th>Separe em outra coleção</th></tr>
+<tr><td>O grupo só é lido junto com o dono</td><td>sim (endereço, contato)</td><td>—</td></tr>
+<tr><td>O grupo cresce sem parar</td><td>—</td><td>sim (pedidos, mensagens, logs)</td></tr>
+<tr><td>Precisa consultar o grupo sozinho, por qualquer documento</td><td>—</td><td>sim</td></tr>
+<tr><td>Um grupo, no máximo alguns por dono</td><td>sim (dois endereços, três telefones)</td><td>—</td></tr>
+<tr><td>O grupo é compartilhado por muitos donos</td><td>—</td><td>sim (categorias, fornecedores)</td></tr>
+</table>
+</div>
+
+<p>A aula <a href="embed-vs-ref.html">Aninhar × Referenciar</a> aprofunda a decisão com números. Para o nível 1, guarde o critério: <strong>se o grupo é pequeno, limitado e sempre lido junto, aninhe</strong>. É o caso do endereço.</p>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Três tropeços reais, com a mensagem como o MongoDB devolve. As duas primeiras não dão erro — e é por isso que são piores.</p>
+
+<div class="cenario">
+<strong>Erro 1 — o ponto sem aspas</strong>
+<p>O mais comum de todos, e o único que avisa:</p>
+<pre class="file" data-file="errado1.js">db.clientes.find({ endereco.cidade: "São Paulo" })</pre>
+<pre class="out">SyntaxError: Unexpected token, expected "," (1:27)</pre>
+<p>O erro é do <code>mongosh</code>, não do MongoDB: o comando nem foi enviado, porque não é JavaScript válido. A coluna 27 aponta o ponto. <strong>Como consertar:</strong> <code>{ "endereco.cidade": "São Paulo" }</code>. Se o caminho tiver três níveis, as aspas continuam envolvendo o caminho inteiro: <code>"entrega.endereco.cidade"</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — pedir o grupo inteiro achando que é um campo</strong>
+<p>A Ana quis "os clientes de São Paulo" e escreveu o grupo, não o caminho:</p>
+<pre class="file" data-file="errado2.js">db.clientes.find({ endereco: { cidade: "São Paulo" } })</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>Nenhuma mensagem, nenhum resultado. O MongoDB comparou o grupo inteiro (quatro campos) com o objeto do filtro (um campo) e não achou igual. <strong>Como consertar:</strong> use o caminho com ponto e aspas. Se você realmente quer comparar o grupo inteiro, escreva todos os campos, na mesma ordem em que foram gravados.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$set</code> sem ponto apaga os irmãos</strong>
+<p>A pior das três, porque a resposta diz que deu tudo certo:</p>
+<pre class="file" data-file="errado3.js">db.clientes.updateOne({ _id: 1 }, { $set: { endereco: { cidade: "Santos" } } })</pre>
+<pre class="out">{ acknowledged: true, insertedId: null, matchedCount: 1, modifiedCount: 1, upsertedCount: 0 }</pre>
+<p>Um documento alterado, nenhum aviso — e o endereço virou <code>{ cidade: 'Santos' }</code>, sem rua, número ou CEP. <strong>Como consertar:</strong> <code>$set: { "endereco.cidade": "Santos" }</code>. Antes de rodar uma atualização em dados de verdade, faça um <code>findOne()</code> com o mesmo filtro para ver o que vai ser atingido e, depois, outro para conferir o resultado.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que faz</th></tr>
+<tr><td><code>{ endereco: { rua: "…", numero: 12 } }</code></td><td>grava um grupo dentro do documento</td></tr>
+<tr><td><code>{ "endereco.cidade": "São Paulo" }</code></td><td>filtra pelo campo de dentro do grupo</td></tr>
+<tr><td><code>{ endereco: { cidade: "São Paulo" } }</code></td><td>compara o grupo inteiro: quase sempre vazio</td></tr>
+<tr><td><code>{ "entrega.endereco.cidade": "Santos" }</code></td><td>filtra no terceiro nível</td></tr>
+<tr><td><code>{ "endereco.cidade": 1 }</code></td><td>projeta só aquele campo, mantendo o grupo</td></tr>
+<tr><td><code>{ endereco: 1 }</code></td><td>projeta o grupo inteiro</td></tr>
+<tr><td><code>{ $set: { "endereco.cidade": "Santos" } }</code></td><td>troca só a cidade</td></tr>
+<tr><td><code>{ $set: { endereco: { cidade: "Santos" } } }</code></td><td>troca o grupo todo (apaga o resto)</td></tr>
+<tr><td><code>{ "contato.telefone": null }</code></td><td>casa com <code>null</code> e com campo ausente</td></tr>
+<tr><td><code>{ "endereco.cidade": { $exists: false } }</code></td><td>só os documentos sem aquele caminho</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem</th><th>Causa provável</th><th>Como resolver</th></tr>
+<tr><td><code>SyntaxError: Unexpected token, expected ","</code></td><td>ponto no caminho sem aspas</td><td>escreva <code>"endereco.cidade"</code></td></tr>
+<tr><td>Lista vazia ao filtrar por grupo</td><td>comparação do grupo inteiro</td><td>troque pelo caminho com ponto</td></tr>
+<tr><td>Atualização "bem-sucedida" que apagou campos</td><td><code>$set</code> no nome do grupo</td><td>use <code>$set</code> no caminho com ponto</td></tr>
+<tr><td>Busca por <code>null</code> traz documentos sem o campo</td><td>ausente casa com <code>null</code></td><td>use <code>$exists: false</code> para separar</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Como filtrar os clientes cuja cidade está dentro do grupo <code>endereco</code>?</p><label><input type="radio" name="q1"> <code>find({ endereco.cidade: "São Paulo" })</code></label><label><input type="radio" name="q1"> <code>find({ endereco: "São Paulo" })</code></label><label><input type="radio" name="q1"> <code>find({ "endereco.cidade": "São Paulo" })</code></label><label><input type="radio" name="q1"> <code>find({ cidade: "endereco.São Paulo" })</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. O que <code>{ endereco: { cidade: "São Paulo" } }</code> procura?</p><label><input type="radio" name="q2"> um grupo <code>endereco</code> exatamente igual a <code>{ cidade: "São Paulo" }</code></label><label><input type="radio" name="q2"> qualquer grupo que tenha cidade São Paulo</label><label><input type="radio" name="q2"> o campo <code>cidade</code> no topo do documento</label><label><input type="radio" name="q2"> todos os documentos com endereço</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. O que acontece com <code>{ $set: { endereco: { cidade: "Santos" } } }</code>?</p><label><input type="radio" name="q3"> o MongoDB junta a cidade nova com as antigas</label><label><input type="radio" name="q3"> dá erro, porque <code>$set</code> não aceita objetos</label><label><input type="radio" name="q3"> muda só a cidade e mantém rua e número</label><label><input type="radio" name="q3"> troca o grupo todo: rua, número e CEP desaparecem</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.clientes.find({ "<input data-answer="endereco.cidade">": "São Paulo" })</div></div>
+
+<h3>Missão final: dois clientes, uma cidade</h3>
+
+<div class="trymongosh" data-goal="cmd:&quot;endereco\.cidade&quot; outre:nome: 'Ana'[\s\S]*nome: 'Carla' semerro">
+<p class="try-task"><strong>Missão:</strong> insira as duas fichas abaixo — Ana com <code>endereco.cidade</code> São Paulo e Bruno no Rio — e depois traga <strong>só os paulistas</strong>, filtrando pelo caminho de dentro do grupo. A saída tem de mostrar a Ana e não o Bruno.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertMany([
+  { _id: 1, nome: "Ana", endereco: { cidade: "São Paulo" } },
+  { _id: 2, nome: "Bruno", endereco: { cidade: "Rio de Janeiro" } },
+  { _id: 3, nome: "Carla", endereco: { cidade: "São Paulo" } }
+])
+db.clientes.find({ endereco: { cidade: "São Paulo" } })</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertMany([
+  { _id: 1, nome: "Ana", endereco: { cidade: "São Paulo" } },
+  { _id: 2, nome: "Bruno", endereco: { cidade: "Rio de Janeiro" } },
+  { _id: 3, nome: "Carla", endereco: { cidade: "São Paulo" } }
+])
+db.clientes.find({ "endereco.cidade": "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Um documento pode ter <strong>outro documento dentro</strong>, num campo: <code>endereco: { rua: …, cidade: … }</code>.</li>
+  <li>Para falar com o campo de dentro, use o caminho com ponto <strong>entre aspas</strong>: <code>{ "endereco.cidade": "São Paulo" }</code>.</li>
+  <li>Sem aspas, o <code>mongosh</code> recusa com <code>SyntaxError</code> antes de enviar ao servidor.</li>
+  <li>Escrever o grupo sem ponto compara o objeto <strong>inteiro</strong>, com os mesmos campos e a mesma ordem — quase sempre dá lista vazia.</li>
+  <li>A projeção aceita o caminho: <code>{ "endereco.cidade": 1 }</code> mantém a estrutura <code>endereco: { cidade: … }</code>.</li>
+  <li>Três níveis funcionam do mesmo jeito: <code>"entrega.endereco.cidade"</code>.</li>
+  <li><code>$set</code> com caminho troca só aquele campo; <code>$set</code> no nome do grupo troca o grupo todo e apaga o resto, sem aviso.</li>
+  <li>Buscar por <code>null</code> também encontra documentos em que o caminho não existe; <code>$exists</code> separa os dois casos.</li>
+  <li>Aninhe o que é pequeno, limitado e lido junto; separe em outra coleção o que cresce sem parar ou é consultado sozinho.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

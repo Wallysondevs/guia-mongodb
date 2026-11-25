@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB arrays — listas dentro do documento | Guia MongoDB</title>
+<meta name="description" content="Arrays no MongoDB para quem nunca usou banco: guardar etiquetas num campo, filtrar por um item, exigir todos com $all, contar com $size e exigir o mesmo item com $elemMatch.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">arrays</span></h1>
+
+<p class="intro">A <strong>Ana</strong> marca cada cliente com etiquetas: <em>dev</em>, <em>leitura</em>, <em>design</em>. Na planilha ela tinha uma coluna "tag1" e outra "tag2", e quando alguém ganhava a terceira etiqueta não havia onde escrever. No MongoDB, um campo pode guardar uma <strong>lista</strong> — em inglês, <em>array</em> — de quantos valores você quiser: <code>tags: ["dev", "leitura"]</code>. O interessante é que a lista não é um pacote fechado: o MongoDB sabe procurar <em>dentro</em> dela, contar quantos itens tem e até exigir que duas condições valham no mesmo item. Nesta aula você aprende as quatro perguntas que se faz a uma lista.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Como gravar uma lista dentro de um documento e o que o <code>mongosh</code> mostra.</li>
+  <li>Filtrar por <strong>um item</strong> da lista: <code>{ tags: "dev" }</code>, sem colchetes.</li>
+  <li>Comparar a <strong>lista inteira</strong>, na ordem — e por que isso quase nunca é o que você quer.</li>
+  <li><code>$all</code>: exigir todos os itens, em qualquer ordem.</li>
+  <li><code>$size</code>: filtrar pelo número de itens (e o erro de passar texto).</li>
+  <li>A posição <code>"tags.0"</code>: o primeiro item da lista.</li>
+  <li>Listas de documentos: o caso dos itens de um pedido.</li>
+  <li><code>$elemMatch</code>: quando as duas condições têm de valer no <strong>mesmo</strong> item.</li>
+  <li>Projetar um pedaço da lista com <code>$slice</code> e com <code>$elemMatch</code>.</li>
+  <li>Crescer a lista com <code>$push</code> e <code>$addToSet</code>.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), no banco <code>loja</code> com o shell <code>mongosh</code>. As três fichas de <code>usuarios</code> têm listas de tamanhos diferentes — a Carla tem só uma etiqueta — e é isso que faz as consultas desta aula ficarem interessantes.</p>
+
+<hr>
+
+<h2>1. A ideia: a etiqueta colada no fichário</h2>
+
+<p>Volte ao fichário da biblioteca. Cada ficha tem, no canto, etiquetas adesivas: "romance", "brasileiro", "usado". Não são três fichas, nem três campos separados: são três etiquetas <strong>na mesma ficha</strong>, e você pode colar quantas quiser. Para achar os livros de romance, o atendente não precisa saber se a etiqueta é a primeira ou a terceira — basta existir.</p>
+
+<p>A lista no MongoDB funciona assim. O campo <code>tags</code> guarda a coleção de etiquetas daquele cliente, na ordem em que foram coladas. E o MongoDB tem duas perguntas diferentes para ela: "tem a etiqueta X?" e "as etiquetas são exatamente estas, nesta ordem?". A primeira pergunta é a do dia a dia; a segunda quase nunca é a que você quer, mas é a que o banco faz se você escrever colchetes no filtro. Meia aula é sobre essa diferença.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>Três etiquetas coladas na mesma ficha</td><td><code>tags: ["dev", "leitura"]</code></td></tr>
+<tr><td>"Essa ficha tem a etiqueta dev?"</td><td><code>{ tags: "dev" }</code></td></tr>
+<tr><td>"As etiquetas são exatamente dev e leitura, nessa ordem?"</td><td><code>{ tags: ["dev", "leitura"] }</code></td></tr>
+<tr><td>"Quantas etiquetas tem?"</td><td><code>{ tags: { $size: 2 } }</code></td></tr>
+<tr><td>"Qual é a primeira etiqueta?"</td><td><code>{ "tags.0": "dev" }</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Lista é o jeito certo de guardar "vários"</strong>
+<p>Toda vez que você sentir vontade de criar <code>tag1</code>, <code>tag2</code>, <code>tag3</code>, pare: o campo é uma lista. Você ganha três coisas de graça — não precisa combinar antes quantos valores cabem, o MongoDB sabe buscar dentro, e a lista toda é atualizada numa gravação só.</p>
+</div>
+
+<hr>
+
+<h2>2. Como é uma lista dentro do documento</h2>
+
+<p>As fichas de <code>usuarios</code> têm o campo <code>tags</code> com uma lista de textos. A Carla tem um item só, e isso é perfeitamente normal:</p>
+
+<pre class="file" data-file="usuarios.js">db.usuarios.find()</pre>
+
+<pre class="term">loja> db.usuarios.find()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]</pre>
+
+<p>A lista aparece entre colchetes, com os itens separados por vírgula. O <code>mongosh</code> põe <strong>um espaço depois do colchete de abertura</strong> e antes do de fechamento — <code>[ 'dev', 'leitura' ]</code> — e mantém tudo numa linha quando os itens são curtos. Se a lista for longa, ele quebra em várias linhas:</p>
+
+<pre class="file" data-file="lista-grande.js">db.usuarios.findOne({ _id: 2 }).tags</pre>
+
+<pre class="term">loja> db.usuarios.findOne({ _id: 2 }).tags
+[ 'dev', 'musica' ]</pre>
+
+<p>Este último comando mostra um truque útil: <code>.tags</code> no fim acessa o campo do documento devolvido pelo <code>findOne()</code>. Sai só a lista, sem o resto da ficha. Com <code>find()</code> isso não funciona, porque o resultado é uma lista de documentos, e uma lista de documentos não tem o campo <code>tags</code> (a aula <a href="findOne.html">findOne()</a> explica essa diferença).</p>
+
+<p>Para gravar, é só escrever a lista no documento:</p>
+
+<pre class="file" data-file="inserir.js">db.usuarios.insertOne({
+  nome: "Dora",
+  tags: ["dev", "cafe", "viagem"]
+})</pre>
+
+<p>Cada item pode ser de qualquer tipo — texto, número, data, outro documento. Misturar tipos na mesma lista é permitido, mas raramente é boa ideia: fica difícil saber o que esperar ao ler o campo.</p>
+
+<hr>
+
+<h2>3. Filtrar por um item: <code>{ tags: "dev" }</code></h2>
+
+<p>Aqui está a parte que confunde todo mundo. Para achar as fichas que têm a etiqueta <em>dev</em>, você <strong>não</strong> escreve uma lista no filtro. Escreve o valor sozinho:</p>
+
+<pre class="file" data-file="tem-dev.js">db.usuarios.find({ tags: "dev" })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: "dev" })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]</pre>
+
+<dl class="anatomy">
+  <dt>tags</dt><dd>o <strong>nome do campo</strong> que guarda a lista. Sem ponto, sem colchete: é o campo inteiro que está sendo consultado.</dd>
+  <dt>:</dt><dd>a ligação com o valor procurado. Dois-pontos, não sinal de igual.</dd>
+  <dt>"dev"</dt><dd>o <strong>item</strong> procurado, como valor simples (texto entre aspas). O MongoDB entende: "existe algum item da lista igual a este?". Se você escrevesse <code>["dev"]</code>, a pergunta mudaria (seção 4).</dd>
+  <dt>{ }</dt><dd>o filtro, como sempre. O que muda aqui é só o significado do valor: quando o campo é uma lista, um valor simples significa "contém".</dd>
+</dl>
+
+<p>O resultado traz a ficha inteira, com a lista completa — inclusive a etiqueta que você não pediu. O filtro escolhe <strong>documentos</strong>, não itens. E se você procurar uma etiqueta que ninguém tem, a resposta é a lista vazia:</p>
+
+<pre class="file" data-file="tem-cozinha.js">db.usuarios.find({ tags: "cozinha" })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: "cozinha" })
+
+loja> </pre>
+
+<div class="trymongosh" data-goal="cmd:find\(\{\s*tags: &quot;dev&quot; outre:tags: \[ 'dev', 'musica' \] semerro">
+<p class="try-task"><strong>Missão:</strong> a busca abaixo exige as <em>duas</em> etiquetas <code>dev</code> e <code>leitura</code> na mesma lista e só acha a Ana. Mude o filtro para trazer <strong>todos os que têm a etiqueta <code>dev</code></strong> — a Ana e o Bruno.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ tags: ["dev", "leitura"] })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ tags: "dev" })</pre>
+</div>
+
+<hr>
+
+<h2>4. Comparar a lista inteira: os colchetes mudam a pergunta</h2>
+
+<p>Quando você escreve uma lista no filtro, o MongoDB entende "a lista é <strong>exatamente</strong> esta": mesmos itens, mesma quantidade e <strong>mesma ordem</strong>.</p>
+
+<pre class="file" data-file="lista-exata.js">db.usuarios.find({ tags: ["dev", "leitura"] })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: ["dev", "leitura"] })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<p>Achou a Ana porque a lista dela é <em>exatamente</em> <code>["dev", "leitura"]</code>. A Carla tem uma lista de um item; o Bruno tem outra combinação; nenhum dos dois casa. Agora troque a ordem dos mesmos dois itens:</p>
+
+<pre class="file" data-file="ordem-trocada.js">db.usuarios.find({ tags: ["leitura", "dev"] })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: ["leitura", "dev"] })
+
+loja> </pre>
+
+<p>Nada, mesmo com a Ana tendo as duas etiquetas. Lista é <strong>ordenada</strong> para efeito de comparação: <code>["dev", "leitura"]</code> e <code>["leitura", "dev"]</code> são valores diferentes. É por isso que este guia evita os colchetes no filtro, a não ser que você realmente queira "exatamente esta lista, nesta ordem" — o que faz sentido para, por exemplo, uma sequência de passos de um processo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>Pergunta que o MongoDB faz</th><th>Resultado</th></tr>
+<tr><td><code>{ tags: "dev" }</code></td><td>a lista contém <code>dev</code>?</td><td>Ana e Bruno</td></tr>
+<tr><td><code>{ tags: ["dev", "leitura"] }</code></td><td>a lista é exatamente <code>["dev", "leitura"]</code>?</td><td>Ana</td></tr>
+<tr><td><code>{ tags: ["leitura", "dev"] }</code></td><td>a lista é exatamente <code>["leitura", "dev"]</code>?</td><td>ninguém</td></tr>
+<tr><td><code>{ tags: { $all: ["dev", "leitura"] } }</code></td><td>a lista contém <code>dev</code> <strong>e</strong> <code>leitura</code>?</td><td>Ana</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. <code>$all</code>: todos os itens, em qualquer ordem</h2>
+
+<p>Quando você quer "tem as duas etiquetas, não importa em que ordem", o operador é <code>$all</code> ("todos"). Ele recebe uma lista e exige que <strong>cada</strong> item dela exista no documento:</p>
+
+<pre class="file" data-file="todas.js">db.usuarios.find({ tags: { $all: ["dev", "leitura"] } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $all: ["dev", "leitura"] } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]</pre>
+
+<p>Só a Ana, porque é a única com as duas etiquetas. A lista dentro do <code>$all</code> pode estar em qualquer ordem e pode ser maior que a lista do documento? Não: se você pedir três etiquetas e o documento tiver duas, ele não casa — <code>$all</code> exige todas as pedidas. A diferença para o filtro com colchetes é que <code>$all</code> não exige que o documento tenha <strong>só</strong> aquelas etiquetas. Uma ficha com quatro etiquetas passa, desde que inclua todas as pedidas.</p>
+
+<p>Detalhe de custo: <code>$all</code> com um item só é o mesmo que a igualdade simples. Use a forma curta, <code>{ tags: "dev" }</code> — é mais fácil de ler e não muda o resultado.</p>
+
+<hr>
+
+<h2>6. <code>$size</code>: filtrar pelo tamanho da lista</h2>
+
+<p><code>$size</code> ("tamanho") não olha o conteúdo, e sim quantos itens a lista tem:</p>
+
+<pre class="file" data-file="duas-tags.js">db.usuarios.find({ tags: { $size: 2 } })</pre>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $size: 2 } })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]</pre>
+
+<p>A Ana e o Bruno têm duas etiquetas cada; a Carla tem uma e fica de fora. Repare que o valor de <code>$size</code> é um <strong>número</strong>, sem aspas. Se você puser aspas, o servidor recusa (seção 11) — e é bom que recuse, porque "2" e 2 são coisas diferentes em qualquer lugar do MongoDB.</p>
+
+<p>Uma limitação que vale saber desde já: <code>$size</code> só aceita um número exato. Não existe <code>$size: { $gt: 1 }</code>. Para "duas ou mais etiquetas", o caminho é a agregação com <code>$expr</code> e <code>$size</code> (aula <a href="aggregate.html">aggregate()</a>) — mais lento, porque não usa o índice. Na prática, quem precisa muito disso guarda também um campo <code>qtdTags</code> atualizado junto.</p>
+
+<hr>
+
+<h2>7. A posição: <code>"tags.0"</code> é o primeiro item</h2>
+
+<p>Cada item da lista tem uma posição, começando em <strong>zero</strong>: o primeiro é 0, o segundo é 1, e assim por diante. A posição entra no caminho, depois do ponto, como um campo qualquer:</p>
+
+<pre class="file" data-file="primeira-tag.js">db.usuarios.find({ "tags.0": "dev" })</pre>
+
+<pre class="term">loja> db.usuarios.find({ "tags.0": "dev" })
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]</pre>
+
+<p>Aqui os dois têm <em>dev</em> na primeira posição. Se a Ana tivesse <code>["leitura", "dev"]</code>, ela não apareceria — a consulta olha só o item 0.</p>
+
+<div class="warning">
+<strong>A posição é frágil</strong>
+<p>Filtrar por <code>"tags.0"</code> amarra o dado à ordem. No dia em que alguém inserir uma etiqueta no começo da lista, todas as suas consultas passam a responder outra coisa. Use posição para listas que têm significado de sequência (o primeiro passo de um processo), não para etiquetas.</p>
+</div>
+
+<hr>
+
+<h2>8. Listas de documentos: os itens de um pedido</h2>
+
+<p>Uma lista pode conter objetos, não só textos. É o que acontece com o campo <code>itens</code> de <code>pedidos</code>: cada item tem produto, quantidade e preço.</p>
+
+<pre class="file" data-file="pedido.js">db.pedidos.findOne({ _id: 1 })</pre>
+
+<pre class="term">loja> db.pedidos.findOne({ _id: 1 })
+{
+  _id: 1,
+  cliente: 'Ana',
+  status: 'entregue',
+  itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+}</pre>
+
+<p>Para filtrar por um campo de dentro dos itens, o caminho atravessa a lista e o ponto continua valendo:</p>
+
+<pre class="file" data-file="camiseta.js">db.pedidos.find({ "itens.produto": "Camiseta" })</pre>
+
+<pre class="term">loja> db.pedidos.find({ "itens.produto": "Camiseta" })
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    status: 'entregue',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+  }
+]</pre>
+
+<p>O MongoDB entende "existe algum item cujo <code>produto</code> seja Camiseta". Note que o caminho <strong>não</strong> precisa da posição: <code>"itens.produto"</code> vale para qualquer item da lista.</p>
+
+<p>O problema aparece quando você combina duas condições. O filtro abaixo pede dois campos do mesmo item, mas o MongoDB os avalia <strong>item por item, separadamente</strong>:</p>
+
+<pre class="file" data-file="duas-condicoes.js">db.pedidos.find({ "itens.produto": "Camiseta", "itens.qtd": 2 })</pre>
+
+<p>Se um pedido tem um item "Camiseta" de quantidade 1 e outro item de quantidade 2, ele casa — mesmo que <em>nenhum</em> item seja Camiseta com quantidade 2. O MongoDB só verifica que existe algum item com produto Camiseta e algum item com qtd 2; não que seja o mesmo. Para exigir o mesmo item, existe <code>$elemMatch</code> ("casa elemento"):</p>
+
+<pre class="file" data-file="elem-match.js">db.pedidos.find({ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } })</pre>
+
+<pre class="term">loja> db.pedidos.find({ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } })
+[
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    status: 'pendente',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+  }
+]</pre>
+
+<p><code>$elemMatch</code> recebe um filtro inteiro e o aplica a <strong>um</strong> item por vez. Só casa se existir um item que satisfaça todas as condições ao mesmo tempo. É o operador certo para "um item que seja X <em>e</em> tenha Y".</p>
+
+<div class="trymongosh" data-goal="cmd:elemMatch outre:\[\]\s*$ semerro">
+<p class="try-task"><strong>Missão:</strong> nenhum desses pedidos tem um item <em>Camiseta</em> com quantidade 2. O filtro simples devolve o pedido da Carla por engano, porque as duas condições são satisfeitas por itens diferentes. Troque o filtro por <code>$elemMatch</code> para exigir as duas condições <strong>no mesmo item</strong> e veja o resultado vazio.</p>
+<pre class="script" data-file="mongosh">db.pedidos.insertMany([
+  { _id: 101, cliente: "Ana", itens: [ { produto: "Camiseta", qtd: 1 } ] },
+  { _id: 102, cliente: "Bruno", itens: [ { produto: "Caneca", qtd: 2 } ] },
+  { _id: 103, cliente: "Carla", itens: [ { produto: "Camiseta", qtd: 1 }, { produto: "Caneca", qtd: 2 } ] }
+])
+db.pedidos.find({ "itens.produto": "Camiseta", "itens.qtd": 2 })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.insertMany([
+  { _id: 101, cliente: "Ana", itens: [ { produto: "Camiseta", qtd: 1 } ] },
+  { _id: 102, cliente: "Bruno", itens: [ { produto: "Caneca", qtd: 2 } ] },
+  { _id: 103, cliente: "Carla", itens: [ { produto: "Camiseta", qtd: 1 }, { produto: "Caneca", qtd: 2 } ] }
+])
+db.pedidos.find({ itens: { $elemMatch: { produto: "Camiseta", qtd: 2 } } })</pre>
+</div>
+
+<hr>
+
+<h2>9. Mostrar só um pedaço da lista</h2>
+
+<p>Projetar uma lista inteira é fácil: <code>{ itens: 1 }</code>. O problema é quando a lista tem 200 itens e você quer ver o primeiro. Para isso existe <code>$slice</code> ("fatia"), que dentro da projeção corta a lista sem filtrar documentos:</p>
+
+<pre class="file" data-file="slice.js">db.usuarios.find({}, { nome: 1, tags: { $slice: 1 }, _id: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, tags: { $slice: 1 }, _id: 0 })
+[
+  { nome: 'Ana', tags: [ 'dev' ] },
+  { nome: 'Bruno', tags: [ 'dev' ] },
+  { nome: 'Carla', tags: [ 'design' ] }
+]</pre>
+
+<p><code>$slice: 1</code> quer dizer "os 1 primeiros". <code>$slice: -1</code> traz o último, e <code>$slice: [2, 3]</code> traz 3 itens a partir da posição 2 (pule 2, pegue 3). Sempre em <strong>todos</strong> os documentos: <code>$slice</code> não escolhe documentos, ele só corta a lista de cada um.</p>
+
+<p>Para projetar o item que <em>casou</em> com o filtro, existe o operador posicional <code>$</code>, e para escolher por condição, o <code>$elemMatch</code> na projeção:</p>
+
+<pre class="file" data-file="posicional.js">db.pedidos.find({ "itens.produto": "Camiseta" }, { "itens.$": 1 })</pre>
+
+<pre class="term">loja> db.pedidos.find({ "itens.produto": "Camiseta" }, { "itens.$": 1 })
+[
+  { _id: 1, itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ] }
+]</pre>
+
+<p>O <code>"itens.$"</code> significa "só o primeiro item que casou com o filtro". Se dois itens casarem, ele devolve o primeiro. E, como todo operador de projeção, não altera nada no documento: é só a forma de mostrar.</p>
+
+<hr>
+
+<h2>10. Crescer a lista: <code>$push</code> e <code>$addToSet</code></h2>
+
+<p>Para acrescentar um item, use <code>$push</code> ("empurrar"). Para acrescentar só se ainda não existir, use <code>$addToSet</code> ("adicionar ao conjunto"):</p>
+
+<pre class="file" data-file="push.js">db.usuarios.updateOne({ _id: 1 }, { $push: { tags: "cafe" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ _id: 1 }, { $push: { tags: "cafe" } }); db.usuarios.findOne({ _id: 1 })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura', 'cafe' ],
+  vip: true
+}</pre>
+
+<p>O item novo entra no <strong>fim</strong> da lista. Agora, tentando adicionar uma etiqueta que já existe, com cada um dos dois operadores:</p>
+
+<pre class="file" data-file="addtoset.js">db.usuarios.updateOne({ _id: 1 }, { $addToSet: { tags: "dev" } }); db.usuarios.findOne({ _id: 1 })</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ _id: 1 }, { $addToSet: { tags: "dev" } }); db.usuarios.findOne({ _id: 1 })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ],
+  vip: true
+}</pre>
+
+<p>A lista ficou como estava: <code>$addToSet</code> não duplica. Se fosse <code>$push</code>, a Ana teria <code>dev</code> duas vezes. As duas operações, com o custo de cada uma, estão na aula <a href="op-arrays.html">$push, $pull e $addToSet</a>.</p>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Três tropeços reais. O primeiro dá erro; os outros dois devolvem vazio (ou algo diferente do que você queria), sem avisar.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$size</code> com texto</strong>
+<p>A Ana digitou o número entre aspas, como quem escreve numa planilha:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.find({ tags: { $size: "2" } })</pre>
+<pre class="out">MongoServerError: Failed to parse $size. Expected a number in: $size: "2"</pre>
+<p>"Falha ao interpretar <code>$size</code>. Esperava um número em: <code>$size: "2"</code>". O <code>$size</code> só aceita número, e o servidor mostra o valor recebido para você ver o problema. <strong>Como consertar:</strong> tire as aspas — <code>$size: 2</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — a lista inteira em vez do item</strong>
+<p>Querer achar quem tem as etiquetas <em>dev</em> e <em>leitura</em> e escrever a lista, achando que é "contém ambas":</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ tags: ["dev", "leitura"] })</pre>
+<pre class="out">[ { _id: 1, nome: 'Ana', idade: 28, cidade: 'São Paulo', tags: [ 'dev', 'leitura' ], vip: true } ]</pre>
+<p>Funcionou por coincidência: a lista da Ana é exatamente essa, na mesma ordem. Se ela tivesse uma terceira etiqueta, o resultado seria vazio — e o mesmo aconteceria com <code>["leitura", "dev"]</code>. <strong>Como consertar:</strong> para "contém X", <code>{ tags: "dev" }</code>; para "contém X e Y", <code>{ tags: { $all: ["dev", "leitura"] } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — dois valores num texto só</strong>
+<p>Apressada, a Ana escreveu as duas etiquetas dentro de uma aspa só:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ tags: "dev,leitura" })</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>Para o MongoDB, <code>"dev,leitura"</code> é um item único, de onze letras, e nenhuma lista tem esse item. <strong>Como consertar:</strong> um valor por item, separados por vírgula <em>fora</em> das aspas: <code>{ tags: { $all: ["dev", "leitura"] } }</code>.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que faz</th></tr>
+<tr><td><code>tags: ["dev", "leitura"]</code></td><td>grava uma lista de dois itens</td></tr>
+<tr><td><code>{ tags: "dev" }</code></td><td>a lista contém <code>dev</code> (em qualquer posição)</td></tr>
+<tr><td><code>{ tags: ["dev", "leitura"] }</code></td><td>a lista é exatamente essa, nesta ordem</td></tr>
+<tr><td><code>{ tags: { $all: ["dev", "leitura"] } }</code></td><td>contém todos os itens pedidos, em qualquer ordem</td></tr>
+<tr><td><code>{ tags: { $size: 2 } }</code></td><td>a lista tem exatamente 2 itens (número, sem aspas)</td></tr>
+<tr><td><code>{ "tags.0": "dev" }</code></td><td>o primeiro item é <code>dev</code></td></tr>
+<tr><td><code>{ "itens.produto": "Camiseta" }</code></td><td>algum item da lista de documentos tem esse campo</td></tr>
+<tr><td><code>{ itens: { $elemMatch: { produto: "Caneca", qtd: 2 } } }</code></td><td>o <strong>mesmo</strong> item satisfaz as duas condições</td></tr>
+<tr><td><code>{ tags: { $slice: 1 } }</code> (projeção)</td><td>mostra só o primeiro item da lista</td></tr>
+<tr><td><code>{ "itens.$": 1 }</code> (projeção)</td><td>mostra só o item que casou com o filtro</td></tr>
+<tr><td><code>{ $push: { tags: "cafe" } }</code></td><td>acrescenta no fim (pode duplicar)</td></tr>
+<tr><td><code>{ $addToSet: { tags: "dev" } }</code></td><td>acrescenta só se ainda não existir</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem / sintoma</th><th>Causa provável</th><th>Como resolver</th></tr>
+<tr><td><code>Failed to parse $size. Expected a number</code></td><td><code>$size</code> com texto</td><td><code>$size: 2</code>, sem aspas</td></tr>
+<tr><td>Lista vazia ao filtrar por duas etiquetas</td><td>colchetes comparam a lista inteira</td><td><code>$all</code> ou igualdade simples</td></tr>
+<tr><td>Lista vazia com <code>"dev,leitura"</code></td><td>dois itens dentro de um texto só</td><td>um item por valor; <code>$all</code> para exigir os dois</td></tr>
+<tr><td>Duas condições casam itens diferentes</td><td>falta <code>$elemMatch</code></td><td><code>{ itens: { $elemMatch: { … } } }</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="1"><p class="mc-q">1. O que <code>db.usuarios.find({ tags: "dev" })</code> devolve?</p><label><input type="radio" name="q1"> os documentos cuja lista de tags contém <code>dev</code></label><label><input type="radio" name="q1"> só os documentos em que <code>dev</code> é a primeira tag</label><label><input type="radio" name="q1"> os documentos cuja lista tem exatamente uma tag</label><label><input type="radio" name="q1"> erro, porque o campo é uma lista</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">2. Qual filtro exige as etiquetas <code>dev</code> e <code>leitura</code>, sem se importar com a ordem?</p><label><input type="radio" name="q2"> <code>{ tags: ["dev", "leitura"] }</code></label><label><input type="radio" name="q2"> <code>{ tags: "dev, leitura" }</code></label><label><input type="radio" name="q2"> <code>{ tags: { $size: 2 } }</code></label><label><input type="radio" name="q2"> <code>{ tags: { $all: ["dev", "leitura"] } }</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. O que <code>$elemMatch</code> garante que as condições simples <strong>não</strong> garantem?</p><label><input type="radio" name="q3"> que a lista tem pelo menos dois itens</label><label><input type="radio" name="q3"> que as duas condições valem no mesmo item da lista</label><label><input type="radio" name="q3"> que os itens estão em ordem alfabética</label><label><input type="radio" name="q3"> que o documento tem só um campo</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.find({ tags: { <input data-answer="$all">: ["dev", "leitura"] } })</div></div>
+
+<h3>Missão final: produtos com três etiquetas</h3>
+
+<div class="trymongosh" data-goal="cmd:\$size: 3 outre:tags: \[ 'verao', 'algodao', 'promocao' \] semerro">
+<p class="try-task"><strong>Missão:</strong> insira a camiseta de verão com as três etiquetas <code>verao</code>, <code>algodao</code> e <code>promocao</code> e depois traga <strong>só os produtos com exatamente três etiquetas</strong>, usando <code>$size</code>. Os outros produtos não têm <code>tags</code>, então só a camiseta deve aparecer.</p>
+<pre class="script" data-file="mongosh">db.produtos.insertOne({ nome: "Camiseta verão", tags: ["verao", "algodao", "promocao"] })
+db.produtos.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.insertOne({ nome: "Camiseta verão", tags: ["verao", "algodao", "promocao"] })
+db.produtos.find({ tags: { $size: 3 } })</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Um campo pode guardar uma <strong>lista</strong>: <code>tags: ["dev", "leitura"]</code>. Cada item pode ser texto, número ou documento.</li>
+  <li><code>{ tags: "dev" }</code> pergunta "contém este item?" e é o filtro do dia a dia.</li>
+  <li><code>{ tags: ["dev", "leitura"] }</code> compara a lista <strong>inteira</strong>, na mesma ordem — raramente é o que você quer.</li>
+  <li><code>$all</code> exige todos os itens pedidos, em qualquer ordem; <code>$size</code> filtra pelo número de itens (valor numérico).</li>
+  <li><code>"tags.0"</code> acessa a posição; usar posição amarra o dado à ordem da lista.</li>
+  <li>Em listas de documentos, <code>"itens.produto"</code> procura em qualquer item, mas condições separadas podem casar itens diferentes.</li>
+  <li><code>$elemMatch</code> exige que todas as condições valham no mesmo item — é o operador para "um item que seja X e Y".</li>
+  <li><code>$slice</code> e o operador posicional <code>$</code> cortam a lista na projeção, sem mudar os documentos.</li>
+  <li><code>$push</code> acrescenta no fim e pode duplicar; <code>$addToSet</code> só acrescenta se não existir.</li>
+  <li>Lista vazia no resultado quase sempre é filtro de lista inteira, ordem trocada ou texto com dois valores juntos.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
