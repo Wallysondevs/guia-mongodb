@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>populate() do Mongoose — juntando coleções | Guia MongoDB</title>
+<meta name="description" content="populate() do Mongoose para iniciantes: o ref no Schema, o ObjectId guardado, as duas consultas por dentro, populate com select, lean e a comparação com $lookup do MongoDB.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Mongoose <span class="hl">populate()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> tem duas coleções: <code>clientes</code>, com quem compra, e <code>compras</code>, com o que foi vendido. A compra não repete o nome do cliente — guarda só o <code>_id</code> dele. É o jeito certo de fazer (o nome muda, o <code>_id</code> não), mas na hora de mostrar a lista de compras com o nome do dono você tem um problema: o documento da compra traz um número esquisito no lugar do nome. O <code>populate()</code> do Mongoose resolve isso trocando o <code>_id</code> pelo documento de verdade. Nesta aula você vê o que ele faz, <strong>quantas consultas</strong> ele faz e por que ele não é um <code>JOIN</code>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que referenciar em vez de repetir o dado (e o custo de cada escolha).</li>
+  <li>Como declarar uma referência com <code>ref</code> no Schema.</li>
+  <li>O que é gravado: o <code>ObjectId</code>, não o documento.</li>
+  <li><code>populate()</code> na prática: de <code>ObjectId</code> para documento inteiro.</li>
+  <li>Que o <code>populate</code> são <strong>duas consultas</strong>, e como ver isso no debug.</li>
+  <li>Como trazer só alguns campos do documento referenciado.</li>
+  <li><code>populate</code> com <code>lean()</code> e o custo em memória.</li>
+  <li>O que acontece quando a referência aponta para um documento que não existe.</li>
+  <li>A alternativa do banco: <code>$lookup</code> no <code>aggregate</code>.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas com o <strong>Mongoose 8.24.11</strong> sobre o <strong>MongoDB 8.0</strong>, banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>, projeto em <code>/home/ana/loja</code>). A coleção <code>clientes</code> tem Ana (São Paulo), Bruno (Rio de Janeiro) e Carla (São Paulo); a <code>compras</code> tem a Camiseta da Ana e a Caneca do Bruno.</p>
+
+<hr>
+
+<h2>1. A ideia: a ficha que aponta para outra ficha</h2>
+
+<p>No fichário da lojinha há duas gavetas. Na gaveta <code>clientes</code> ficam as fichas completas das pessoas. Na gaveta <code>compras</code> ficam as fichas de venda, e cada uma tem, no campo "cliente", o <strong>número da ficha</strong> do comprador — não uma cópia da ficha inteira.</p>
+
+<p>Por que não copiar? Porque o cliente muda de endereço, corrige o nome, ganha o selo VIP. Se a compra guardasse uma cópia, você teria de atualizar todas as compras sempre que o cliente mudasse — e uma delas ficaria desatualizada, garantido. Guardando o número da ficha, existe um só lugar com o dado bom: a ficha do cliente.</p>
+
+<p>O preço aparece na hora de ler. Quando a Ana quer a lista de compras "com o nome do cliente", o atendente precisa de <strong>dois passos</strong>: pega as fichas de compra, lê o número em cada uma, e depois vai à gaveta de clientes buscar as fichas correspondentes. Isso é o <code>populate()</code>: ele faz o segundo passo para você. E é literalmente uma segunda consulta ao banco, não uma mágica que junta tudo num passe.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No Mongoose</th></tr>
+<tr><td>A ficha da compra com o número da ficha do cliente</td><td><code>cliente: { type: ObjectId, ref: 'Cliente' }</code></td></tr>
+<tr><td>O número anotado</td><td>O <code>ObjectId</code> gravado no campo</td></tr>
+<tr><td>Ir à gaveta de clientes e buscar as fichas</td><td><code>.populate('cliente')</code></td></tr>
+<tr><td>Trazer da ficha só o nome e o telefone</td><td><code>.populate('cliente', 'nome email')</code></td></tr>
+<tr><td>Ficha de compra apontando para ficha que não existe</td><td><code>cliente: null</code> no resultado</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O <code>ref</code> no Schema: apontando para outro Model</h2>
+
+<p>Referência não é um tipo de campo: é um <code>ObjectId</code> com uma anotação dizendo <strong>de qual Model</strong> ele veio. Essa anotação é a opção <code>ref</code>.</p>
+
+<pre class="file" data-file="Compra.js">const compraSchema = new mongoose.Schema({
+  cliente: { type: mongoose.Schema.Types.ObjectId, ref: 'Cliente' },
+  produto: String,
+  qtd: Number,
+  total: Number,
+  status: String,
+  data: Date
+});
+
+const Compra = mongoose.model('Compra', compraSchema, 'compras');</pre>
+
+<dl class="anatomy">
+  <dt>type: ObjectId</dt><dd>o tipo do campo: um identificador de 12 bytes, escrito no código como <code>ObjectId('664f…')</code>. É o mesmo tipo do <code>_id</code>, e é isso que permite a ligação.</dd>
+  <dt>ref: 'Cliente'</dt><dd>o <strong>nome do Model</strong> do outro lado — com maiúscula e no singular, igual ao que você passou em <code>mongoose.model('Cliente', …)</code>. Não é o nome da coleção: <code>'clientes'</code> aqui dá erro (seção 9).</dd>
+  <dt>cliente</dt><dd>o nome do campo. Como ele guarda um valor só, a compra aponta para <strong>um</strong> cliente. Para muitos, seria um array: <code>[{ type: ObjectId, ref: 'Cliente' }]</code>.</dd>
+  <dt>Compra</dt><dd>o Model da compra, preso à coleção <code>compras</code> pelo terceiro argumento, como você viu na aula <a href="model.html">Model</a>.</dd>
+</dl>
+
+<p>O <code>ref</code> não cria nada no banco: não há chave estrangeira, não há verificação de existência, não há cascata ao apagar. É uma anotação que o Mongoose lê para saber onde buscar quando você pedir <code>populate()</code>. Quem garante que a ligação aponta para algo real é o seu código — e é por isso que existe o caso do <code>null</code> na seção 8.</p>
+
+<p>Isso tem um lado bom e um lado ruim. O bom: gravar uma compra não precisa consultar a coleção de clientes, então a escrita é rápida e não depende de outra coleção estar no ar. O ruim: o banco aceita uma compra apontando para um cliente que nunca existiu, e ninguém reclama. Em banco de tabelas, a chave estrangeira cuidaria disso; aqui, a integridade é responsabilidade do programa — em geral, do <code>pre('save')</code> que você vai escrever na aula <a href="middleware.html">Middleware</a>.</p>
+
+<p>Há ainda o custo de espaço: um <code>ObjectId</code> ocupa 12 bytes, contra algo como 40 bytes de um e-mail repetido em cada compra. Parece pouco, mas em uma coleção de milhões de documentos é a diferença entre um índice que cabe na memória e um que não cabe. A aula <a href="embed-vs-ref.html">Embutir × Referenciar</a> discute quando repetir o dado vale a pena.</p>
+
+<div class="trymongosh" data-goal="outre:cliente: ObjectId\(">
+<p class="try-task"><strong>Missão:</strong> o campo com <code>ref</code> guarda um <strong>ObjectId</strong>, não texto. O código abaixo grava a compra com o <code>cliente</code> como texto e mostra a diferença. Grave a mesma compra com o cliente na forma de <code>ObjectId(...)</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.compras.insertOne({ produto: "Camiseta", cliente: "664f1a2b3c4d5e6f7a8b9c01" })
+db.compras.find({ produto: "Camiseta" })</pre>
+<pre class="solucao" data-file="mongosh">db.compras.insertOne({ produto: "Camiseta", cliente: ObjectId("664f1a2b3c4d5e6f7a8b9c01") })
+db.compras.find({ produto: "Camiseta" })</pre>
+</div>
+
+<hr>
+
+<h2>3. Sem <code>populate</code>: o <code>ObjectId</code> cru</h2>
+
+<p>Uma busca normal na coleção de compras traz o campo <code>cliente</code> como ele está gravado. O código abaixo seleciona só o produto e o cliente para a diferença ficar clara:</p>
+
+<pre class="file" data-file="sem-populate.js">const compras = await Compra.find().select('produto cliente -_id');
+console.log(compras);</pre>
+
+<pre class="term">$ node sem-populate.js
+[
+  {
+    cliente: new ObjectId('664f1a2b3c4d5e6f7a8b9c01'),
+    produto: 'Camiseta'
+  },
+  {
+    cliente: new ObjectId('664f1a2b3c4d5e6f7a8b9c02'),
+    produto: 'Caneca'
+  }
+]</pre>
+
+<p>É o comportamento correto e, para quem está começando, inútil na tela: o site mostraria <code>664f1a2b3c4d5e6f7a8b9c01</code> no lugar do nome. Note também que o <code>_id</code> da compra foi omitido pelo <code>select</code>, mas o <code>_id</code> do cliente aparece dentro do campo <code>cliente</code> — são coisas diferentes.</p>
+
+<hr>
+
+<h2>4. Com <code>populate</code>: o documento inteiro</h2>
+
+<p>Uma chamada troca o identificador pelo documento. É como se o campo <code>cliente</code> passasse a ser uma ficha completa:</p>
+
+<pre class="file" data-file="com-populate.js">const compras = await Compra.find()
+  .populate('cliente')
+  .select('produto cliente -_id');
+
+console.log(compras);</pre>
+
+<dl class="anatomy">
+  <dt>.populate</dt><dd>o método da consulta que pede a substituição. Ele <strong>não</strong> altera o banco: só muda o que vem no resultado.</dd>
+  <dt>('cliente')</dt><dd>o <strong>caminho</strong> a preencher, escrito igual ao nome do campo no Schema. É o mesmo texto do <code>ref</code> do outro lado? Não: aqui é o nome do campo (<code>cliente</code>), lá é o nome do Model (<code>Cliente</code>).</dd>
+  <dt>.select('produto cliente -_id')</dt><dd>a projeção da compra. O <code>select</code> é aplicado na consulta principal; o documento do cliente vem inteiro, a menos que você peça campos específicos (seção 6).</dd>
+</dl>
+
+<pre class="term">$ node com-populate.js
+[
+  {
+    cliente: {
+      _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c01'),
+      nome: 'Ana',
+      email: 'ana@lojinha.com',
+      idade: 28,
+      cidade: 'São Paulo',
+      vip: true
+    },
+    produto: 'Camiseta'
+  },
+  {
+    cliente: {
+      _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c02'),
+      nome: 'Bruno',
+      email: 'bruno@lojinha.com',
+      idade: 34,
+      cidade: 'Rio de Janeiro'
+    },
+    produto: 'Caneca'
+  }
+]</pre>
+
+<p>Agora o site pode mostrar <code>compra.cliente.nome</code>. Repare que o documento do cliente traz <strong>todos</strong> os campos dele, inclusive <code>vip</code>, que nem está no Schema do cliente neste exemplo — populate devolve o documento como o banco tem, não como o Schema descreve. Isso é prático e é um risco de privacidade: se o cliente tiver senha ou CPF na ficha, ela vem junto. A seção 6 resolve.</p>
+
+<hr>
+
+<h2>5. Por dentro: são duas consultas, não um <code>JOIN</code></h2>
+
+<p>Esta é a parte que separa quem entende de quem decora. O Mongoose faz <strong>duas</strong> consultas: primeiro busca as compras, depois busca os clientes cujos <code>_id</code> apareceram. Não existe junção no servidor. Dá para ver com o modo de depuração:</p>
+
+<pre class="file" data-file="debug.js">mongoose.set('debug', (colecao, metodo, ...args) =&gt; {
+  console.log('Mongoose:', colecao + '.' + metodo, JSON.stringify(args[0]), JSON.stringify(args[1]));
+});
+
+await Compra.find().populate('cliente').select('produto -_id');</pre>
+
+<pre class="term">$ node debug.js
+Mongoose: compras.find {} {"projection":{"produto":1,"_id":0,"cliente":1}}
+Mongoose: clientes.find {"_id":{"$in":["664f1a2b3c4d5e6f7a8b9c01","664f1a2b3c4d5e6f7a8b9c02"]}} {}</pre>
+
+<p>Leia as duas linhas. A primeira busca as compras, com projeção que inclui <code>cliente</code> mesmo que você não tenha pedido — o Mongoose precisa do <code>_id</code> para o segundo passo. A segunda busca os clientes com <code>{ _id: { $in: [ … ] } }</code>, uma consulta só, com todos os identificadores de uma vez. Duas idas ao banco, não uma por compra: por isso o <code>populate</code> é eficiente em lista.</p>
+
+<p>E é por isso que ele <strong>não</strong> é um <code>JOIN</code>. Um <code>JOIN</code> acontece dentro do banco, num único comando, com o otimizador escolhendo o caminho. O <code>populate</code> acontece no seu processo, com duas idas e uma montagem em memória. Consequências práticas: você não consegue filtrar compras <em>pelo campo do cliente</em> no mesmo comando (precisa buscar os clientes primeiro e filtrar por <code>_id</code>); não consegue ordenar pelo nome do cliente; e uma lista com dez mil compras gera um <code>$in</code> com até dez mil identificadores.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operação</th><th><code>populate()</code></th><th><code>$lookup</code></th></tr>
+<tr><td>Onde roda</td><td>no seu programa (Node)</td><td>dentro do banco</td></tr>
+<tr><td>Quantas idas ao banco</td><td>2 (ou mais, com populate aninhado)</td><td>1</td></tr>
+<tr><td>Filtrar pelo campo do outro documento</td><td>não, no mesmo comando</td><td>sim</td></tr>
+<tr><td>Ordenar pelo campo do outro documento</td><td>não</td><td>sim</td></tr>
+<tr><td>Legibilidade do código</td><td>alta</td><td>baixa até você se acostumar</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. Trazer só alguns campos: <code>populate</code> com <code>select</code></h2>
+
+<p>O segundo argumento do <code>populate</code> é a projeção do documento referenciado. É o que você usa para não trazer a ficha inteira (e para não vazar campo que não deve sair):</p>
+
+<pre class="file" data-file="populate-select.js">const compras = await Compra.find()
+  .populate('cliente', 'nome -_id')
+  .select('produto cliente -_id');
+console.log(compras);</pre>
+
+<pre class="term">$ node populate-select.js
+[
+  { cliente: { nome: 'Ana' }, produto: 'Camiseta' },
+  { cliente: { nome: 'Bruno' }, produto: 'Caneca' }
+]</pre>
+
+<p>A sintaxe é a mesma do <code>select</code> da aula <a href="consultas-mongoose.html">Consultando</a>: nomes separados por espaço, <code>-</code> para excluir. Repare que o <code>_id</code> do cliente sumiu — às vezes você quer mantê-lo, para o link "ver cliente". Nesse caso, <code>.populate('cliente', 'nome')</code> e o <code>_id</code> vem junto.</p>
+
+<hr>
+
+<h2>7. <code>populate</code> com <code>lean()</code></h2>
+
+<p>Quando o resultado é só para exibir, o <code>lean()</code> vale ainda mais: ele evita hidratar tanto as compras quanto os clientes. O objeto final é JavaScript puro, pronto para virar JSON:</p>
+
+<pre class="file" data-file="lean.js">const compra = await Compra.findOne({ produto: 'Caneca' })
+  .populate('cliente', 'nome cidade -_id')
+  .lean();
+
+console.log(compra);</pre>
+
+<pre class="term">$ node lean.js
+{
+  _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c12'),
+  cliente: { nome: 'Bruno', cidade: 'Rio de Janeiro' },
+  produto: 'Caneca',
+  qtd: 1,
+  total: 29.9,
+  status: 'pendente',
+  data: 2024-05-21T09:30:00.000Z
+}</pre>
+
+<p>Note que o <code>data</code> aparece como <code>Date</code> do JavaScript e não como <code>ISODate</code>: quem formata é o <code>mongosh</code>, não o Node. E o <code>_id</code> da compra continua ali, porque o <code>select</code> não foi usado nesta consulta.</p>
+
+<hr>
+
+<h2>8. Quando o documento apontado não existe</h2>
+
+<p>O MongoDB não verifica referência: você pode gravar uma compra apontando para um cliente que não existe. O <code>populate</code> não estoura — devolve <code>null</code> no lugar:</p>
+
+<pre class="file" data-file="orfa.js">// grava uma compra apontando para um _id que não existe em clientes
+await mongoose.connection.db.collection('compras').insertOne({
+  cliente: new mongoose.Types.ObjectId('664f1a2b3c4d5e6f7a8b9c99'),
+  produto: 'Boné', qtd: 1, total: 39.9, status: 'pendente'
+});
+
+const orfa = await Compra.findOne({ produto: 'Boné' }).populate('cliente');
+console.log(orfa);</pre>
+
+<pre class="term">$ node orfa.js
+{
+  _id: new ObjectId('6b076aa963f209ff89773422'),
+  cliente: null,
+  produto: 'Boné',
+  qtd: 1,
+  total: 39.9,
+  status: 'pendente'
+}</pre>
+
+<p><code>cliente: null</code> é o recado de "ligação quebrada". No código do site, isso vira uma decisão: mostrar "cliente removido" em vez de estourar um <code>TypeError</code> ao ler <code>compra.cliente.nome</code>. A causa mais comum é apagar um cliente sem tratar as compras dele — não existe cascata automática no MongoDB. Em relatório de fechamento de mês, vale rodar uma consulta de auditoria de vez em quando para achar essas compras órfãs antes que o cliente ligue reclamando.</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Ana'">
+<p class="try-task"><strong>Missão:</strong> o <code>ref</code> guarda um <code>ObjectId</code>, e procurar por texto não acha nada — tipos diferentes. O código abaixo busca o cliente pelo <code>_id</code> como texto e recebe lista vazia. Insira a cliente Ana e busque pelo <code>_id</code> na forma de <code>ObjectId(...)</code>.</p>
+<pre class="script" data-file="mongosh">db.clientes.find({ _id: "664f1a2b3c4d5e6f7a8b9c01" })</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertOne({ _id: ObjectId("664f1a2b3c4d5e6f7a8b9c01"), nome: "Ana" })
+db.clientes.find({ _id: ObjectId("664f1a2b3c4d5e6f7a8b9c01") })</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os três erros de <code>populate</code> têm uma coisa em comum: quase sempre é o nome. O do Model no <code>ref</code>, o do caminho no <code>populate</code>, ou a falta do <code>ref</code>.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>ref</code> com o nome da coleção</strong>
+<p>O <code>ref</code> quer o <strong>nome do Model</strong>, não o da coleção. Trocar <code>'Cliente'</code> por <code>'clientes'</code> faz o Mongoose procurar um Model que não existe:</p>
+<pre class="file" data-file="errado.js">cliente: { type: mongoose.Schema.Types.ObjectId, ref: 'clientes' }
+// …
+await Compra.find().populate('cliente');</pre>
+<pre class="out">MissingSchemaError: Schema hasn't been registered for model "clientes".
+Use mongoose.model(name, schema)</pre>
+<p>A mensagem é a mesma da aula <a href="model.html">Model</a>: "não há Schema registrado para o Model <code>clientes</code>". Repare nas aspas: <code>"clientes"</code>, minúsculo e plural, é exatamente o que você escreveu no <code>ref</code>. Corrija para <code>'Cliente'</code> — e confira se o arquivo que compila o Model do cliente foi importado antes do populate.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — caminho digitado errado no <code>populate</code></strong>
+<p>Aqui o <code>ref</code> está certo e o <code>populate</code> pede um campo que não existe no Schema da compra:</p>
+<pre class="file" data-file="errado2.js">await Compra.find().populate('clinte');</pre>
+<pre class="out">StrictPopulateError: Cannot populate path `clinte` because it is not in your schema. Set the `strictPopulate` option to false to override.</pre>
+<p>"Não é possível popular o caminho <code>clinte</code> porque ele não está no seu Schema" — e a dica vem junto: <code>strictPopulate: false</code> desliga a conferência. Não desligue. O erro existe para pegar exatamente este caso: um <strong>t</strong> a menos no nome do campo. A correção é <code>populate('cliente')</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — campo sem <code>ref</code>: o populate não faz nada</strong>
+<p>O pior dos três, porque não dá erro. Se o campo é um <code>ObjectId</code> sem <code>ref</code>, o Mongoose não tem para onde ir e devolve o valor como está:</p>
+<pre class="file" data-file="errado3.js">const schema = new mongoose.Schema({ cliente: mongoose.Schema.Types.ObjectId });
+const Compra = mongoose.model('Compra', schema, 'compras');
+console.log(await Compra.findOne({ produto: 'Camiseta' }).populate('cliente'));</pre>
+<pre class="out">{ cliente: new ObjectId('664f1a2b3c4d5e6f7a8b9c01'), produto: 'Camiseta' }</pre>
+<p>Nenhum aviso, nenhum erro: só o <code>ObjectId</code> de volta. Se o seu <code>populate</code> "não funciona", a primeira coisa a conferir é se o campo tem <code>ref</code> no Schema. A segunda é se o <code>ref</code> aponta para um Model compilado no mesmo processo.</p>
+</div>
+
+<hr>
+
+<h2>10. A alternativa do banco: <code>$lookup</code></h2>
+
+<p>O MongoDB tem a própria forma de juntar coleções: o estágio <code>$lookup</code> do <code>aggregate</code> (aula <a href="agg-lookup.html">$lookup</a>). A mesma pergunta — "as compras com o nome do dono" — resolvida dentro do banco, numa consulta só:</p>
+
+<pre class="term">loja&gt; db.compras.aggregate([
+...   { $lookup: { from: "clientes", localField: "cliente", foreignField: "_id", as: "dono" } },
+...   { $project: { _id: 0, produto: 1, "dono.nome": 1 } }
+... ])
+[
+  { produto: 'Camiseta', dono: [ { nome: 'Ana' } ] },
+  { produto: 'Caneca', dono: [ { nome: 'Bruno' } ] }
+]</pre>
+
+<p>Repare que o resultado vem dentro de uma <strong>lista</strong> (<code>dono: [ … ]</code>), mesmo quando só um cliente casa — o <code>$lookup</code> sempre devolve array. É uma diferença de formato que muda o código da tela. Em troca, você pode filtrar e ordenar pelo campo do outro lado, o que o <code>populate</code> não permite no mesmo comando.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Use</th><th>Por quê</th></tr>
+<tr><td>Lista de compras com o nome do cliente</td><td><code>populate</code></td><td>uma linha de código, resultado no formato que a tela espera</td></tr>
+<tr><td>Filtrar compras por cidade do cliente</td><td><code>$lookup</code> + <code>$match</code></td><td>o filtro precisa dos dois documentos no mesmo lugar</td></tr>
+<tr><td>Relatório com soma por cliente</td><td><code>$lookup</code> + <code>$group</code></td><td>agregação no banco evita trazer tudo para o Node</td></tr>
+<tr><td>Um documento só, com o dono</td><td><code>populate</code></td><td>duas consultas pequenas e pronto</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida: populate</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que faz</th></tr>
+<tr><td><code>ref: 'Cliente'</code></td><td>declara no Schema de onde vem o documento (nome do Model)</td></tr>
+<tr><td><code>.populate('cliente')</code></td><td>troca o <code>_id</code> pelo documento inteiro</td></tr>
+<tr><td><code>.populate('cliente', 'nome email')</code></td><td>traz só os campos listados</td></tr>
+<tr><td><code>.populate('cliente', 'nome -_id')</code></td><td>traz os campos e exclui o <code>_id</code> do cliente</td></tr>
+<tr><td><code>.populate({ path: 'cliente', select: 'nome' })</code></td><td>o mesmo, no formato de objeto</td></tr>
+<tr><td><code>.populate('cliente').lean()</code></td><td>objetos simples em vez de documentos</td></tr>
+<tr><td><code>mongoose.set('debug', fn)</code></td><td>mostra as consultas que o Mongoose envia</td></tr>
+<tr><td><code>strictPopulate: false</code></td><td>desliga a conferência do caminho (evite)</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:\{ nome: 'Ana' \}, \{ nome: 'Bruno' \}">
+<p class="try-task"><strong>Missão final:</strong> o <code>populate</code> faz a segunda consulta com <code>$in</code>, buscando todos os clientes citados de uma vez. O código abaixo busca o cliente pelo <code>_id</code> como texto (e não acha). Insira os dois clientes e faça a busca com <code>$in</code> e <code>ObjectId(...)</code>, trazendo só o nome.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertMany([{ _id: ObjectId("664f1a2b3c4d5e6f7a8b9c01"), nome: "Ana" }, { _id: ObjectId("664f1a2b3c4d5e6f7a8b9c02"), nome: "Bruno" }])
+db.clientes.find({ _id: "664f1a2b3c4d5e6f7a8b9c01" })</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertMany([{ _id: ObjectId("664f1a2b3c4d5e6f7a8b9c01"), nome: "Ana" }, { _id: ObjectId("664f1a2b3c4d5e6f7a8b9c02"), nome: "Bruno" }])
+db.clientes.find({ _id: { $in: [ObjectId("664f1a2b3c4d5e6f7a8b9c01"), ObjectId("664f1a2b3c4d5e6f7a8b9c02")] } }, { _id: 0, nome: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o campo com <code>ref</code> guarda no banco?</p><label><input type="radio" name="q1"> uma cópia do documento inteiro do cliente</label><label><input type="radio" name="q1"> o <code>ObjectId</code> do documento referenciado</label><label><input type="radio" name="q1"> o nome do cliente, como texto</label><label><input type="radio" name="q1"> uma chave estrangeira criada pelo MongoDB</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">2. Quantas consultas ao banco o <code>.populate('cliente')</code> faz?</p><label><input type="radio" name="q2"> uma, porque é um JOIN</label><label><input type="radio" name="q2"> uma por documento devolvido</label><label><input type="radio" name="q2"> nenhuma: o Mongoose guarda o cliente em memória</label><label><input type="radio" name="q2"> duas: uma para as compras e uma com <code>$in</code> para os clientes</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">3. O documento aponta para um cliente que foi apagado. O que o <code>populate</code> devolve nesse campo?</p><label><input type="radio" name="q3"> um erro <code>CastError</code></label><label><input type="radio" name="q3"> o <code>ObjectId</code> como estava</label><label><input type="radio" name="q3"> <code>null</code></label><label><input type="radio" name="q3"> o documento da compra é omitido da lista</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const compras = await Compra.find().<input data-answer="populate">('cliente');</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>ref: 'Cliente'</code> no Schema diz de qual Model vem o documento referenciado — nome do Model, não da coleção.</li>
+  <li>O campo guarda um <code>ObjectId</code>; sem <code>populate</code>, é isso que aparece no resultado.</li>
+  <li><code>.populate('cliente')</code> troca o <code>_id</code> pelo documento; com segundo argumento, escolhe os campos.</li>
+  <li>Por dentro são <strong>duas consultas</strong>: a principal e uma com <code>$in</code> — não é um <code>JOIN</code>.</li>
+  <li>Não dá para filtrar nem ordenar pelo campo do outro documento no mesmo comando; para isso use <code>$lookup</code>.</li>
+  <li><code>.populate(…).lean()</code> devolve objetos simples, bom para responder API.</li>
+  <li>Referência quebrada devolve <code>null</code>, sem erro; apagar cliente não apaga compras.</li>
+  <li><code>StrictPopulateError</code> é caminho digitado errado; <code>MissingSchemaError</code> é <code>ref</code> com nome errado.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -113,7 +113,7 @@ produtos: {  _id: 1, nome: "Camiseta", preco: 49.9, estoque: 10,  categoria: "ro
 <p>O MongoDB <strong>não roda dentro do navegador</strong>: não existe versão em WebAssembly dele, como existe do Lua ou do Python. Por isso a caixa Experimente é um <strong>simulador</strong> do <code>mongosh</code>, feito em JavaScript, com o banco <code>loja</code> em memória. Ele acerta o resultado e o formato da saída para tudo o que este guia ensina, mas não tem servidor, não tem disco, não tem concorrência e não faz réplica. Nas aulas em que isso importa, o texto avisa. Toda saída mostrada nos blocos de terminal foi conferida no MongoDB 8.0 real.</p>
 </div>
 
-<div class="trymongosh" data-goal="cmd:find\(\{\s*nome out:preco: 49\.9">
+<div class="trymongosh" data-goal="cmd:find\(\{\s*nome out:preco: 49.9">
 <p class="try-task"><strong>Missão:</strong> a Ana quer ver o catálogo. Rode a busca abaixo e depois troque o filtro para trazer <strong>só a Camiseta</strong>, que custa 49,9.</p>
 <pre class="script" data-file="mongosh">db.produtos.find()</pre>
 <pre class="solucao" data-file="mongosh">db.produtos.find({ nome: "Camiseta" })</pre>

@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Quando Repetir Dados — a cópia que vale a pena | Guia MongoDB</title>
+<meta name="description" content="Quando repetir dados no MongoDB, para quem nunca usou banco: retrato do preço na venda, nome do cliente copiado, como sincronizar as cópias e como achar as que envelheceram.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Quando Repetir Dados</span></h1>
+
+<p class="intro">A <strong>Ana</strong> subiu o preço da camiseta de 49,90 para 59,90. No dia seguinte, abriu o pedido antigo da Ana e levou um susto: o pedido continuava mostrando 49,90. Ela pensou que fosse bug — mas era o comportamento certo. O pedido guarda o preço <strong>do dia da venda</strong>, não o preço de hoje. Esse é o primeiro caso em que repetir dado é correto: o valor precisa ficar congelado no tempo. O segundo é o nome do cliente copiado no pedido, para a tela não precisar de duas consultas. Os dois casos têm a mesma contrapartida: quando o dado original muda, a cópia envelhece. Nesta aula você vai ver quando repetir, quando não repetir, como manter as cópias em sincronia e como achar as que ficaram para trás — inclusive as que não dão erro nenhum.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que repetir dado é, às vezes, a decisão certa.</li>
+  <li>A diferença entre <strong>retrato</strong> (o valor da época) e <strong>cache</strong> (o valor de agora, copiado).</li>
+  <li>O caso do preço: o que muda no cadastro e o que fica no pedido.</li>
+  <li>O caso do nome do cliente copiado e o custo de mantê-lo.</li>
+  <li>Como sincronizar cópias com <code>updateMany</code> e por que a ordem importa.</li>
+  <li>Como achar referências quebradas com <code>$lookup</code> e <code>$size: 0</code>.</li>
+  <li>Como achar valores calculados desatualizados com <code>$expr</code> e <code>$ne</code>.</li>
+  <li>Como consertar o total com um <code>updateMany</code> que usa pipeline.</li>
+  <li>Os três erros reais desta aula, incluindo a cópia com <code>_id</code> repetido.</li>
+  <li>Uma tabela de decisão: repetir ou referenciar, campo por campo.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>). A coleção <code>pedidos_snap</code> foi criada para esta aula, ao lado das coleções padrão <code>usuarios</code>, <code>produtos</code> e <code>pedidos</code>. As caixas "Experimente" rodam no simulador do <code>mongosh</code>.</p>
+
+<hr>
+
+<h2>1. A ideia: o carimbo do preço na nota</h2>
+
+<p>Pense numa nota fiscal de papel. Ela traz o preço do produto, a data e o nome do cliente. Se a loja mudar o preço amanhã, a nota de ontem continua com o preço de ontem — e é isso que a torna um documento confiável. A nota <strong>repete</strong> informações que já existem no cadastro de produtos e no cadastro de clientes, de propósito. Ela é um retrato do momento.</p>
+
+<p>Agora pense no catálogo da loja. Se cada produto tivesse o nome da categoria copiado em vez de uma referência, mudar o nome da categoria exigiria alterar todos os produtos. Aqui a repetição é um problema: o dado é o mesmo para todos e muda de vez em quando.</p>
+
+<p>O critério que separa os dois casos é uma pergunta: <strong>esse valor precisa contar a história do momento ou precisa mostrar o valor de agora?</strong> Se precisa contar a história (preço na venda, endereço de entrega, nome na nota), copie. Se precisa mostrar o valor atual (nome da categoria, telefone do cliente na tela de contato), referencie — ou copie sabendo que vai ter de sincronizar.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na nota fiscal</th><th>No MongoDB</th></tr>
+<tr><td>O preço impresso no dia da venda</td><td><code>itens[].preco</code> copiado do produto</td></tr>
+<tr><td>O nome do cliente impresso</td><td><code>cliente: "Ana"</code> copiado de <code>usuarios</code></td></tr>
+<tr><td>O cadastro de produtos, que muda</td><td>A coleção <code>produtos</code>, fonte da verdade</td></tr>
+<tr><td>A nota que não pode ser reimpressa diferente</td><td>O documento do pedido, imutável no que importa</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Repetir não é pecado; repetir sem motivo é</strong>
+<p>Bancos relacionais normalizam para evitar repetição, e isso é correto no contexto deles. No MongoDB, o documento é a unidade de leitura: repetir um valor pequeno para evitar uma consulta é uma escolha legítima — desde que você saiba <em>qual</em> cópia manda e como atualizá-la.</p>
+</div>
+
+<hr>
+
+<h2>2. Retrato × cache: duas repetições diferentes</h2>
+
+<p>O preço no item do pedido é um <strong>retrato</strong>. Ele não deve ser atualizado quando o produto muda; ele é a prova do que foi cobrado. O nome do cliente no pedido é uma <strong>cache</strong>: ele existe para a tela ficar rápida, e deve ser atualizado quando o cadastro muda. Confundir os dois é a origem de metade dos bugs de dados duplicados.</p>
+
+<p>O teste é simples: "se esse valor ficar diferente do original, isso é um erro ou é a verdade?". No preço da venda, diferente é a verdade. No nome do cliente, diferente é erro — a pessoa mudou de nome e a tela mostra o antigo.</p>
+
+<pre class="file" data-file="retrato.js">db.produtos.updateOne({ _id: 1 }, { $set: { preco: 59.9 } })
+
+db.produtos.findOne({ _id: 1 })
+db.pedidos_snap.findOne({ _id: 1 })</pre>
+
+<dl class="anatomy">
+  <dt>updateOne</dt><dd>altera <strong>um</strong> documento que casa com o filtro. Use quando o alvo é único (o produto 1).</dd>
+  <dt>{ _id: 1 }</dt><dd>o filtro pelo identificador. Sem ele, o comando alteraria o primeiro documento da coleção.</dd>
+  <dt>$set</dt><dd>o operador que define o valor de um campo, criando-o se não existir.</dd>
+  <dt>preco: 59.9</dt><dd>o novo preço, número com ponto decimal. A partir daqui, o cadastro diz 59,90.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.findOne({ _id: 1 })
+{
+  _id: 1,
+  nome: 'Camiseta',
+  preco: 59.9,
+  estoque: 10,
+  categoria: 'roupa'
+}
+
+loja> db.pedidos_snap.findOne({ _id: 1 })
+{
+  _id: 1,
+  cliente: 'Ana',
+  itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ],
+  total: 49.9
+}</pre>
+
+<p>O produto diz 59,90; o pedido diz 49,90. <strong>Os dois estão certos.</strong> O pedido registra o preço cobrado. Se você atualizasse o pedido para 59,90, estaria falsificando a nota fiscal — e o total do mês passaria a não fechar com o que entrou no caixa.</p>
+
+<hr>
+
+<h2>3. Cache: o nome copiado que precisa acompanhar</h2>
+
+<p>O segundo tipo de repetição existe por velocidade. A tela de pedidos mostra o nome do cliente em cada linha; sem a cópia, seria uma consulta por pedido. Copiar o nome resolve — e cria a obrigação de atualizá-lo quando o cadastro mudar.</p>
+
+<pre class="file" data-file="cache.js">db.usuarios.findOne({ _id: 1 })
+db.usuarios.updateOne({ _id: 1 }, { $set: { nome: "Ana Paula" } })
+
+db.pedidos_snap.find()</pre>
+
+<pre class="term">loja> db.usuarios.updateOne({ _id: 1 }, { $set: { nome: "Ana Paula" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+
+loja> db.pedidos_snap.find()
+[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ],
+    total: 49.9
+  },
+  {
+    _id: 2,
+    cliente: 'Bruno',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ],
+    total: 59.8
+  }
+]</pre>
+
+<p>O cadastro já diz <code>'Ana Paula'</code> e o pedido continua <code>'Ana'</code>. Nenhum erro foi lançado: o MongoDB não sabe que os dois campos deveriam concordar. Se a tela usa o nome do pedido, a Ana aparece com o nome antigo. A sincronização é trabalho seu, e o comando é o mesmo <code>updateMany</code> de sempre:</p>
+
+<pre class="file" data-file="sincroniza.js">db.pedidos_snap.updateMany({ cliente: "Ana" }, { $set: { cliente: "Ana Paula" } })</pre>
+
+<pre class="term">loja> db.pedidos_snap.updateMany({ cliente: "Ana" }, { $set: { cliente: "Ana Paula" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}</pre>
+
+<p>Repare na ordem: primeiro o cadastro, depois as cópias. Se você fizer o contrário e algo falhar no meio, o pedido aponta para um nome que não existe mais. Em produção, o par de comandos deveria estar numa transação (aula <a href="transacoes.html">Transações</a>) ou num processo que possa ser repetido sem estrago.</p>
+
+<div class="trymongosh" data-goal="outre:cliente: 'Ana Paula' semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana mudou de nome no cadastro, mas os pedidos dela continuam com o nome antigo. Atualize o cadastro <strong>e</strong> os pedidos, e mostre o pedido <code>1</code>. O código inicial atualiza só o cadastro.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ _id: 1 }, { $set: { nome: "Ana Paula" } });
+db.pedidos.find({ _id: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ _id: 1 }, { $set: { nome: "Ana Paula" } });
+db.pedidos.updateMany({ cliente: "Ana" }, { $set: { cliente: "Ana Paula" } });
+db.pedidos.find({ _id: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>4. Encontrar a cópia que envelheceu</h2>
+
+<p>Você não vai sincronizar à mão para sempre. O caminho é ter uma consulta de auditoria que liste o que está fora de sincronia. Para o nome, o teste é "existe um usuário com esse nome?". O <code>$lookup</code> faz a ligação e o <code>$match</code> com <code>$size: 0</code> separa os que não acharam ninguém.</p>
+
+<pre class="file" data-file="orfaos.js">db.pedidos_snap.aggregate([
+  { $lookup: { from: "usuarios", localField: "cliente", foreignField: "nome", as: "usuario" } },
+  { $match: { usuario: { $size: 0 } } },
+  { $project: { cliente: 1, total: 1 } }
+])</pre>
+
+<pre class="term">loja> db.pedidos_snap.aggregate([{ $lookup: { from: "usuarios", localField: "cliente", foreignField: "nome", as: "usuario" } }, { $match: { usuario: { $size: 0 } } }, { $project: { cliente: 1, total: 1 } }])
+[ { _id: 3, cliente: 'Zé', total: 5 } ]</pre>
+
+<p>O pedido do "Zé" não tem usuário correspondente. Pode ser um cliente que foi apagado, um nome digitado errado ou uma venda de balcão sem cadastro. A consulta não decide o que fazer — ela mostra o problema. Rodar isso uma vez por semana é mais barato do que descobrir no fechamento do mês.</p>
+
+<p>Para valores numéricos, a auditoria compara o valor gravado com o calculado, usando <code>$expr</code> (que permite expressões no filtro) e <code>$ne</code>:</p>
+
+<pre class="file" data-file="divergentes.js">db.pedidos_snap.find({
+  $expr: { $ne: [
+    "$total",
+    { $sum: { $map: {
+      input: "$itens", as: "i",
+      in: { $multiply: ["$$i.qtd", "$$i.preco"] }
+    } } }
+  ] }
+})</pre>
+
+<pre class="term">loja> db.pedidos_snap.find({ $expr: { $ne: ["$total", { $sum: { $map: { input: "$itens", as: "i", in: { $multiply: ["$$i.qtd", "$$i.preco"] } } } }] } })
+[
+  {
+    _id: 1,
+    cliente: 'Ana Paula',
+    itens: [ { produto: 'Camiseta', qtd: 2, preco: 49.9 } ],
+    total: 49.9
+  }
+]</pre>
+
+<p>O pedido 1 tem <code>total: 49.9</code>, mas dois itens de 49,90 somam 99,80. Ele aparece na lista porque alguém mudou a quantidade sem recalcular o total. A consulta é a rede de segurança do padrão de valor calculado.</p>
+
+<hr>
+
+<h2>5. Consertar o valor calculado</h2>
+
+<p>Para consertar, é preciso recalcular e gravar no mesmo comando. O <code>updateMany</code> aceita um <strong>pipeline</strong> no lugar do objeto de atualização: os estágios (<code>$set</code>, <code>$unset</code>, <code>$project</code>) calculam o novo valor a partir do documento atual.</p>
+
+<pre class="file" data-file="recalcula.js">db.pedidos_snap.updateMany({ _id: 1 }, [
+  { $set: { total: { $sum: { $map: {
+      input: "$itens", as: "i",
+      in: { $multiply: ["$$i.qtd", "$$i.preco"] }
+  } } } } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>updateMany</dt><dd>atualiza todos os documentos que casam com o filtro. Aqui o filtro é um só, para o exemplo ser pequeno.</dd>
+  <dt>{ _id: 1 }</dt><dd>o filtro. Num conserto de verdade, seria <code>{}</code> ou uma condição que selecione só os divergentes.</dd>
+  <dt>[ … ]</dt><dd>o update em formato de <strong>pipeline</strong>: um array de estágios, avaliado na ordem. Diferente do objeto com <code>$set</code>, aqui você pode usar o valor atual do documento.</dd>
+  <dt>$set</dt><dd>o estágio que define o novo valor de <code>total</code>.</dd>
+  <dt>$sum + $map + $multiply</dt><dd>a mesma conta da auditoria: para cada item, quantidade × preço; depois, a soma.</dd>
+</dl>
+
+<pre class="term">loja> db.pedidos_snap.updateMany({ _id: 1 }, [{ $set: { total: { $sum: { $map: { input: "$itens", as: "i", in: { $multiply: ["$$i.qtd", "$$i.preco"] } } } } } }])
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+
+loja> db.pedidos_snap.findOne({ _id: 1 })
+{
+  _id: 1,
+  cliente: 'Ana Paula',
+  itens: [ { produto: 'Camiseta', qtd: 2, preco: 49.9 } ],
+  total: 99.8
+}</pre>
+
+<p>Agora o total bate. Duas observações de custo: o pipeline de atualização é mais lento que um <code>$set</code> simples, porque avalia expressões por documento; e ele <strong>não</strong> é atômico em relação a outras escritas no mesmo documento (cada documento é atômico, mas o conjunto não). Se o conserto for grande, faça em lotes e rode fora do horário de pico.</p>
+
+<div class="trymongosh" data-goal="outre:total: 99\.8 semerro">
+<p class="try-task"><strong>Missão:</strong> o pedido 1 passou a ter <code>qtd: 2</code> no item, mas o campo <code>total</code> não existe. Grave o total correto (<code>99.8</code>) junto com a mudança de quantidade e mostre o pedido.</p>
+<pre class="script" data-file="mongosh">db.pedidos.updateOne({ _id: 1 }, { $set: { "itens.0.qtd": 2 } });
+db.pedidos.findOne({ _id: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.updateOne({ _id: 1 }, { $set: { "itens.0.qtd": 2, total: 99.8 } });
+db.pedidos.findOne({ _id: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>6. O custo de manter cópias</h2>
+
+<p>Cada campo copiado é uma promessa: "vou lembrar de atualizar isso". Promessas se quebram. A conta é simples: se o campo aparece em N documentos e muda uma vez por ano, você tem N chances de errar por ano. Se aparece em três e muda todo dia, são três atualizações diárias — e aí referenciar sai mais barato.</p>
+
+<pre class="file" data-file="agrupa.js">db.pedidos_snap.aggregate([
+  { $group: { _id: "$cliente", total: { $sum: "$total" } } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<pre class="term">loja> db.pedidos_snap.aggregate([{ $group: { _id: "$cliente", total: { $sum: "$total" } } }, { $sort: { _id: 1 } }])
+[
+  { _id: 'Ana Paula', total: 99.8 },
+  { _id: 'Bruno', total: 59.8 },
+  { _id: 'Zé', total: 5 }
+]</pre>
+
+<p>O relatório agrupa pelo nome copiado. Se existissem dois documentos de cliente com o mesmo nome (duas "Ana Paula"), os pedidos das duas cairiam no mesmo grupo — um erro silencioso que a cópia por nome provoca. Copiar o <code>_id</code> junto e agrupar por ele evita isso; o nome fica só para exibir.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Campo</th><th>Repetir?</th><th>Por quê</th></tr>
+<tr><td>Preço do item no pedido</td><td>Sim, sempre</td><td>é o valor cobrado; não pode mudar com o cadastro</td></tr>
+<tr><td>Nome do produto no item</td><td>Sim</td><td>a nota precisa dizer o que foi vendido, mesmo se o produto for renomeado</td></tr>
+<tr><td>Nome do cliente no pedido</td><td>Só se a tela usa</td><td>economiza uma consulta; exige sincronizar</td></tr>
+<tr><td>Endereço de entrega</td><td>Sim</td><td>precisa ficar congelado no tempo</td></tr>
+<tr><td>Endereço atual do cliente</td><td>Não</td><td>referencie; muda e é usado em muitas telas</td></tr>
+<tr><td>Total do pedido</td><td>Sim (calculado)</td><td>evita somar em cada leitura; recalcular na escrita</td></tr>
+<tr><td>Média de avaliações do produto</td><td>Sim (calculado)</td><td>mesma lógica; um atraso pequeno é aceitável</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. Quando a cópia é a chave: arquivo e histórico</h2>
+
+<p>Repetir dados também serve para <strong>separar</strong> o que é histórico do que é operação. Quando a Ana fecha o mês, copia os pedidos para uma coleção de arquivo, com os valores já calculados e os nomes já resolvidos. A coleção principal fica pequena e rápida; o arquivo fica com o retrato completo, que ninguém precisa reconstruir depois.</p>
+
+<p>É o mesmo raciocínio do <em>snapshot</em>, aplicado à coleção inteira. O custo é espaço em disco e a duplicação de tudo — mas o benefício é não depender de um cadastro que mudou desde então. Para relatórios de anos anteriores, esse é o desenho que fecha.</p>
+
+<div class="trymongosh" data-goal="outre:insertedId: 3 \} semerro">
+<p class="try-task"><strong>Missão:</strong> copie o pedido do Bruno para a coleção de arquivo <code>pedidos_arquivo</code> mantendo o <strong>mesmo <code>_id</code></strong> (o 2 não serve: use o 3 no documento de exemplo). O código inicial deixa o MongoDB criar um <code>ObjectId</code>.</p>
+<pre class="script" data-file="mongosh">db.pedidos_arquivo.drop();
+db.pedidos_arquivo.insertOne({ cliente: "Bruno", total: 59.8, arquivado: true });
+db.pedidos_arquivo.find()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos_arquivo.drop();
+db.pedidos_arquivo.insertOne({ _id: 3, cliente: "Bruno", total: 59.8, arquivado: true });
+db.pedidos_arquivo.find()</pre>
+</div>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>Os três casos abaixo foram reproduzidos no laboratório. Dois não dão erro nenhum — e é por isso que eles sobrevivem tanto tempo em produção.</p>
+
+<div class="cenario">
+<strong>Erro 1 — copiar o documento com o <code>_id</code> repetido</strong>
+<p>Copiar um pedido para outra coleção é comum; copiar mantendo o <code>_id</code> para a <em>mesma</em> coleção, não:</p>
+<pre class="file" data-file="copia.js">db.pedidos_snap.insertOne({ _id: 1, cliente: "Carla", total: 5 })</pre>
+<pre class="out">MongoServerError: E11000 duplicate key error collection: loja.pedidos_snap index: _id_ dup key: { _id: 1 }</pre>
+<p>O índice <code>_id_</code> é único por definição. A mensagem diz qual índice recusou (<code>_id_</code>) e qual valor repetiu (<code>{ _id: 1 }</code>). Para copiar entre coleções diferentes, o mesmo <code>_id</code> é permitido — coleções distintas têm índices distintos.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o nome copiado que ninguém atualizou</strong>
+<p>O cadastro mudou e a cópia ficou para trás:</p>
+<pre class="file" data-file="nome.js">db.usuarios.updateOne({ _id: 1 }, { $set: { nome: "Ana Paula" } })
+db.pedidos_snap.find({ _id: 1 })</pre>
+<pre class="out">[
+  {
+    _id: 1,
+    cliente: 'Ana',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ],
+    total: 49.9
+  }
+]</pre>
+<p>O pedido continua com <code>'Ana'</code>. A tela que lê o pedido mostra o nome velho; a que lê o cadastro, o novo. Não há erro, há duas verdades. A consulta de auditoria da seção 4 acha esses casos: aqui, <code>cliente: 'Ana'</code> não casa com nenhum <code>usuarios.nome</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o total que ficou no passado</strong>
+<p>Alguém mudou a quantidade e esqueceu de recalcular:</p>
+<pre class="file" data-file="total-velho.js">db.pedidos_snap.updateOne({ _id: 1 }, { $set: { "itens.0.qtd": 2 } })
+db.pedidos_snap.aggregate([{ $match: { _id: 1 } }, { $project: { total: 1, calculado: { $sum: { $map: { input: "$itens", as: "i", in: { $multiply: ["$$i.qtd", "$$i.preco"] } } } } } }])</pre>
+<pre class="out">[ { _id: 1, total: 49.9, calculado: 99.8 } ]</pre>
+<p>Duas versões do mesmo fato, sem mensagem de erro. A gravação foi válida; o <strong>processo</strong> é que estava incompleto. A correção é sempre a mesma: calcular e gravar na mesma operação (seção 5) e manter a auditoria rodando.</p>
+</div>
+
+<hr>
+
+<h2>9. Formas diferentes de guardar o mesmo fato</h2>
+
+<p>Para o preço do item, há três desenhos possíveis. Vale conhecer os três para reconhecer quando o seu código está fazendo o mais caro.</p>
+
+<pre class="file" data-file="tres-formas.js">// 1) só o id do produto: o preço vem do cadastro, sempre atual
+{ produto_id: 1, qtd: 1 }
+
+// 2) id + preço copiado: retrato do dia da venda
+{ produto_id: 1, qtd: 1, preco: 49.9 }
+
+// 3) id + preço + nome copiados: retrato completo para a nota
+{ produto_id: 1, nome: "Camiseta", qtd: 1, preco: 49.9 }</pre>
+
+<p>A forma 1 é a mais econômica em espaço e a pior para a nota fiscal: se o preço mudar, o pedido antigo passa a mostrar o preço novo. A forma 2 é o equilíbrio mais comum. A forma 3 evita uma consulta extra na impressão da nota e é o que a maioria dos sistemas de venda faz — desde que o nome seja tratado como retrato, não como cache.</p>
+
+<hr>
+
+<h2>10. Referência rápida: repetir ou não</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta</th><th>Se sim</th><th>Se não</th></tr>
+<tr><td>O valor precisa contar o que aconteceu naquele dia?</td><td>Copie (retrato)</td><td>Referencie</td></tr>
+<tr><td>A tela mostra esse valor em quase toda leitura?</td><td>Copie (cache) e sincronize</td><td>Referencie</td></tr>
+<tr><td>O valor muda com frequência?</td><td>Referencie</td><td>Copiar é aceitável</td></tr>
+<tr><td>O valor é calculado a partir de outros campos?</td><td>Guarde o cálculo e recalcule na escrita</td><td>Calcule na leitura</td></tr>
+<tr><td>O dado é histórico e ninguém edita?</td><td>Arquive com tudo copiado</td><td>Mantenha na coleção principal</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Serve para</th></tr>
+<tr><td><code>updateMany({ filtro }, { $set: { … } })</code></td><td>sincronizar todas as cópias de uma vez</td></tr>
+<tr><td><code>$lookup</code> + <code>$match: { campo: { $size: 0 } }</code></td><td>achar referências que não casaram com nada</td></tr>
+<tr><td><code>$expr</code> + <code>$ne</code></td><td>achar valor gravado diferente do calculado</td></tr>
+<tr><td><code>updateMany({ … }, [ { $set: { … } } ])</code></td><td>recalcular usando o valor atual do documento</td></tr>
+<tr><td><code>insertOne({ _id: … })</code></td><td>copiar mantendo o identificador (outra coleção)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Por que o pedido antigo continua com o preço de 49,90 depois que o produto subiu para 59,90?</p><label><input type="radio" name="q1"> porque o MongoDB não atualiza documentos antigos</label><label><input type="radio" name="q1"> porque o preço do item é um retrato do dia da venda</label><label><input type="radio" name="q1"> porque o índice bloqueou a atualização</label><label><input type="radio" name="q1"> porque o campo é somente leitura</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Como achar os pedidos cujo nome de cliente não existe mais no cadastro?</p><label><input type="radio" name="q2"> <code>find({ cliente: null })</code></label><label><input type="radio" name="q2"> <code>$lookup</code> seguido de <code>$match</code> com <code>$size: 0</code></label><label><input type="radio" name="q2"> <code>countDocuments()</code></label><label><input type="radio" name="q2"> não é possível descobrir</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que o <code>updateMany</code> com pipeline <code>[ { $set: { … } } ]</code> permite?</p><label><input type="radio" name="q3"> calcular o novo valor a partir do documento atual</label><label><input type="radio" name="q3"> apagar a coleção</label><label><input type="radio" name="q3"> rodar uma consulta de leitura</label><label><input type="radio" name="q3"> criar um índice único</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos_snap.<input data-answer="updateMany">({ cliente: "Ana" }, { $set: { cliente: "Ana Paula" } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Repetir dado é correto quando o valor precisa ser um <strong>retrato</strong> do momento — preço da venda, endereço de entrega, nome na nota.</li>
+  <li>Repetir como <strong>cache</strong> só vale se você assumir a obrigação de sincronizar quando o original mudar.</li>
+  <li>Mudar o preço do produto <strong>não</strong> altera o preço gravado no pedido; isso é o comportamento certo.</li>
+  <li>A cópia do nome do cliente envelhece em silêncio: <code>updateMany</code> sincroniza, mas alguém precisa lembrar.</li>
+  <li><code>$lookup</code> com <code>$match: { campo: { $size: 0 } }</code> lista as referências que não casaram com nada.</li>
+  <li><code>$expr</code> com <code>$ne</code> compara o valor gravado com o calculado e acha os divergentes.</li>
+  <li><code>updateMany</code> com pipeline recalcula usando o valor atual do documento: <code>[ { $set: { total: { $sum: … } } } ]</code>.</li>
+  <li>Copiar o mesmo <code>_id</code> na mesma coleção falha com <code>E11000 duplicate key … index: _id_</code>.</li>
+  <li>Copiar o mesmo <code>_id</code> para <strong>outra</strong> coleção é permitido e é o que o arquivo histórico usa.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

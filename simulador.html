@@ -166,6 +166,7 @@ loja> db.usuarios.findOne({ nome: "Carla" })
 <tr><td>Autenticação e usuários</td><td>não há controle de acesso</td><td>a aula de segurança usa a saída colhida no servidor</td></tr>
 <tr><td>Arquivos (<code>mongodump</code>, <code>mongoimport</code>)</td><td>são programas externos, não comandos do shell</td><td>a aula mostra o terminal do Linux, no laboratório</td></tr>
 <tr><td>Tamanho real de banco no <code>show dbs</code></td><td>os números são fixos, só para ilustrar</td><td>mostra valores de exemplo, iguais em toda sessão</td></tr>
+<tr><td>Validação de operador malformado</td><td>o simulador não repete todas as checagens do parser do MongoDB</td><td>formas como <code>$size: -1</code>, <code>$regex: 5</code> ou <code>$not</code> no nível de cima podem devolver vazio em vez de erro — o erro real está nos blocos de terminal de cada aula</td></tr>
 <tr><td>Persistência</td><td>recarregar a página apaga tudo</td><td>cada caixa recomeça do banco padrão</td></tr>
 </table>
 </div>

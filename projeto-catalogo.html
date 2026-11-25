@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projeto 2: catálogo de produtos no MongoDB | Guia MongoDB</title>
+<meta name="description" content="Catálogo de produtos no MongoDB em três versões: preço único, variações de tamanho e cor, SKU único, busca por texto e o problema do centavo, com saídas reais do mongosh.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto <span class="hl">Catálogo de Produtos</span></h1>
+
+<p class="intro">A <strong>Ana</strong> vende camisetas, moletons e canecas. O catálogo dela vive numa planilha com 40 linhas, e a planilha já pregou duas peças: vendeu uma camiseta "M preta" que não existia no estoque e cobrou R$ 129,90 por um moletom que estava em promoção. O problema não é a planilha ser ruim — é que ela obriga a repetir o nome do produto em cada linha e a inventar colunas para cada tamanho. Neste projeto você monta o catálogo no MongoDB em <strong>três versões</strong>: produto com preço único, produto com variações de tamanho e cor, e catálogo completo com SKU único, busca por texto e relatório de estoque. Cada versão parte do defeito da anterior.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A diferença entre <strong>produto</strong> e <strong>variação</strong> — e por que ela decide o desenho do documento.</li>
+  <li>A versão 1: um documento por produto, com preço, estoque e categoria.</li>
+  <li>A ordenar por preço, filtrar por faixa (<code>$gte</code>, <code>$lte</code>) e contar esgotados.</li>
+  <li>A versão 2: lista de variações com tamanho, cor e estoque próprios.</li>
+  <li>A procurar dentro das variações com <code>$elemMatch</code> e a projetar só a variação encontrada com <code>$</code>.</li>
+  <li>A versão 3: <strong>SKU único</strong>, campo <code>ativo</code> e preço promocional.</li>
+  <li>A mexer em preço com <code>$mul</code>, <code>$inc</code>, <code>$set</code> e <code>$unset</code>.</li>
+  <li>Por que R$ 129,90 vira <code>116.91000000000001</code> e o que fazer com isso.</li>
+  <li>A busca por texto com índice <code>text</code> e <code>$text</code>.</li>
+  <li>O relatório de estoque por tamanho e de dinheiro parado, com <code>$unwind</code> e <code>$multiply</code>.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong>, na máquina fictícia da Ana (<code>ana@notebook</code>), banco <code>loja</code>, coleção <code>catalogo</code>. Nas caixas "Experimente", o simulador começa com essa coleção vazia; por isso cada script apaga e recria os documentos antes de consultar. Os números de <code>ObjectId</code> que aparecem aqui são reais, mas cada execução gera outros.</p>
+
+<hr>
+
+<h2>1. A ideia antes do código: a vitrine e o estoque</h2>
+
+<p>Numa loja de camisetas há duas coisas diferentes que todo mundo chama de "produto". A primeira é o <strong>modelo</strong>: "Camiseta Básica", com um preço de tabela e uma descrição. A segunda é a <strong>peça</strong>: camiseta básica, tamanho M, cor preta, com 6 unidades na prateleira. A vitrine mostra a primeira; o estoque controla a segunda. Quando a Ana diz "vendi a última M preta", ela está falando da peça, não do modelo.</p>
+
+<p>Na planilha, essa diferença desaparece. Cada linha é uma peça, então o nome "Camiseta Básica" aparece três vezes, o preço aparece três vezes e, quando ela muda o preço, precisa lembrar de mudar nas três. Um dia esquece. No MongoDB, você escolhe: um documento por modelo, com as peças dentro, numa lista de <code>variacoes</code>. O modelo é lido uma vez; as peças são lidas junto, porque ninguém consulta "a variação M preta" sem querer saber de que produto ela é.</p>
+
+<p>Esse é o critério que vale para todo projeto: <strong>guarde junto o que é lido junto</strong>. A variação não tem vida própria — ela não existe sem o produto. Já o pedido tem vida própria: ele sobrevive mesmo se o produto sair de linha. Por isso o pedido (próxima página) vai para outra coleção, e a variação fica dentro do produto.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No dia a dia da Ana</th><th>No MongoDB</th></tr>
+<tr><td>o modelo "Camiseta Básica" na vitrine</td><td>um <strong>documento</strong> em <code>catalogo</code></td></tr>
+<tr><td>a peça M preta na prateleira</td><td>um item da lista <code>variacoes</code></td></tr>
+<tr><td>o código de barras único da peça</td><td>o campo <code>sku</code>, com índice único</td></tr>
+<tr><td>a etiqueta "algodão" costurada na peça</td><td>um item da lista <code>tags</code></td></tr>
+<tr><td>a placa "promoção" na vitrine</td><td>o campo <code>precoPromocional</code>, que pode não existir</td></tr>
+<tr><td>o caderno de produtos descontinuados</td><td><code>ativo: false</code>, em vez de apagar</td></tr>
+<tr><td>a lista telefônica de códigos de barras</td><td>o índice <code>sku_1</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O catálogo que a Ana precisa (e as decisões que doem depois)</h2>
+
+<p>O catálogo mínimo tem: nome, preço, estoque, categoria. O catálogo real tem: <code>sku</code> (o código único da peça), <code>nome</code>, <code>categoria</code>, <code>preco</code>, <code>precoPromocional</code> (nem sempre), <code>tags</code>, <code>variacoes</code> e <code>ativo</code>. Cada campo escolhido tem um custo, e vale conhecê-lo antes de digitar.</p>
+
+<p><strong>Preço é número, e número no MongoDB é ponto flutuante.</strong> Isso vai te morder na seção 9: <code>129.9 * 0.9</code> não dá exatamente <code>116.91</code>, dá <code>116.91000000000001</code>. Para uma loja pequena, arredondar na hora de mostrar resolve. Para banco ou nota fiscal, use <code>Decimal128</code>, que guarda o valor decimal exato — ao custo de não poder somar direto com <code>$sum</code> sem conversão. O importante é escolher sabendo.</p>
+
+<p><strong>Estoque é número inteiro, e não é o mesmo que disponibilidade.</strong> "Tem 0 unidades" e "não vende mais" são coisas diferentes. Por isso existe <code>ativo</code>: o produto descontinuado continua no banco, com o histórico de vendas apontando para ele, mas não aparece na vitrine. Apagar seria mais simples hoje e um desastre amanhã, quando o relatório do ano passado precisar do nome dele.</p>
+
+<p><strong>Categoria como texto é rápido; categoria como referência é consistente.</strong> Com <code>categoria: "roupa"</code> digitado à mão, um dia alguém escreve "Roupa" e o filtro da vitrine perde o produto. A solução completa é uma coleção <code>categorias</code> com <code>_id</code> e nome, e o produto guardando <code>categoriaId</code>. O custo é que toda leitura precisa de uma junção (<code>$lookup</code>) ou de uma segunda consulta. Para 40 produtos e três categorias, texto é aceitável — desde que você saiba que está apostando na disciplina de quem digita.</p>
+
+<hr>
+
+<h2>3. Versão 1: um documento por produto</h2>
+
+<p>A versão 1 é a planilha traduzida: cada linha vira um documento, sem lista nenhuma. Serve para aprender o caminho e para provar, com número na mão, por que ela não basta.</p>
+
+<pre class="file" data-file="v1.js">db.catalogo.insertMany([
+  { nome: "Camiseta Básica", preco: 49.9, estoque: 10, categoria: "roupa" },
+  { nome: "Caneca Branca", preco: 29.9, estoque: 0, categoria: "casa" },
+  { nome: "Adesivo Redondo", preco: 5, estoque: 100, categoria: "casa" }
+])</pre>
+
+<pre class="term">loja&gt; db.catalogo.insertMany([
+...   { nome: "Camiseta Básica", preco: 49.9, estoque: 10, categoria: "roupa" },
+...   { nome: "Caneca Branca", preco: 29.9, estoque: 0, categoria: "casa" },
+...   { nome: "Adesivo Redondo", preco: 5, estoque: 100, categoria: "casa" }
+... ])
+{
+  acknowledged: true,
+  insertedIds: {
+    '0': ObjectId('6b076d05ec00317dc689b03d'),
+    '1': ObjectId('6b076d05ec00317dc689b03e'),
+    '2': ObjectId('6b076d05ec00317dc689b03f')
+  }
+}</pre>
+
+<p>Repare que o Adesivo saiu como <code>5</code>, e não <code>5.0</code>. O <code>mongosh</code> mostra o número como ele foi gravado: <code>5</code> é inteiro, <code>49.9</code> é ponto flutuante. Para o catálogo, isso não muda a ordenação — o MongoDB compara pelo valor, e não pelo tipo —, mas muda o que aparece na tela e o que acontece se você somar. Guarde os dois como <code>Number</code> e arredonde na apresentação; misturar texto (<code>"49,90"</code>) com número é o que impede qualquer soma depois.</p>
+
+<hr>
+
+<h2>4. Versão 1 funcionando: as consultas de vitrine</h2>
+
+<p>A vitrine faz três perguntas: "do mais caro para o mais barato", "o que custa entre 20 e 50" e "o que tem em casa e ainda tem estoque". As três se resolvem com <code>find()</code> mais projeção e <code>sort()</code>. A novidade aqui são os operadores de comparação <code>$gte</code> (maior ou igual) e <code>$lte</code> (menor ou igual), que ficam <em>dentro</em> do objeto do campo (aula <a href="op-numeros.html">$gt, $gte, $lt, $lte</a>).</p>
+
+<pre class="file" data-file="vitrine.js">db.catalogo.find({}, { nome: 1, preco: 1, _id: 0 }).sort({ preco: -1 })
+db.catalogo.find({ preco: { $gte: 20, $lte: 50 } }, { nome: 1, preco: 1, _id: 0 })
+db.catalogo.find({ categoria: "casa", estoque: { $gt: 0 } }, { nome: 1, _id: 0 })
+db.catalogo.countDocuments({ estoque: 0 })</pre>
+
+<pre class="term">loja&gt; db.catalogo.find({}, { nome: 1, preco: 1, _id: 0 }).sort({ preco: -1 })
+[
+  { nome: 'Camiseta Básica', preco: 49.9 },
+  { nome: 'Caneca Branca', preco: 29.9 },
+  { nome: 'Adesivo Redondo', preco: 5 }
+]
+loja&gt; db.catalogo.find({ preco: { $gte: 20, $lte: 50 } }, { nome: 1, preco: 1, _id: 0 })
+[
+  { nome: 'Camiseta Básica', preco: 49.9 },
+  { nome: 'Caneca Branca', preco: 29.9 }
+]
+loja&gt; db.catalogo.find({ categoria: "casa", estoque: { $gt: 0 } }, { nome: 1, _id: 0 })
+[ { nome: 'Adesivo Redondo' } ]
+loja&gt; db.catalogo.countDocuments({ estoque: 0 })
+1</pre>
+
+<p>Duas coisas para observar. Primeiro, <code>{ preco: { $gte: 20, $lte: 50 } }</code> tem <strong>dois operadores no mesmo campo</strong>, dentro do mesmo objeto — isso é "entre 20 e 50", e não "ou". Segundo, o filtro <code>{ categoria: "casa", estoque: { $gt: 0 } }</code> é um <strong>E</strong>: a Caneca é de casa, mas tem estoque 0, então não volta. Se você quisesse "categoria casa OU estoque maior que zero", precisaria de <code>$or</code> (aula <a href="op-and-or.html">$and e $or</a>).</p>
+
+<p>O defeito da v1 aparece quando a Ana abre a gaveta de verdade. A Camiseta Básica tem três peças: P branca, M branca e M preta. Na v1, só há duas saídas. A primeira é criar uma linha por peça — e aí o nome e o preço se repetem, o que é exatamente o problema da planilha. A segunda é criar campos como <code>estoqueP</code>, <code>estoqueM</code>, <code>estoqueG</code>, e depois <code>estoqueMPreta</code>, e depois... não para. A v2 resolve com uma lista de variações.</p>
+
+<div class="trymongosh" data-goal="cmd:sort\(\{\s*preco: -1 out:'Adesivo Redondo' semerro">
+<p class="try-task"><strong>Missão:</strong> a vitrine abaixo mostra os três produtos na ordem em que foram gravados. Ponha do <strong>mais caro para o mais barato</strong> (o Adesivo, de R$ 5, tem de ser o último).</p>
+<pre class="script" data-file="mongosh">db.catalogo.deleteMany({});
+db.catalogo.insertMany([
+  { nome: "Camiseta Básica", preco: 49.9, estoque: 10 },
+  { nome: "Caneca Branca", preco: 29.9, estoque: 0 },
+  { nome: "Adesivo Redondo", preco: 5, estoque: 100 }
+]);
+db.catalogo.find({}, { nome: 1, preco: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.catalogo.deleteMany({});
+db.catalogo.insertMany([
+  { nome: "Camiseta Básica", preco: 49.9, estoque: 10 },
+  { nome: "Caneca Branca", preco: 29.9, estoque: 0 },
+  { nome: "Adesivo Redondo", preco: 5, estoque: 100 }
+]);
+db.catalogo.find({}, { nome: 1, preco: 1, _id: 0 }).sort({ preco: -1 })</pre>
+</div>
+
+<hr>
+
+<h2>5. Versão 2: a variação vira documento</h2>
+
+<p>Em vez de uma linha por peça, um documento por modelo, com a lista de peças dentro. Cada peça é um documento pequeno com <code>tamanho</code>, <code>cor</code> e <code>estoque</code>. O nome e o preço passam a existir <strong>uma vez só</strong> — e mudar o preço é mudar um campo, não quarenta.</p>
+
+<pre class="file" data-file="v2.js">db.catalogo.insertMany([
+  { nome: "Camiseta Básica", preco: 49.9, categoria: "roupa",
+    tags: ["algodao", "unissex"],
+    variacoes: [
+      { tamanho: "P", cor: "branca", estoque: 4 },
+      { tamanho: "M", cor: "branca", estoque: 6 },
+      { tamanho: "M", cor: "preta",  estoque: 0 }
+    ] },
+  { nome: "Moletom", preco: 129.9, categoria: "roupa",
+    tags: ["algodao", "inverno"],
+    variacoes: [
+      { tamanho: "P", cor: "cinza", estoque: 0 },
+      { tamanho: "G", cor: "cinza", estoque: 3 }
+    ] },
+  { nome: "Caneca", preco: 29.9, categoria: "casa",
+    tags: ["ceramica"],
+    variacoes: [ { tamanho: "unico", cor: "branca", estoque: 12 } ] }
+])</pre>
+
+<dl class="anatomy">
+  <dt>db.catalogo</dt><dd>a coleção onde o produto vai morar. O nome está no plural porque guarda vários documentos.</dd>
+  <dt>.insertMany(</dt><dd>o método que insere vários documentos de uma vez. Se um falhar, os seguintes não entram, a menos que você peça <code>{ ordered: false }</code>.</dd>
+  <dt>[ … ]</dt><dd>o <strong>array</strong> de documentos: os colchetes são a lista, e cada <code>{ }</code> dentro dela é um produto.</dd>
+  <dt>{ nome: … , variacoes: [ … ] }</dt><dd>o documento do produto. Repare que <code>variacoes</code> é um array de <strong>documentos</strong>, não de textos: cada peça tem os seus próprios campos.</dd>
+  <dt>] )</dt><dd>fecha a lista e a chamada. Se faltar um dos dois, o <code>mongosh</code> mostra <code>...</code> e espera o resto.</dd>
+</dl>
+
+<p>A lista <code>variacoes</code> é o coração da página. Três detalhes importam. Primeiro: a ordem dentro da lista é a ordem em que você escreveu, e ela não é "P, M, G" por mágica — se você quiser a vitrine em ordem de tamanho, ordene na consulta ou na aplicação. Segundo: cada variação é um documento completo, então pode ter campos que as outras não têm (um dia a camiseta ganha <code>comprimento</code>). Terceiro: o estoque agora é <strong>por peça</strong>, e o estoque do produto é a soma — que ninguém guarda duplicado, para não divergir. Some na hora de mostrar (seção 11).</p>
+
+<p>Existe um caminho alternativo: uma coleção só de variações, cada uma com <code>produtoId</code>. É o modelo "pai e filhos", e faz sentido quando a variação tem vida própria (preço próprio, foto própria, código fiscal próprio) ou quando são milhares por produto. O custo é que a vitrine precisa de duas consultas ou de um <code>$lookup</code>, e nada impede uma variação órfã, apontando para um produto que não existe. Para a Ana, com três peças por modelo, embutir ganha.</p>
+
+<hr>
+
+<h2>6. Versão 2: procurar dentro das variações</h2>
+
+<p>Filtrar por um campo que está dentro da lista funciona como na aula anterior: <code>{ "variacoes.tamanho": "M" }</code> casa se <strong>alguma</strong> variação tiver tamanho M. Isso responde "quais modelos têm M?", e não "a M preta tem estoque?". Para a segunda pergunta, as condições precisam cair no <strong>mesmo item</strong> — e aí entra o <code>$elemMatch</code>.</p>
+
+<pre class="term">loja&gt; db.catalogo.find({ "variacoes.tamanho": "M" }, { nome: 1, _id: 0 })
+[ { nome: 'Camiseta Básica' } ]
+loja&gt; db.catalogo.find({ variacoes: { $elemMatch: { tamanho: "M", estoque: 0 } } }, { nome: 1, _id: 0 })
+[ { nome: 'Camiseta Básica' } ]
+loja&gt; db.catalogo.find({ variacoes: { $elemMatch: { tamanho: "M", cor: "preta" } } }, { nome: 1, "variacoes.$": 1, _id: 0 })
+[
+  {
+    nome: 'Camiseta Básica',
+    variacoes: [ { tamanho: 'M', cor: 'preta', estoque: 0 } ]
+  }
+]</pre>
+
+<p>O terceiro comando tem um truque que economiza muita tela: <code>"variacoes.$": 1</code> na projeção devolve <strong>só o item que casou</strong>, e não a lista inteira. O cifrão é o "primeiro que casou". Sem ele, a resposta traria as três variações e você não saberia qual delas atendeu ao filtro. O custo: o <code>$</code> só devolve <em>um</em> item, o primeiro; se dois casarem, você vê um. Para ver todos, use <code>$filter</code> no <code>aggregate()</code>.</p>
+
+<p>Agora o erro que não dá mensagem, e que já custou venda errada para a Ana. Este filtro parece certo:</p>
+
+<pre class="file" data-file="errado.js">db.catalogo.find({ "variacoes.cor": "preta", "variacoes.tamanho": "G" }, { nome: 1, _id: 0 })</pre>
+
+<p>Ele pergunta "tem alguma variação preta?" <strong>e</strong> "tem alguma variação G?" — mas não exige que sejam a mesma. Um produto com P preta e G branca passaria, mesmo sem existir G preta. O <code>$elemMatch</code> é a única forma de amarrar as duas condições ao mesmo item:</p>
+
+<pre class="file" data-file="certo.js">db.catalogo.find({ variacoes: { $elemMatch: { cor: "preta", tamanho: "G" } } }, { nome: 1, _id: 0 })</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta da Ana</th><th>Filtro</th><th>Por quê</th></tr>
+<tr><td>quais modelos têm M?</td><td><code>{ "variacoes.tamanho": "M" }</code></td><td>basta um item ter M</td></tr>
+<tr><td>existe M preta?</td><td><code>{ variacoes: { $elemMatch: { tamanho: "M", cor: "preta" } } }</code></td><td>as duas condições no mesmo item</td></tr>
+<tr><td>qual peça tem estoque 0?</td><td><code>{ variacoes: { $elemMatch: { estoque: 0 } } }</code></td><td>iguala o valor exato</td></tr>
+<tr><td>qual peça tem estoque?</td><td><code>{ variacoes: { $elemMatch: { estoque: { $gt: 0 } } } }</code></td><td>comparação dentro do item</td></tr>
+<tr><td>quais modelos têm 3 variações?</td><td><code>{ variacoes: { $size: 3 } }</code></td><td>conta os itens da lista</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. Versão 2: etiquetas, categorias e o problema do texto livre</h2>
+
+<p>As <code>tags</code> são listas de texto curto: "algodao", "inverno", "unissex". Servem para a vitrine montar filtros ("só algodão"). Como na página anterior, <code>{ tags: "algodao" }</code> casa por item, e <code>{ tags: { $all: ["algodao", "inverno"] } }</code> exige as duas. A diferença em relação a <code>categoria</code> é que a tag é <strong>muitos-para-muitos</strong>: um produto tem várias, uma tag vale para vários produtos. Categoria é uma só — e por isso cabe num campo de texto.</p>
+
+<pre class="term">loja&gt; db.catalogo.find({ tags: { $all: ["algodao", "inverno"] } }, { nome: 1, _id: 0 })
+[ { nome: 'Moletom' } ]
+loja&gt; db.catalogo.countDocuments({ variacoes: { $elemMatch: { estoque: { $gt: 0 } } } })
+3</pre>
+
+<p>A contagem diz que três produtos têm <em>alguma</em> peça com estoque — inclusive o Moletom, que tem P esgotada e G disponível. Isso é diferente de "o produto está esgotado", que seria <code>{ variacoes: { $not: { $elemMatch: { estoque: { $gt: 0 } } } } }</code>. Ler a pergunta em voz alta antes de escrever o filtro evita noventa por cento dos relatórios errados.</p>
+
+<p>Sobre categoria em texto livre: o custo aparece no dia em que a Ana digita "Roupa" com maiúscula. Nada no banco impede — e o filtro da vitrine, que procura <code>"roupa"</code>, simplesmente não acha. Duas defesas baratas: um índice (que não impede o erro, só acelera) e a disciplina de uma lista fechada na aplicação. A defesa completa é a coleção <code>categorias</code> e o <code>categoriaId</code>, com o custo da junção. Uma terceira opção, para quem quer consistência sem junção: guardar <code>categoria</code> como objeto <code>{ slug: "roupa", nome: "Roupas" }</code> — repete o nome, mas mantém o slug estável.</p>
+
+<hr>
+
+<h2>8. Versão 3: SKU único, campo <code>ativo</code> e preço promocional</h2>
+
+<p>A v3 acrescenta o que transforma um catálogo de brinquedo num catálogo de loja: um identificador de negócio (<code>sku</code>), um jeito de tirar o produto da vitrine sem apagar (<code>ativo</code>) e um preço promocional que só existe em alguns documentos (<code>precoPromocional</code>). O SKU — <em>stock keeping unit</em>, "unidade de manutenção de estoque" — é o código que o fornecedor usa, do tipo <code>CAM-BAS-P-BRA</code>. Ele não pode repetir: dois produtos com o mesmo SKU é o mesmo produto contado duas vezes, e o estoque passa a mentir.</p>
+
+<pre class="file" data-file="v3.js">db.catalogo.insertMany([
+  { sku: "CAM-BAS-P-BRA", nome: "Camiseta Básica", categoria: "roupa",
+    preco: 49.9, precoPromocional: 39.9, tags: ["algodao", "unissex"],
+    estoque: 4, ativo: true, criadoEm: ISODate("2024-02-10T09:00:00Z") },
+  { sku: "CAM-BAS-M-PRE", nome: "Camiseta Básica", categoria: "roupa",
+    preco: 49.9, tags: ["algodao", "unissex"],
+    estoque: 0, ativo: true, criadoEm: ISODate("2024-02-10T09:00:00Z") },
+  { sku: "MOL-CIN-G", nome: "Moletom Cinza", categoria: "roupa",
+    preco: 129.9, tags: ["algodao", "inverno"],
+    estoque: 3, ativo: true, criadoEm: ISODate("2024-03-01T11:30:00Z") },
+  { sku: "CAN-BRA-UNI", nome: "Caneca Branca", categoria: "casa",
+    preco: 29.9, tags: ["ceramica"],
+    estoque: 12, ativo: false, criadoEm: ISODate("2024-01-20T08:00:00Z") }
+])</pre>
+
+<p>Duas mudanças de modelagem em relação à v2. As variações desapareceram porque, nesta versão, cada SKU é uma peça — o padrão que muitas lojas usam para não misturar estoque. E o preço promocional é um campo <strong>opcional</strong>: existe no primeiro documento e falta nos outros. Não é null, não é zero, não é <code>""</code>: o campo simplesmente não está lá. Para achar quem está em promoção, use <code>$exists</code> (aula <a href="op-exists.html">$exists</a>).</p>
+
+<pre class="file" data-file="indice.js">db.catalogo.createIndex({ sku: 1 }, { unique: true })</pre>
+
+<pre class="term">loja&gt; db.catalogo.createIndex({ sku: 1 }, { unique: true })
+sku_1
+loja&gt; db.catalogo.find({ ativo: true, precoPromocional: { $exists: true } }, { nome: 1, sku: 1, preco: 1, precoPromocional: 1, _id: 0 })
+[
+  {
+    sku: 'CAM-BAS-P-BRA',
+    nome: 'Camiseta Básica',
+    preco: 49.9,
+    precoPromocional: 39.9
+  }
+]</pre>
+
+<p>A Caneca não aparece por dois motivos ao mesmo tempo: está <code>ativo: false</code> e não tem preço promocional. Quando um filtro tem várias condições, vale rodar cada uma separada para descobrir qual está cortando o resultado — é mais rápido do que adivinhar.</p>
+
+<div class="trymongosh" data-goal="cmd:unique: true semerro">
+<p class="try-task"><strong>Missão:</strong> o índice abaixo acelera a busca por <code>sku</code>, mas ainda deixa cadastrar o mesmo código duas vezes. Faça ele também <strong>impedir SKU repetido</strong>.</p>
+<pre class="script" data-file="mongosh">db.catalogo.deleteMany({});
+db.catalogo.insertMany([ { sku: "CAM-BAS-P-BRA", nome: "Camiseta Básica" } ]);
+db.catalogo.createIndex({ sku: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.catalogo.deleteMany({});
+db.catalogo.insertMany([ { sku: "CAM-BAS-P-BRA", nome: "Camiseta Básica" } ]);
+db.catalogo.createIndex({ sku: 1 }, { unique: true })</pre>
+</div>
+
+<hr>
+
+<h2>9. Versão 3: mexer no preço e o centavo que sobra</h2>
+
+<p>Preço muda por três motivos: promoção percentual, desconto fixo e fim de promoção. Cada um tem um operador. <code>$mul</code> multiplica (use <code>0.9</code> para 10% de desconto), <code>$inc</code> soma (use <code>-10</code> para dez reais a menos), <code>$set</code> troca o valor e <code>$unset</code> remove o campo. Nenhum deles precisa ler o documento antes: o servidor faz a conta no lugar.</p>
+
+<pre class="file" data-file="promo.js">db.catalogo.updateMany({ categoria: "roupa" }, { $mul: { preco: 0.9 } })</pre>
+
+<pre class="term">loja&gt; db.catalogo.updateMany({ categoria: "roupa" }, { $mul: { preco: 0.9 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 3,
+  upsertedCount: 0
+}
+loja&gt; db.catalogo.find({ categoria: "roupa" }, { nome: 1, sku: 1, preco: 1, _id: 0 }).sort({ sku: 1 })
+[
+  { sku: 'CAM-BAS-M-PRE', nome: 'Camiseta Básica', preco: 44.91 },
+  { sku: 'CAM-BAS-P-BRA', nome: 'Camiseta Básica', preco: 44.91 },
+  {
+    sku: 'MOL-CIN-G',
+    nome: 'Moletom Cinza',
+    preco: 116.91000000000001
+  }
+]</pre>
+
+<p>Olhe o moletom: <code>116.91000000000001</code>. Não é bug do MongoDB, é aritmética de ponto flutuante — o mesmo que acontece em qualquer linguagem que use o padrão IEEE 754, incluindo o JavaScript da sua loja. O valor certo é R$ 116,91; o que sobra é o resto binário de <code>129.9 * 0.9</code>. Três saídas, com custos diferentes: <strong>arredondar na exibição</strong> (barato, mas o banco guarda o número "sujo"); <strong>arredondar na escrita</strong>, gravando <code>Math.round(preco * 100) / 100</code> (limpo, mas exige disciplina em todo lugar que escreve); <strong>usar <code>Decimal128</code></strong> (exato, mas soma exige conversão e índice/consulta mudam de comportamento).</p>
+
+<p>Para encerrar uma promoção, remova o campo em vez de gravar zero:</p>
+
+<pre class="file" data-file="fimpromo.js">db.catalogo.updateOne({ sku: "CAM-BAS-P-BRA" }, { $unset: { precoPromocional: "" } })
+db.catalogo.find({ sku: "CAM-BAS-P-BRA" }, { nome: 1, preco: 1, precoPromocional: 1, _id: 0 })</pre>
+
+<pre class="term">loja&gt; db.catalogo.updateOne({ sku: "CAM-BAS-P-BRA" }, { $unset: { precoPromocional: "" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.catalogo.find({ sku: "CAM-BAS-P-BRA" }, { nome: 1, preco: 1, precoPromocional: 1, _id: 0 })
+[ { nome: 'Camiseta Básica', preco: 44.91 } ]</pre>
+
+<p>O valor <code>""</code> no <code>$unset</code> é ignorado — o operador só olha o nome do campo. Parece estranho, e é: a sintaxe pede um valor que não é usado. O resultado é o documento sem o campo, e a projeção que pedia <code>precoPromocional</code> simplesmente não o mostra. Se você gravasse <code>0</code>, o campo continuaria existindo e qualquer conta de desconto passaria a dividir por zero ou a mostrar "R$ 0,00" na vitrine.</p>
+
+<hr>
+
+<h2>10. Versão 3: busca por texto no nome</h2>
+
+<p>O cliente não digita "Camiseta Básica": digita "camiseta". O filtro com igualdade não serve, e o <code>$regex</code> resolve, mas varre a coleção inteira. Para busca de palavras existe o <strong>índice de texto</strong>, que quebra o conteúdo em palavras e monta uma lista. O custo: ocupa espaço, deixa a escrita mais lenta e só pode existir <strong>um por coleção</strong>.</p>
+
+<pre class="file" data-file="texto.js">db.catalogo.createIndex({ nome: "text" })
+db.catalogo.find({ $text: { $search: "camiseta" } }, { nome: 1, sku: 1, _id: 0 })</pre>
+
+<pre class="term">loja&gt; db.catalogo.createIndex({ nome: "text" })
+nome_text
+loja&gt; db.catalogo.find({ $text: { $search: "camiseta" } }, { nome: 1, sku: 1, _id: 0 })
+[
+  { sku: 'CAM-BAS-M-PRE', nome: 'Camiseta Básica' },
+  { sku: 'CAM-BAS-P-BRA', nome: 'Camiseta Básica' }
+]</pre>
+
+<p>Dois detalhes que economizam uma tarde de depuração. O índice de texto nasce com idioma <code>english</code> — ele ignora palavras vazias em inglês e aplica regras de inglês. Para português, crie com <code>{ default_language: "portuguese" }</code>. E a busca é por <strong>palavra</strong>, não por pedaço: <code>$search: "camis"</code> não acha "camiseta". Para pedaço de palavra, volte ao <code>$regex</code> (aula <a href="op-regex.html">$regex</a>) e aceite a varredura, ou use um índice <code>wildcard</code>/Atlas Search — que só se testa em servidor real, não no laboratório local.</p>
+
+<hr>
+
+<h2>11. O relatório: estoque por tamanho e dinheiro parado</h2>
+
+<p>A pergunta que a Ana faz toda segunda: "quantas peças eu tenho por tamanho?" e "quanto dinheiro está parado na prateleira?". A primeira exige desmontar a lista de variações com <code>$unwind</code>; a segunda soma <code>preco × estoque</code> com <code>$multiply</code> dentro do <code>$group</code>.</p>
+
+<pre class="file" data-file="estoque.js">db.catalogo.aggregate([
+  { $unwind: "$variacoes" },
+  { $group: { _id: "$variacoes.tamanho", pecas: { $sum: "$variacoes.estoque" } } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>db.catalogo</dt><dd>a coleção que alimenta a esteira. Toda etapa recebe os documentos dela, já transformados pela etapa anterior.</dd>
+  <dt>.aggregate(</dt><dd>o método que executa um <strong>pipeline</strong> (esteira) de etapas, em ordem.</dd>
+  <dt>[ … ]</dt><dd>a lista de etapas. Cada <code>{ }</code> dentro dela é uma etapa, e a ordem escrita é a ordem executada.</dd>
+  <dt>{ $unwind: "$variacoes" }</dt><dd>desmonta a lista: um documento com três variações vira três documentos. O cifrão indica "o campo", não o texto.</dd>
+  <dt>{ $group: { _id: "$variacoes.tamanho", … } }</dt><dd>agrupa pelo tamanho e soma <code>$variacoes.estoque</code> com <code>$sum</code>. O <code>_id</code> aqui é a chave do grupo, não o identificador do documento.</dd>
+  <dt>{ $sort: { _id: 1 } }</dt><dd>ordena o resultado pela chave do grupo, em ordem crescente.</dd>
+</dl>
+
+<pre class="term">loja&gt; db.catalogo.aggregate([ { $unwind: "$variacoes" }, { $group: { _id: "$variacoes.tamanho", pecas: { $sum: "$variacoes.estoque" } } }, { $sort: { _id: 1 } } ])
+[ { _id: 'G', pecas: 3 }, { _id: 'M', pecas: 6 }, { _id: 'P', pecas: 4 }, { _id: 'unico', pecas: 12 } ]</pre>
+
+<p>O <code>$unwind</code> transforma cada documento com três variações em três documentos, cada um com uma variação. Só então o <code>$group</code> consegue somar por tamanho. Sem o <code>$unwind</code>, o agrupamento por <code>"$variacoes.tamanho"</code> usaria a <strong>lista inteira</strong> como chave — e você veria um grupo por combinação, não por tamanho.</p>
+
+<pre class="file" data-file="valor.js">db.catalogo.aggregate([
+  { $group: {
+      _id: "$categoria",
+      itens: { $sum: 1 },
+      estoque: { $sum: "$estoque" },
+      valor: { $sum: { $multiply: ["$preco", "$estoque"] } }
+  } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<pre class="term">loja&gt; db.catalogo.aggregate([ { $group: { _id: "$categoria", itens: { $sum: 1 }, estoque: { $sum: "$estoque" }, valor: { $sum: { $multiply: ["$preco", "$estoque"] } } } }, { $sort: { _id: 1 } } ])
+[
+  { _id: 'casa', itens: 1, estoque: 12, valor: 358.79999999999995 },
+  { _id: 'roupa', itens: 3, estoque: 7, valor: 589.3000000000001 }
+]</pre>
+
+<p>Lá vem o centavo de novo: R$ 358,80 aparece como <code>358.79999999999995</code>, e R$ 589,30 como <code>589.3000000000001</code>. A conta está certa; a representação é que não é exata. Num relatório de tela, formate com duas casas. Num relatório que vira boleto, use <code>Decimal128</code> desde o começo — converter depois é fácil; convencer o contador de que o total "fecha" não é.</p>
+
+<div class="trymongosh" data-goal="out:_id: 'M' out:pecas: 6 semerro">
+<p class="try-task"><strong>Missão:</strong> o relatório abaixo devolve um grupo só, com <code>_id: null</code>, porque tentou agrupar por um campo que não existe na raiz. Desmonte as variações e mostre o total de <strong>peças por tamanho</strong>; a saída tem de ter um grupo <code>M</code> com 6 peças.</p>
+<pre class="script" data-file="mongosh">db.catalogo.deleteMany({});
+db.catalogo.insertMany([
+  { nome: "Camiseta Básica", variacoes: [ { tamanho: "P", estoque: 4 }, { tamanho: "M", estoque: 6 } ] },
+  { nome: "Caneca", variacoes: [ { tamanho: "unico", estoque: 2 } ] }
+]);
+db.catalogo.aggregate([
+  { $group: { _id: "$tamanho", pecas: { $sum: "$estoque" } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.catalogo.deleteMany({});
+db.catalogo.insertMany([
+  { nome: "Camiseta Básica", variacoes: [ { tamanho: "P", estoque: 4 }, { tamanho: "M", estoque: 6 } ] },
+  { nome: "Caneca", variacoes: [ { tamanho: "unico", estoque: 2 } ] }
+]);
+db.catalogo.aggregate([
+  { $unwind: "$variacoes" },
+  { $group: { _id: "$variacoes.tamanho", pecas: { $sum: "$variacoes.estoque" } } },
+  { $sort: { _id: 1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>12. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — SKU repetido</strong>
+<p>O índice único da seção 8 barra o segundo cadastro do mesmo código:</p>
+<pre class="file" data-file="errado1.js">db.catalogo.insertOne({ sku: "CAM-BAS-P-BRA", nome: "Camiseta Reserva", preco: 49.9 })</pre>
+<pre class="out">Uncaught MongoServerError: E11000 duplicate key error collection: loja.catalogo index: sku_1 dup key: { sku: "CAM-BAS-P-BRA" }</pre>
+<p><code>E11000</code> é chave duplicada; <code>index: sku_1</code> diz qual regra foi quebrada; <code>dup key</code> mostra o valor. Antes de cadastrar em lote, procure os SKUs com <code>{ sku: { $in: [...] } }</code> — é mais barato que tentar e tratar o erro no meio de uma importação de 500 linhas.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — misturar inclusão e exclusão na projeção</strong>
+<p>Na projeção, <code>1</code> quer dizer "mostre" e <code>0</code> quer dizer "esconda". Misturar os dois sentidos, exceto para o <code>_id</code>, é contraditório:</p>
+<pre class="file" data-file="errado2.js">db.catalogo.find({ sku: "CAM-BAS-P-BRA" }, { nome: 1, preco: 1, categoria: 0 })</pre>
+<pre class="out">Uncaught MongoServerError[Location31254]: Cannot do exclusion on field categoria in inclusion projection</pre>
+<p>"Cannot do exclusion … in inclusion projection" = "não dá para excluir um campo numa projeção de inclusão". Escolha um dos dois modos: ou liste o que quer ver (<code>{ nome: 1, preco: 1 }</code>), ou liste o que não quer (<code>{ categoria: 0 }</code>). O <code>_id</code> é a única exceção: pode ser desligado com <code>_id: 0</code> mesmo numa projeção de inclusão.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$mul</code> em campo de texto</strong>
+<p>Operador de número só funciona em número. Aplicado ao nome, o servidor recusa a operação inteira:</p>
+<pre class="file" data-file="errado3.js">db.catalogo.updateOne({ sku: "MOL-CIN-G" }, { $mul: { nome: 2 } })</pre>
+<pre class="out">Uncaught MongoServerError: Cannot apply $mul to a value of non-numeric type. {_id: ObjectId('6b076d16970328e2a689b03f')} has the field 'nome' of non-numeric type string</pre>
+<p>"Cannot apply $mul to a value of non-numeric type" = "não dá para aplicar <code>$mul</code> a um valor que não é numérico". O documento vem identificado pelo <code>_id</code>, e a mensagem ainda diz qual campo é texto. Vale para <code>$inc</code>, <code>$mul</code> e qualquer conta. Se o preço estiver guardado como texto (<code>"49,90"</code>), a correção é migrar o dado — não existe conversão automática dentro do <code>update</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — o segundo índice de texto</strong>
+<p>Cada coleção aceita <strong>um</strong> índice de texto. Tentar criar outro, mesmo em campo diferente, falha:</p>
+<pre class="file" data-file="errado4.js">db.catalogo.createIndex({ tags: "text" })</pre>
+<pre class="out">Uncaught MongoServerError[IndexOptionsConflict]: An equivalent index already exists with a different name and options. Requested index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "tags_text", weights: { tags: 1 }, default_language: "english", language_override: "language", textIndexVersion: 3 }, existing index: { v: 2, key: { _fts: "text", _ftsx: 1 }, name: "nome_text", weights: { nome: 1 }, default_language: "english", language_override: "language", textIndexVersion: 3 }</pre>
+<p>"An equivalent index already exists with a different name" = "já existe um índice equivalente com outro nome". O MongoDB mostra o índice pedido e o que já existe, para você comparar <code>weights</code>. A saída é um índice de texto <strong>composto</strong>, com os dois campos e pesos: <code>createIndex({ nome: "text", tags: "text" }, { weights: { nome: 10, tags: 1 } })</code>. Só é preciso apagar o antigo antes com <code>dropIndex("nome_text")</code>.</p>
+</div>
+
+<hr>
+
+<h2>13. Qual versão usar</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Versão</th><th>O que ganha</th><th>O que custa</th><th>Use quando</th></tr>
+<tr><td><strong>v1</strong> — um produto, um preço</td><td>consulta simples, documento pequeno</td><td>não representa tamanho e cor; repetição de nome e preço</td><td>produto sem variação: caneca, adesivo, ebook</td></tr>
+<tr><td><strong>v2</strong> — variações embutidas</td><td>um documento por modelo; estoque por peça</td><td>consulta exige <code>$elemMatch</code> e caminho com ponto</td><td>poucas variações por produto, sempre lidas junto</td></tr>
+<tr><td><strong>v3</strong> — SKU por peça + <code>ativo</code></td><td>identificador de negócio único; descontinuar sem apagar</td><td>mais documentos; exige índice e disciplina de cadastro</td><td>loja que vende, com estoque e promoção</td></tr>
+</table>
+</div>
+
+<p>Não existe resposta única. A escolha depende de como a loja pergunta: se a pergunta é "quais modelos tenho?", embuta as variações; se é "quais peças tenho, com código e preço próprios?", separe por SKU. O que não pode é misturar os dois modelos na mesma coleção sem aviso — metade dos documentos com <code>variacoes</code>, metade sem, e nenhuma consulta que funcione nos dois.</p>
+
+<hr>
+
+<h2>14. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Para que serve no catálogo</th><th>Cuidado</th></tr>
+<tr><td><code>insertMany([…])</code></td><td>cadastrar vários produtos de uma vez</td><td>para no primeiro erro, a menos que use <code>{ ordered: false }</code></td></tr>
+<tr><td><code>find({}, proj).sort({ preco: -1 })</code></td><td>vitrine do mais caro ao mais barato</td><td><code>-1</code> é decrescente; <code>1</code> é crescente</td></tr>
+<tr><td><code>{ preco: { $gte: 20, $lte: 50 } }</code></td><td>faixa de preço</td><td>os dois operadores no mesmo objeto</td></tr>
+<tr><td><code>{ variacoes: { $elemMatch: {…} } }</code></td><td>condições no <strong>mesmo</strong> item da lista</td><td>sem ele, as condições podem cair em itens diferentes</td></tr>
+<tr><td><code>"variacoes.$": 1</code></td><td>projetar só a variação que casou</td><td>devolve apenas a primeira</td></tr>
+<tr><td><code>createIndex({ sku: 1 }, { unique: true })</code></td><td>impedir SKU repetido</td><td>falha se já houver duplicata ou campo ausente</td></tr>
+<tr><td><code>$mul</code> / <code>$inc</code></td><td>promoção percentual / desconto fixo</td><td>ponto flutuante: <code>116.91000000000001</code></td></tr>
+<tr><td><code>$set</code> / <code>$unset</code></td><td>trocar preço / encerrar promoção</td><td><code>$unset</code> pede um valor que é ignorado</td></tr>
+<tr><td><code>createIndex({ nome: "text" })</code></td><td>busca por palavra</td><td>um por coleção; idioma padrão <code>english</code></td></tr>
+<tr><td><code>{ $text: { $search: "camiseta" } }</code></td><td>buscar palavra no nome</td><td>não acha pedaço de palavra</td></tr>
+<tr><td><code>$unwind</code> + <code>$group</code></td><td>estoque por tamanho</td><td>sem <code>$unwind</code>, agrupa pela lista inteira</td></tr>
+<tr><td><code>$sum: { $multiply: ["$preco", "$estoque"] }</code></td><td>dinheiro parado por categoria</td><td>resultado com resto binário; formate na saída</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual filtro garante que exista uma variação <strong>M preta</strong> — as duas condições na mesma peça?</p><label><input type="radio" name="q1"> <code>{ "variacoes.tamanho": "M", "variacoes.cor": "preta" }</code></label><label><input type="radio" name="q1"> <code>{ variacoes: { tamanho: "M", cor: "preta" } }</code></label><label><input type="radio" name="q1"> <code>{ variacoes: { $elemMatch: { tamanho: "M", cor: "preta" } } }</code></label><label><input type="radio" name="q1"> <code>{ variacoes: { $all: ["M", "preta"] } }</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. Por que <code>129.9 * 0.9</code> virou <code>116.91000000000001</code> no banco?</p><label><input type="radio" name="q1"> porque números decimais são guardados em ponto flutuante binário</label><label><input type="radio" name="q1"> porque o MongoDB arredonda sempre para cima</label><label><input type="radio" name="q1"> porque o preço foi guardado como texto</label><label><input type="radio" name="q1"> porque o campo está indexado</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. Para encerrar uma promoção e não mostrar "R$ 0,00" na vitrine, o certo é:</p><label><input type="radio" name="q1"> <code>$set: { precoPromocional: 0 }</code></label><label><input type="radio" name="q1"> <code>$unset: { precoPromocional: "" }</code></label><label><input type="radio" name="q1"> <code>$inc: { precoPromocional: -39.9 }</code></label><label><input type="radio" name="q1"> apagar o produto com <code>deleteOne()</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.catalogo.createIndex({ sku: 1 }, { <input data-answer="unique">: true })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Modelo e peça são coisas diferentes: o <strong>produto</strong> é o documento, a <strong>variação</strong> é o item da lista.</li>
+  <li>Preço é número; guarde como número e formate na saída. Ponto flutuante deixa resto (<code>116.91000000000001</code>).</li>
+  <li>Faixa de preço usa <code>$gte</code> e <code>$lte</code> no mesmo objeto do campo; dois campos no filtro são um <strong>E</strong>.</li>
+  <li><code>$elemMatch</code> é obrigatório quando duas condições precisam cair no <strong>mesmo item</strong>; <code>"variacoes.$": 1</code> mostra só o item que casou.</li>
+  <li><code>$mul</code>, <code>$inc</code>, <code>$set</code> e <code>$unset</code> mudam o preço sem ler o documento antes; <code>modifiedCount</code> diz quantos mudaram de fato.</li>
+  <li>Índice único no <code>sku</code> impede duplicata — e cobra espaço e escrita mais lenta.</li>
+  <li>Campo opcional se procura com <code>$exists</code>; para "desligar" um produto use <code>ativo: false</code>, não o delete.</li>
+  <li>Índice <code>text</code> acelera busca por palavra, é um por coleção e nasce em inglês; pedaço de palavra continua no <code>$regex</code>.</li>
+  <li><code>$unwind</code> desmonta a lista de variações; só depois o <code>$group</code> soma por tamanho.</li>
+  <li>Relatório de dinheiro com <code>$multiply</code> traz resto binário; formate na tela ou use <code>Decimal128</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard de Vendas em MongoDB — projeto passo a passo | Guia MongoDB</title>
+<meta name="description" content="Projeto de dashboard de vendas no MongoDB em três versões: $group, $unwind, $multiply, $match e $facet, com saída real do mongosh e os erros mais comuns explicados.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto: <span class="hl">Dashboard de Vendas</span></h1>
+
+<p class="intro">A <strong>Ana</strong> vende camiseta em três lugares: no site, no balcão da lojinha e pelo WhatsApp. No fim do mês ela abre a planilha, filtra uma coluna, soma outra, esquece uma aba e chega num número que não fecha com o extrato do banco. O problema não é a conta difícil — é que ela <strong>refaz a conta toda vez, à mão</strong>. Cada pergunta nova ("quanto o site rendeu?", "qual produto saiu mais?", "qual foi o ticket médio?") exige uma nova rodada de filtro e soma. Neste projeto você monta, em três versões, um <strong>dashboard</strong> (painel de números) dentro do próprio MongoDB: um conjunto de consultas que responde essas perguntas direto da coleção, sem planilha no meio. A v1 mostra o essencial, a v2 corrige um erro de dinheiro que quase todo mundo comete, e a v3 junta tudo num relatório que a Ana pode abrir toda segunda-feira.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Como modelar uma venda que tem <strong>vários itens dentro</strong>, sem criar uma tabela separada.</li>
+  <li>A diferença entre <code>find()</code> (listar fichas) e <code>aggregate()</code> (calcular números).</li>
+  <li>A anatomia completa do <code>aggregate()</code> e do <code>$group</code>, peça por peça.</li>
+  <li>O que o <code>$unwind</code> faz e por que sem ele a sua soma vira <strong>zero</strong> sem avisar.</li>
+  <li>Como multiplicar quantidade por preço com <code>$multiply</code> e nascer um campo novo com <code>$addFields</code>.</li>
+  <li>Por que <code>104.69999999999999</code> aparece na tela e o que fazer com isso.</li>
+  <li>Filtrar por período com <code>$match</code>, ordenar com <code>$sort</code> e escolher colunas com <code>$project</code>.</li>
+  <li>Responder quatro perguntas com <strong>uma</strong> consulta, usando <code>$facet</code>.</li>
+  <li>Agrupar por dia com <code>$dateToString</code> e achar o produto campeão.</li>
+  <li>Os erros reais desta família de comandos, com a mensagem em inglês e a tradução.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta página foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no <code>mongosh</code> da máquina <code>ana@notebook</code>, com o banco <code>loja</code> e seis vendas de exemplo. Onde a tela mostra <code>loja&gt;</code>, é o <em>prompt</em> (a "boca" do shell esperando comando) e ele já vem pintado; o que vem embaixo é a resposta do servidor, copiada como saiu. As caixas <strong>Experimente</strong> rodam um simulador do <code>mongosh</code> no seu navegador, com a mesma coleção de vendas — os números batem com os do laboratório.</p>
+
+<hr>
+
+<h2>1. A ideia: o caderno de pedidos e o contador</h2>
+
+<p>A Ana tem um caderno. Cada página é um pedido: a data, o canal por onde a venda veio e a lista do que a pessoa levou ("2 camisetas a 49,90; 1 caneca a 29,90"). No fim do mês ela leva o caderno para o contador, e ele faz o que contador faz: separa por canal, soma cada pilha, ordena do que rendeu mais para o que rendeu menos, tira a média por venda e escolhe quais números mostrar no resumo. Repare que ele <strong>não</strong> reescreve as páginas: ele lê as mesmas páginas e produz <em>outro</em> papel, o resumo.</p>
+
+<p>O <code>aggregate()</code> (agregar, "juntar em um número") é o contador do MongoDB. Você entrega a ele uma <strong>sequência de etapas</strong> — um <em>pipeline</em> (linha de montagem) — e cada etapa transforma o que a anterior deixou. A primeira etapa recebe as seis vendas; a segunda pode explodir cada item; a terceira soma; a quarta ordena. Nada é alterado na coleção: o resultado é um papel novo, do jeito que você pediu.</p>
+
+<p>Isso é diferente do que você já viu nas aulas de <code>find()</code>. O <code>find()</code> responde "quais fichas casam com este filtro" e devolve as fichas. O <code>aggregate()</code> responde "que número dá isso" e devolve o número. São duas perguntas de naturezas diferentes, e é por isso que existem dois comandos.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No dia a dia (planilha ou caderno)</th><th>No MongoDB</th><th>Etapa</th></tr>
+<tr><td>ver as páginas do caderno</td><td><code>find()</code></td><td>nenhuma — é o comando de leitura</td></tr>
+<tr><td>separar as linhas por canal</td><td><code>$group</code> com <code>_id: "$canal"</code></td><td>agrupar</td></tr>
+<tr><td>somar a coluna de valores</td><td><code>{ $sum: "$valor" }</code></td><td>dentro do <code>$group</code></td></tr>
+<tr><td>abrir "2 camisetas + 1 caneca" em duas linhas</td><td><code>$unwind</code></td><td>explodir a lista</td></tr>
+<tr><td>escolher só a data e o valor</td><td>projeção no <code>find()</code> ou <code>$project</code></td><td>escolher colunas</td></tr>
+<tr><td>ignorar as vendas de fevereiro</td><td>filtro no <code>find()</code> ou <code>$match</code></td><td>filtrar linhas</td></tr>
+<tr><td>ordenar do maior para o menor</td><td><code>sort()</code> ou <code>$sort</code></td><td>ordenar</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O desenho dos dados: a venda é uma ficha com uma lista dentro</h2>
+
+<p>Antes do código, a decisão que vale mais que qualquer comando: <strong>como guardar</strong>. A Ana tem duas opções. A primeira é criar uma coleção <code>vendas</code> e outra <code>itens</code>, com o item apontando para a venda (o modelo de duas tabelas, que ela conhece da planilha). A segunda é guardar a lista de itens <em>dentro</em> da venda. Escolhemos a segunda, e o motivo é simples: o item <strong>nunca é consultado sozinho</strong>. Ninguém pergunta "onde está o adesivo?" sem perguntar de qual venda ele veio. Quando o dado filho só faz sentido junto do pai, ele mora junto do pai — a aula <a href="embed-vs-ref.html">Embutir × Referenciar</a> chama isso de embutir.</p>
+
+<p>O custo dessa escolha: para achar "todos os pedidos que têm caneca", o MongoDB precisa olhar dentro da lista de cada venda. Com seis vendas é instantâneo; com seis milhões, o índice certo passa a importar (é o assunto da seção 10). O ganho: buscar uma venda traz os itens dela na mesma leitura, sem juntar duas coleções.</p>
+
+<p>Há um detalhe que separa o amador do profissional, e ele não é de sintaxe: <strong>o preço fica gravado no item, no momento da venda</strong>. Se a Ana subir a camiseta de 49,90 para 59,90 em abril, as vendas de março têm de continuar valendo 49,90 — senão o relatório de março muda sozinho depois. Guardar uma "cópia" do preço dentro do item não é redundância burra: é o registro histórico do que foi cobrado. É o mesmo motivo pelo qual a nota fiscal impressa não muda quando o preço muda no sistema.</p>
+
+<pre class="file" data-file="vendas.js">db.vendas.insertMany([
+  { _id: 1, data: ISODate("2024-03-01T10:15:00Z"), canal: "site",
+    itens: [ { produto: "Camiseta", qtd: 2, preco: 49.9 } ] },
+  { _id: 2, data: ISODate("2024-03-01T14:02:00Z"), canal: "loja",
+    itens: [ { produto: "Caneca", qtd: 1, preco: 29.9 },
+             { produto: "Adesivo", qtd: 3, preco: 5.0 } ] },
+  { _id: 3, data: ISODate("2024-03-02T09:40:00Z"), canal: "site",
+    itens: [ { produto: "Camiseta", qtd: 1, preco: 49.9 } ] },
+  { _id: 4, data: ISODate("2024-03-02T16:20:00Z"), canal: "whatsapp",
+    itens: [ { produto: "Camiseta", qtd: 3, preco: 45.0 } ] },
+  { _id: 5, data: ISODate("2024-03-03T11:05:00Z"), canal: "loja",
+    itens: [ { produto: "Caneca", qtd: 2, preco: 29.9 } ] },
+  { _id: 6, data: ISODate("2024-03-03T19:55:00Z"), canal: "site",
+    itens: [ { produto: "Adesivo", qtd: 10, preco: 4.5 } ] }
+])</pre>
+
+<p>Seis vendas, três dias, três canais. A <code>data</code> é do tipo <code>Date</code> (o <code>ISODate</code> é o jeito do <code>mongosh</code> de escrever uma data) e não texto: só com data de verdade dá para filtrar "de 1 a 2 de março" e agrupar por dia. Com texto <code>"01/03/2024"</code> você até ordena, mas qualquer conta de intervalo vira remendo.</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.vendas.findOne({ _id: 2 })
+{
+  _id: 2,
+  data: ISODate('2024-03-01T14:02:00.000Z'),
+  canal: 'loja',
+  itens: [
+    {
+      produto: 'Caneca',
+      qtd: 1,
+      preco: 29.9
+    },
+    {
+      produto: 'Adesivo',
+      qtd: 3,
+      preco: 5
+    }
+  ]
+}</pre>
+
+<p>Duas coisas para você notar, porque elas voltam a aparecer no resto do projeto. Primeiro: os itens estão <strong>aninhados</strong>, indentados dentro do documento, e não numa lista paralela. Segundo: <code>5.0</code> saiu como <code>5</code> — o JavaScript não guarda o zero à direita, é o mesmo número. Isso é uma pista do que vem na seção 4.</p>
+
+<hr>
+
+<h2>3. Versão 1 — listar e contar as vendas</h2>
+
+<p>A v1 é a base: com o dado guardado, responda o que já dá para responder sem calcular nada. Quantas vendas existem, o que vendeu no site, quais foram as três últimas. Para isso serve o que você já conhece: <code>find()</code>, projeção e <code>countDocuments()</code>.</p>
+
+<pre class="file" data-file="v1.js">// quantas vendas a loja tem
+db.vendas.countDocuments()
+
+// só as vendas do site, mostrando data e itens
+db.vendas.find({ canal: "site" }, { data: 1, itens: 1 })</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.vendas.countDocuments()
+6
+loja> db.vendas.find({ canal: "site" }, { data: 1, itens: 1 })
+[
+  {
+    _id: 1,
+    data: ISODate('2024-03-01T10:15:00.000Z'),
+    itens: [
+      {
+        produto: 'Camiseta',
+        qtd: 2,
+        preco: 49.9
+      }
+    ]
+  },
+  {
+    _id: 3,
+    data: ISODate('2024-03-02T09:40:00.000Z'),
+    itens: [
+      {
+        produto: 'Camiseta',
+        qtd: 1,
+        preco: 49.9
+      }
+    ]
+  },
+  {
+    _id: 6,
+    data: ISODate('2024-03-03T19:55:00.000Z'),
+    itens: [
+      {
+        produto: 'Adesivo',
+        qtd: 10,
+        preco: 4.5
+      }
+    ]
+  }
+]</pre>
+
+<p>A projeção <code>{ data: 1, itens: 1 }</code> pede esses dois campos e o <code>_id</code>, que vem sempre. O <code>canal</code> ficou de fora — e é por isso que a Ana olha a tela e sabe que são vendas do site: o filtro garantiu. Note também o limite prático: essa lista já ocupa uns vinte centímetros de terminal para três vendas. Com trezentas, ler na tela é inviável, e é aí que a pergunta deixa de ser "quais são" e passa a ser "quanto dá".</p>
+
+<p>A v1 responde "o quê" e não responde "quanto". Ela é útil como conferência — se o <code>countDocuments()</code> disser 6 e você esperava 60, o problema está na inserção, não na conta. Guarde esse hábito: antes de desconfiar do relatório, conte os documentos.</p>
+
+<hr>
+
+<h2>4. Versão 1 — o primeiro resumo: <code>$group</code> e o zero que assusta</h2>
+
+<p>Chegou a hora do contador. O comando é <code>db.vendas.aggregate([ ... ])</code>, e dentro dos colchetes vai a lista de etapas. A primeira etapa que você precisa é <code>$group</code> (agrupar): ela junta os documentos que têm o mesmo valor num campo e calcula números por cima de cada pilha.</p>
+
+<pre class="file" data-file="resumo.js">db.vendas.aggregate([
+  { $group: { _id: "$canal", pecas: { $sum: "$itens.qtd" } } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco em uso — o que você escolheu com <code>use loja</code>. Sem ele, nada roda.</dd>
+  <dt>.vendas</dt><dd>a <strong>coleção</strong> (a gaveta) onde estão as fichas. O ponto cola o nome no banco; se o nome estiver errado, a resposta é uma lista vazia, sem erro.</dd>
+  <dt>.aggregate()</dt><dd>o método que executa o <em>pipeline</em>. Os parênteses recebem <strong>uma lista</strong>, não um objeto como no <code>find()</code>.</dd>
+  <dt>[ ]</dt><dd>os colchetes abrem a lista de etapas. A ordem dentro dela é a ordem de execução: a saída de uma entra na outra.</dd>
+  <dt>{ $group: … }</dt><dd>a primeira etapa: um objeto com <strong>uma única chave</strong>, o nome do estágio começando com <code>$</code>. Duas chaves no mesmo objeto é erro.</dd>
+  <dt>_id</dt><dd>o <strong>critério de agrupamento</strong>. É obrigatório e não tem nada a ver com o <code>_id</code> do documento: aqui ele guarda o valor que separa as pilhas.</dd>
+  <dt>"$canal"</dt><dd>o <strong>nome do campo com cifrão na frente</strong>. O cifrão é o que manda o MongoDB ler o valor do documento; sem ele, a palavra <code>canal</code> viraria o texto "canal" e todas as vendas cairiam numa pilha só.</dd>
+  <dt>pecas</dt><dd>o <strong>nome do campo novo</strong> que vai nascer no resultado. Você inventa; o MongoDB obedece.</dd>
+  <dt>{ $sum: … }</dt><dd>o <strong>acumulador</strong>: a regra de soma da pilha. <code>1</code> em vez de campo conta documentos; um campo soma valores.</dd>
+</dl>
+
+<p>Rode assim e o resultado é este:</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.vendas.aggregate([
+...   { $group: { _id: "$canal", pecas: { $sum: "$itens.qtd" } } }
+... ])
+[
+  { _id: 'site', pecas: 0 },
+  { _id: 'loja', pecas: 0 },
+  { _id: 'whatsapp', pecas: 0 }
+]</pre>
+
+<p>Zero. Três pilhas certas, três somas zeradas — e <strong>nenhuma mensagem de erro</strong>. Esse é o tropeço número um de quem começa, e ele merece um nome: o MongoDB encontrou, em cada venda, o campo <code>itens</code>, que é uma <em>lista</em> de objetos. <code>$sum</code> soma <strong>números</strong>; uma lista não é número, então ela entra na conta valendo nada. O servidor não adivinha que você queria somar o <code>qtd</code> de cada item; ele faz o que foi mandado.</p>
+
+<div class="cenario">
+<strong>O silêncio mais caro do MongoDB</strong>
+<p>A ordem que a Ana escreveu foi "soma os itens". A ordem que o MongoDB entendeu foi "soma o campo <code>itens</code>, que não é número, logo zero". Nada na tela avisa. Um relatório assim vai parar na reunião e alguém diz "as vendas caíram a zero".</p>
+<pre class="file" data-file="errado.js">db.vendas.aggregate([
+  { $group: { _id: null, total: { $sum: "$itens.qtd" } } }
+])</pre>
+<pre class="out">[ { _id: null, total: 0 } ]</pre>
+<p>A correção é <strong>abrir a lista antes de somar</strong>, com o estágio <code>$unwind</code> (desenrolar): ele transforma cada item da lista num documento próprio. A venda 2, que tem caneca e adesivo, vira duas linhas — e aí <code>$sum</code> tem números para somar.</p>
+<pre class="file" data-file="certo.js">db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$canal", pecas: { $sum: "$itens.qtd" } } }
+])</pre>
+<p>Agora cada linha é um item e <code>$itens.qtd</code> é um número. Repare que o <code>$unwind</code> vem <strong>antes</strong> do <code>$group</code>, e a ordem importa: invertida, o <code>$group</code> roda sobre as vendas fechadas, quando <code>itens</code> ainda é lista.</p>
+</div>
+
+<p>Com o <code>$unwind</code> no lugar, a saída é:</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.vendas.aggregate([
+...   { $unwind: "$itens" },
+...   { $group: { _id: "$canal", pecas: { $sum: "$itens.qtd" } } }
+... ])
+[
+  { _id: 'site', pecas: 13 },
+  { _id: 'loja', pecas: 6 },
+  { _id: 'whatsapp', pecas: 3 }
+]</pre>
+
+<p>Confira com o caderno: o site vendeu 2 camisetas numa venda, 1 em outra e 10 adesivos na terceira — 13 peças. A loja: 1 caneca + 3 adesivos + 2 canecas = 6. O WhatsApp: 3 camisetas. A conta fecha. E note que a <strong>ordem das pilhas não é garantida</strong>: saiu site, loja, whatsapp porque foi a ordem em que os grupos apareceram, mas o MongoDB não promete isso. Para ordem garantida existe o <code>$sort</code>, que vem na seção 6.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'loja',\s*pecas: 6">
+<p class="try-task"><strong>Missão:</strong> o script abaixo monta a coleção <code>vendas</code> (as mesmas seis vendas do laboratório) e soma as peças por canal — mas dá zero em tudo, porque falta abrir a lista. Ponha o estágio que falta e clique em Rodar. A primeira linha, <code>db.vendas.drop()</code>, apaga a coleção antes de recriar: é o que permite rodar quantas vezes você quiser.</p>
+<pre class="script" data-file="mongosh">db.vendas.drop()
+db.vendas.insertMany([
+  { _id: 1, dia: "2024-03-01", canal: "site",     itens: [ { produto: "Camiseta", qtd: 2, preco: 49.9 } ] },
+  { _id: 2, dia: "2024-03-01", canal: "loja",     itens: [ { produto: "Caneca", qtd: 1, preco: 29.9 },
+                                                            { produto: "Adesivo", qtd: 3, preco: 5.0 } ] },
+  { _id: 3, dia: "2024-03-02", canal: "site",     itens: [ { produto: "Camiseta", qtd: 1, preco: 49.9 } ] },
+  { _id: 4, dia: "2024-03-02", canal: "whatsapp", itens: [ { produto: "Camiseta", qtd: 3, preco: 45.0 } ] },
+  { _id: 5, dia: "2024-03-03", canal: "loja",     itens: [ { produto: "Caneca", qtd: 2, preco: 29.9 } ] },
+  { _id: 6, dia: "2024-03-03", canal: "site",     itens: [ { produto: "Adesivo", qtd: 10, preco: 4.5 } ] }
+])
+db.vendas.aggregate([
+  { $group: { _id: "$canal", pecas: { $sum: "$itens.qtd" } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.vendas.drop()
+db.vendas.insertMany([
+  { _id: 1, dia: "2024-03-01", canal: "site",     itens: [ { produto: "Camiseta", qtd: 2, preco: 49.9 } ] },
+  { _id: 2, dia: "2024-03-01", canal: "loja",     itens: [ { produto: "Caneca", qtd: 1, preco: 29.9 },
+                                                            { produto: "Adesivo", qtd: 3, preco: 5.0 } ] },
+  { _id: 3, dia: "2024-03-02", canal: "site",     itens: [ { produto: "Camiseta", qtd: 1, preco: 49.9 } ] },
+  { _id: 4, dia: "2024-03-02", canal: "whatsapp", itens: [ { produto: "Camiseta", qtd: 3, preco: 45.0 } ] },
+  { _id: 5, dia: "2024-03-03", canal: "loja",     itens: [ { produto: "Caneca", qtd: 2, preco: 29.9 } ] },
+  { _id: 6, dia: "2024-03-03", canal: "site",     itens: [ { produto: "Adesivo", qtd: 10, preco: 4.5 } ] }
+])
+db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$canal", pecas: { $sum: "$itens.qtd" } } }
+])</pre>
+</div>
+
+<div class="note">
+<strong>Por que aqui é <code>dia</code> e não <code>data</code></strong>
+<p>No laboratório a data é um <code>ISODate</code>, porque é o tipo certo para filtrar período. No simulador do site eu guardo o dia como texto (<code>"2024-03-01"</code>), porque só parte das funções de data está implementada lá. Os números — peças, receita, média — são exatamente os mesmos; muda só o formato do campo que guarda quando a venda aconteceu.</p>
+</div>
+
+<hr>
+
+<h2>5. Versão 2 — dinheiro de verdade: <code>$multiply</code>, <code>subtotal</code> e o centavo que sobra</h2>
+
+<p>Somar peças não paga conta. A pergunta da Ana é <strong>quanto entrou de dinheiro</strong>, e para isso cada item precisa de uma multiplicação: quantidade × preço. No <code>aggregate()</code> isso é uma <em>expressão</em> — <code>$multiply</code> (multiplicar) — que devolve um valor a partir dos campos do documento.</p>
+
+<p>O caminho mais legível é em duas etapas: primeiro <code>$addFields</code> (adicionar campos) cria o <code>subtotal</code> em cada item; depois o <code>$group</code> soma esses subtotais. Duas etapas, cada uma fazendo uma coisa só — e quando der errado, você sabe qual linha olhar.</p>
+
+<pre class="file" data-file="v2.js">db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $addFields: { subtotal: { $multiply: ["$itens.qtd", "$itens.preco"] } } },
+  { $group: { _id: "$canal", receita: { $sum: "$subtotal" } } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$addFields</dt><dd>a etapa que <strong>cria campos novos</strong> mantendo os antigos. O documento não é substituído: ele ganha uma chave a mais. Quando o campo já existe, ele é sobrescrito.</dd>
+  <dt>subtotal</dt><dd>o nome do campo que nasce. Aqui ele existe só no resultado da consulta — <strong>não</strong> foi gravado na coleção. Se você quiser que fique, precisa de um <code>updateMany()</code>.</dd>
+  <dt>{ $multiply: [ … ] }</dt><dd>a expressão de cálculo. Recebe sempre uma <strong>lista</strong> de valores, mesmo com dois. Com três valores, multiplica os três.</dd>
+  <dt>"$itens.qtd"</dt><dd>o caminho até o número, com cifrão e com ponto separando os níveis: <code>itens</code> é o objeto, <code>qtd</code> está dentro dele. Esquecer o cifrão aqui é o erro mais comum da etapa inteira.</dd>
+  <dt>"$itens.preco"</dt><dd>o segundo fator. Depois do <code>$unwind</code>, <code>itens</code> é um objeto só; antes dele, seria uma lista e a expressão devolveria erro.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.vendas.aggregate([
+...   { $unwind: "$itens" },
+...   { $addFields: { subtotal: { $multiply: ["$itens.qtd", "$itens.preco"] } } },
+...   { $group: { _id: "$canal", receita: { $sum: "$subtotal" } } }
+... ])
+[
+  { _id: 'site', receita: 194.7 },
+  { _id: 'loja', receita: 104.69999999999999 },
+  { _id: 'whatsapp', receita: 135 }
+]</pre>
+
+<p>Olhe a linha da loja. A conta é 1 × 29,90 + 3 × 5,00 + 2 × 29,90 = <strong>104,70</strong>. A tela diz <code>104.69999999999999</code>. Não é bug do MongoDB nem erro seu: é a aritmética de ponto flutuante. O computador guarda 29,9 e 5 em binário, do mesmo jeito que você não consegue escrever 1/3 em decimal sem parar; somar várias dessas aproximações deixa um resto de décimo de milésimo. Toda linguagem faz isso — a planilha faz e esconde atrás da formatação de duas casas.</p>
+
+<p>Duas saídas honestas. A primeira é <strong>formatar na hora de mostrar</strong>, com o estágio <code>$round</code> (arredondar) dentro de um <code>$project</code>: o valor final fica com duas casas. A segunda, mais correta para dinheiro, é <strong>guardar centavos como inteiro</strong> (4970 em vez de 49,90) ou usar o tipo <code>Decimal128</code>, que não tem esse resto. O custo: inteiro exige converter na leitura e na escrita em todo lugar do sistema, e um esquecimento vira erro de cem vezes. <code>Decimal128</code> exige que a aplicação use o tipo certo em cada gravação. Para o painel da Ana, <code>$round</code> no fim resolve; para um sistema com nota fiscal, comece pelos centavos inteiros.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'site',\s*receita: 194\.7">
+<p class="try-task"><strong>Missão:</strong> o script abaixo soma os <em>preços</em> de cada item por canal, o que é uma conta sem sentido (site deu 104,3). Faça a conta certa — quantidade × preço — para a receita do site virar 194,7 e clique em Rodar. Dica: você precisa de <code>$multiply</code> antes do <code>$sum</code>.</p>
+<pre class="script" data-file="mongosh">db.vendas.drop()
+db.vendas.insertMany([
+  { _id: 1, dia: "2024-03-01", canal: "site",     itens: [ { produto: "Camiseta", qtd: 2, preco: 49.9 } ] },
+  { _id: 2, dia: "2024-03-01", canal: "loja",     itens: [ { produto: "Caneca", qtd: 1, preco: 29.9 },
+                                                            { produto: "Adesivo", qtd: 3, preco: 5.0 } ] },
+  { _id: 3, dia: "2024-03-02", canal: "site",     itens: [ { produto: "Camiseta", qtd: 1, preco: 49.9 } ] },
+  { _id: 4, dia: "2024-03-02", canal: "whatsapp", itens: [ { produto: "Camiseta", qtd: 3, preco: 45.0 } ] },
+  { _id: 5, dia: "2024-03-03", canal: "loja",     itens: [ { produto: "Caneca", qtd: 2, preco: 29.9 } ] },
+  { _id: 6, dia: "2024-03-03", canal: "site",     itens: [ { produto: "Adesivo", qtd: 10, preco: 4.5 } ] }
+])
+db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$canal", receita: { $sum: "$itens.preco" } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.vendas.drop()
+db.vendas.insertMany([
+  { _id: 1, dia: "2024-03-01", canal: "site",     itens: [ { produto: "Camiseta", qtd: 2, preco: 49.9 } ] },
+  { _id: 2, dia: "2024-03-01", canal: "loja",     itens: [ { produto: "Caneca", qtd: 1, preco: 29.9 },
+                                                            { produto: "Adesivo", qtd: 3, preco: 5.0 } ] },
+  { _id: 3, dia: "2024-03-02", canal: "site",     itens: [ { produto: "Camiseta", qtd: 1, preco: 49.9 } ] },
+  { _id: 4, dia: "2024-03-02", canal: "whatsapp", itens: [ { produto: "Camiseta", qtd: 3, preco: 45.0 } ] },
+  { _id: 5, dia: "2024-03-03", canal: "loja",     itens: [ { produto: "Caneca", qtd: 2, preco: 29.9 } ] },
+  { _id: 6, dia: "2024-03-03", canal: "site",     itens: [ { produto: "Adesivo", qtd: 10, preco: 4.5 } ] }
+])
+db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $addFields: { subtotal: { $multiply: ["$itens.qtd", "$itens.preco"] } } },
+  { $group: { _id: "$canal", receita: { $sum: "$subtotal" } } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>6. Versão 3 — o painel por canal: <code>$match</code>, <code>$sort</code> e <code>$project</code></h2>
+
+<p>Com a conta certa, falta montar o <em>painel</em>: um resultado que já sai na ordem em que a Ana quer ler. Três etapas fazem isso. <code>$match</code> (casar) filtra documentos como um <code>find()</code> filtra fichas — e, se for a primeira etapa, ainda aproveita índice. <code>$sort</code> ordena. <code>$project</code> escolhe e formata o que aparece.</p>
+
+<pre class="file" data-file="v3.js">db.vendas.aggregate([
+  { $match: { data: { $gte: ISODate("2024-03-01"), $lt: ISODate("2024-03-04") } } },
+  { $unwind: "$itens" },
+  { $addFields: { subtotal: { $multiply: ["$itens.qtd", "$itens.preco"] } } },
+  { $group: {
+      _id: "$canal",
+      receita: { $sum: "$subtotal" },
+      pecas: { $sum: "$itens.qtd" },
+      vendas: { $addToSet: "$_id" } } },
+  { $project: {
+      _id: 0,
+      canal: "$_id",
+      receita: { $round: ["$receita", 2] },
+      pecas: 1,
+      vendas: { $size: "$vendas" } } },
+  { $sort: { receita: -1 } }
+])</pre>
+
+<p>Quatro novidades em uma consulta, então vamos por partes. <code>$match</code> com <code>$gte</code>/<code>$lt</code> (maior ou igual / menor que) é o filtro de período: pega de 1º de março até antes de 4. <code>$addToSet</code> (adicionar ao conjunto) guarda valores <strong>sem repetir</strong>; como cada item de uma mesma venda carrega o mesmo <code>_id</code>, o conjunto de IDs vira a lista de vendas distintas, e <code>$size</code> conta quantas são. É assim que se conta "quantas vendas" depois de ter explodido os itens: se você usasse <code>$sum: 1</code> ali, estaria contando <em>itens</em>, não vendas.</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.vendas.aggregate([
+...   { $match: { data: { $gte: ISODate("2024-03-01"), $lt: ISODate("2024-03-04") } } },
+...   { $unwind: "$itens" },
+...   { $addFields: { subtotal: { $multiply: ["$itens.qtd", "$itens.preco"] } } },
+...   { $group: {
+...       _id: "$canal",
+...       receita: { $sum: "$subtotal" },
+...       pecas: { $sum: "$itens.qtd" },
+...       vendas: { $addToSet: "$_id" } } },
+...   { $project: {
+...       _id: 0,
+...       canal: "$_id",
+...       receita: { $round: ["$receita", 2] },
+...       pecas: 1,
+...       vendas: { $size: "$vendas" } } },
+...   { $sort: { receita: -1 } }
+... ])
+[
+  { pecas: 13, vendas: 3, canal: 'site', receita: 194.7 },
+  { pecas: 3, vendas: 1, canal: 'whatsapp', receita: 135 },
+  { pecas: 6, vendas: 2, canal: 'loja', receita: 104.7 }
+]</pre>
+
+<p>Agora sim: 194,70 no site em três vendas, 135 no WhatsApp numa venda só, 104,70 na loja em duas. O <code>$sort: { receita: -1 }</code> pôs do maior para o menor — <code>-1</code> é decrescente, <code>1</code> é crescente, e essa convenção vem do <code>sort()</code> das aulas de leitura. Note que o <code>$project</code> renomeou <code>_id</code> para <code>canal</code>: depois de um <code>$group</code>, o campo que guarda a chave do grupo se chama <code>_id</code>, e chamá-lo de <code>canal</code> deixa o resultado legível para quem consome o painel.</p>
+
+<p>O custo dessa v3: são seis etapas, e cada uma percorre o resultado da anterior. Em seis vendas, nada. Em seis milhões, o <code>$sort</code> pode precisar de memória — e quando passa de 100 MB o MongoDB <strong>aborta</strong> a consulta em vez de travar o servidor (a não ser que você permita o uso de disco). Por isso a ordem importa: filtrar com <code>$match</code> antes de ordenar deixa menos documentos para ordenar.</p>
+
+<hr>
+
+<h2>7. Versão 3 — o painel por dia e o produto campeão</h2>
+
+<p>Duas perguntas da Ana ainda estão sem resposta: "como foi cada dia?" e "qual produto saiu mais?". As duas usam o mesmo esqueleto, trocando só a chave do <code>$group</code>.</p>
+
+<p>Para agrupar por dia, a chave precisa ser o dia — e a <code>data</code> é um <code>Date</code> com hora, minuto e segundo. Duas vendas no mesmo dia têm datas diferentes, então agrupar por <code>"$data"</code> daria uma pilha por venda. A solução é <code>$dateToString</code>, que converte a data em texto no formato pedido: <code>"%Y-%m-%d"</code> vira <code>"2024-03-01"</code>, e aí as vendas do mesmo dia caem na mesma pilha.</p>
+
+<pre class="file" data-file="por-dia.js">db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $group: {
+      _id: { $dateToString: { format: "%Y-%m-%d", date: "$data" } },
+      total: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } },
+      vendas: { $addToSet: "$_id" } } },
+  { $project: { total: { $round: ["$total", 2] }, vendas: { $size: "$vendas" } } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.vendas.aggregate([
+...   { $unwind: "$itens" },
+...   { $group: {
+...       _id: { $dateToString: { format: "%Y-%m-%d", date: "$data" } },
+...       total: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } },
+...       vendas: { $addToSet: "$_id" } } },
+...   { $project: { total: { $round: ["$total", 2] }, vendas: { $size: "$vendas" } } },
+...   { $sort: { _id: 1 } }
+... ])
+[
+  { _id: '2024-03-01', total: 144.7, vendas: 2 },
+  { _id: '2024-03-02', total: 184.9, vendas: 2 },
+  { _id: '2024-03-03', total: 104.8, vendas: 2 }
+]</pre>
+
+<p>Repare que o <code>$sum</code> aqui recebe a expressão <code>$multiply</code> direto, sem <code>$addFields</code> no meio. As duas formas funcionam: com <code>$addFields</code> o passo intermediário fica visível (bom para entender e para depurar); direto, a consulta fica menor (bom quando você já sabe o que está fazendo). O <code>$round</code> no <code>$project</code> mostra 144.7 em vez de 144.69999999999998.</p>
+
+<p>Agora o campeão de vendas: troque a chave para <code>"$itens.produto"</code> e ordene pela receita.</p>
+
+<pre class="file" data-file="top-produtos.js">db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $group: {
+      _id: "$itens.produto",
+      pecas: { $sum: "$itens.qtd" },
+      receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } },
+  { $sort: { receita: -1 } },
+  { $limit: 3 }
+])</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.vendas.aggregate([
+...   { $unwind: "$itens" },
+...   { $group: {
+...       _id: "$itens.produto",
+...       pecas: { $sum: "$itens.qtd" },
+...       receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } },
+...   { $sort: { receita: -1 } },
+...   { $limit: 3 }
+... ])
+[
+  { _id: 'Camiseta', pecas: 6, receita: 284.7 },
+  { _id: 'Caneca', pecas: 3, receita: 89.69999999999999 },
+  { _id: 'Adesivo', pecas: 13, receita: 60 }
+]</pre>
+
+<p>E aqui está a lição que vale mais que o comando: <strong>o produto que mais vendeu em peças foi o Adesivo (13), mas quem trouxe dinheiro foi a Camiseta (284,70)</strong>. Um adesivo de 4,50 vendido treze vezes dá 60; seis camisetas dão quase cinco vezes mais. Se a Ana decidir o que comprar do fornecedor olhando só a coluna de quantidade, ela compra adesivo e fica sem camiseta. É por isso que o painel tem duas colunas e não uma.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'site',\s*receita: 194\.7\s*\},?\s*\{\s*_id: 'whatsapp'">
+<p class="try-task"><strong>Missão:</strong> o resumo por canal abaixo já tem a receita certa, mas está na ordem em que os canais apareceram (site, loja, whatsapp). Faça sair <strong>do maior para o menor</strong> — site, whatsapp, loja — e clique em Rodar. Uma etapa resolve.</p>
+<pre class="script" data-file="mongosh">db.vendas.drop()
+db.vendas.insertMany([
+  { _id: 1, dia: "2024-03-01", canal: "site",     itens: [ { produto: "Camiseta", qtd: 2, preco: 49.9 } ] },
+  { _id: 2, dia: "2024-03-01", canal: "loja",     itens: [ { produto: "Caneca", qtd: 1, preco: 29.9 },
+                                                            { produto: "Adesivo", qtd: 3, preco: 5.0 } ] },
+  { _id: 3, dia: "2024-03-02", canal: "site",     itens: [ { produto: "Camiseta", qtd: 1, preco: 49.9 } ] },
+  { _id: 4, dia: "2024-03-02", canal: "whatsapp", itens: [ { produto: "Camiseta", qtd: 3, preco: 45.0 } ] },
+  { _id: 5, dia: "2024-03-03", canal: "loja",     itens: [ { produto: "Caneca", qtd: 2, preco: 29.9 } ] },
+  { _id: 6, dia: "2024-03-03", canal: "site",     itens: [ { produto: "Adesivo", qtd: 10, preco: 4.5 } ] }
+])
+db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$canal", receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } }
+])</pre>
+<pre class="solucao" data-file="mongosh">db.vendas.drop()
+db.vendas.insertMany([
+  { _id: 1, dia: "2024-03-01", canal: "site",     itens: [ { produto: "Camiseta", qtd: 2, preco: 49.9 } ] },
+  { _id: 2, dia: "2024-03-01", canal: "loja",     itens: [ { produto: "Caneca", qtd: 1, preco: 29.9 },
+                                                            { produto: "Adesivo", qtd: 3, preco: 5.0 } ] },
+  { _id: 3, dia: "2024-03-02", canal: "site",     itens: [ { produto: "Camiseta", qtd: 1, preco: 49.9 } ] },
+  { _id: 4, dia: "2024-03-02", canal: "whatsapp", itens: [ { produto: "Camiseta", qtd: 3, preco: 45.0 } ] },
+  { _id: 5, dia: "2024-03-03", canal: "loja",     itens: [ { produto: "Caneca", qtd: 2, preco: 29.9 } ] },
+  { _id: 6, dia: "2024-03-03", canal: "site",     itens: [ { produto: "Adesivo", qtd: 10, preco: 4.5 } ] }
+])
+db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$canal", receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } },
+  { $sort: { receita: -1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>8. Uma consulta, quatro respostas: <code>$facet</code></h2>
+
+<p>O painel da Ana abre de uma vez e mostra quatro blocos: receita por canal, produto campeão, total geral e ticket médio. Rodar quatro consultas separadas funciona, mas cada uma varre a coleção de novo. O <code>$facet</code> (faceta, "uma face de cada vez") deixa você <strong>ramificar</strong> o resultado: a partir do mesmo ponto, cada face recebe seu próprio mini-pipeline, e o retorno é um documento com uma lista por face.</p>
+
+<pre class="file" data-file="painel.js">db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $facet: {
+      porCanal: [ { $group: { _id: "$canal", receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } },
+                  { $sort: { receita: -1 } } ],
+      topProduto: [ { $group: { _id: "$itens.produto", pecas: { $sum: "$itens.qtd" } } },
+                    { $sort: { pecas: -1 } }, { $limit: 1 } ],
+      totalGeral: [ { $group: { _id: null, receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } } ]
+  } }
+])</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.vendas.aggregate([
+...   { $unwind: "$itens" },
+...   { $facet: {
+...       porCanal: [ { $group: { _id: "$canal", receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } },
+...                   { $sort: { receita: -1 } } ],
+...       topProduto: [ { $group: { _id: "$itens.produto", pecas: { $sum: "$itens.qtd" } } },
+...                     { $sort: { pecas: -1 } }, { $limit: 1 } ],
+...       totalGeral: [ { $group: { _id: null, receita: { $sum: { $multiply: ["$itens.qtd", "$itens.preco"] } } } },
+...                     { $project: { _id: 0, receita: { $round: ["$receita", 2] } } } ] } }
+... ])
+[
+  {
+    porCanal: [
+      { _id: 'site', receita: 194.7 },
+      { _id: 'whatsapp', receita: 135 },
+      { _id: 'loja', receita: 104.69999999999999 }
+    ],
+    topProduto: [ { _id: 'Adesivo', pecas: 13 } ],
+    totalGeral: [ { receita: 434.4 } ]
+  }
+]</pre>
+
+<p>Um único documento na saída, com três listas dentro. O total geral bate: 194,7 + 135 + 104,7 = 434,4. O <code>_id: null</code> no <code>$group</code> do total é o truque para "agrupar tudo numa pilha só" — é assim que se calcula um total do conjunto sem separar por nada.</p>
+
+<div class="note">
+<strong>Sobre o <code>$facet</code> e o simulador</strong>
+<p>Esta consulta foi rodada no MongoDB 8.0 de verdade; a saída acima é a que o servidor devolveu. O simulador do site <strong>não</strong> implementa <code>$facet</code>, então não há caixa "Experimente" para ela — na sua máquina, com o <code>mongod</code> instalado, ela roda igual. As três versões do projeto rodam nos dois lugares.</p>
+</div>
+
+<p>O custo do <code>$facet</code>: cada face roda sobre o mesmo conjunto, então ele costuma ser mais caro que uma consulta enxuta e mais barato que quatro idas ao servidor. Duas restrições que você vai encontrar: <code>$facet</code> não pode ser a primeira etapa (precisa vir depois de <code>$match</code> ou <code>$unwind</code>) e a saída dele tem um limite de 16 MB, como qualquer documento do MongoDB. Em coleção gigante, prefira <code>$match</code> antes do <code>$facet</code> para reduzir o que cada face percorre.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As três mensagens abaixo saíram do <code>mongosh</code> rodando contra o MongoDB 8.0.4. Elas vêm em inglês, curtas e sem dizer "o que fazer" — a tradução e a correção são suas.</p>
+
+<div class="cenario">
+<strong>Erro 1 — esquecer o <code>_id</code> no <code>$group</code></strong>
+<p>É o erro de quem acha que o <code>_id</code> é opcional porque "eu só quero o total". Ele é obrigatório mesmo quando o agrupamento é "tudo junto" — nesse caso, <code>_id: null</code>.</p>
+<pre class="file" data-file="errado1.js">db.vendas.aggregate([
+  { $group: { total: { $sum: "$itens.qtd" } } }
+])</pre>
+<pre class="out">MongoServerError: a group specification must include an _id</pre>
+<p>"a group specification must include an _id" = a especificação do grupo precisa incluir um <code>_id</code>. O servidor recusa a consulta inteira: não há "modo tolerante". A correção é pôr a chave, nem que seja <code>null</code>:</p>
+<pre class="file" data-file="certo1.js">db.vendas.aggregate([
+  { $group: { _id: null, total: { $sum: "$itens.qtd" } } }
+])</pre>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — inventar o nome do acumulador</strong>
+<p><code>$soma</code> parece natural em português, e o MongoDB até tem <code>$sum</code> com nome parecido. Mas não existe <code>$soma</code>, e o servidor lista o que encontrou de errado com todas as letras.</p>
+<pre class="file" data-file="errado2.js">db.vendas.aggregate([
+  { $group: { _id: "$canal", total: { $soma: "$total" } } }
+])</pre>
+<pre class="out">MongoServerError: unknown group operator '$soma'</pre>
+<p>"unknown group operator" = operador de grupo desconhecido. Note que a mensagem <strong>não</strong> sugere o certo; ela só aponta o que não existe. Os acumuladores válidos são poucos e estão na tabela da seção 11 — vale colar essa lista ao lado do teclado na primeira semana.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — usar <code>$</code> no <code>$sort</code></strong>
+<p>Dentro do <code>$group</code> o cifrão é obrigatório (<code>"$canal"</code> lê o valor do campo). No <code>$sort</code> é o contrário: a chave é o <strong>nome</strong> do campo, sem cifrão. Quem acabou de escrever dez <code>$</code> troca os dois de lugar com facilidade.</p>
+<pre class="file" data-file="errado3.js">db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$canal", total: { $sum: 1 } } },
+  { $sort: { "$total": -1 } }
+])</pre>
+<pre class="out">MongoServerError: FieldPath field names may not start with '$'. Consider using $getField or $setField.</pre>
+<p>"FieldPath field names may not start with '$'" = nomes de caminho de campo não podem começar com cifrão. E a mensagem ainda dá a dica: se a intenção fosse ler um campo cujo nome <em>literalmente</em> tem cifrão, existiria <code>$getField</code>. Não é o seu caso — você só queria ordenar por <code>total</code>:</p>
+<pre class="file" data-file="certo3.js">db.vendas.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$canal", total: { $sum: 1 } } },
+  { $sort: { total: -1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>10. Deixando o painel rápido: o índice</h2>
+
+<p>O painel abre filtrando por canal e ordenando por data. Sem ajuda, o MongoDB lê a coleção inteira e ordena em memória. Com um índice (a "lista telefônica" que ele mantém em paralelo, aula <a href="indices.html">O que é um Índice</a>), ele acha só as fichas do canal, já na ordem certa. O comando é <code>createIndex()</code> e a ordem dos campos no índice importa: primeiro o que você filtra, depois o que você ordena.</p>
+
+<pre class="file" data-file="indice.js">db.vendas.createIndex({ canal: 1, data: -1 })
+
+db.vendas.find({ canal: "site" }).sort({ data: -1 })</pre>
+
+<p>Para ver a diferença sem adivinhar, existe o <code>explain("executionStats")</code>: ele conta quantos documentos e quantas chaves de índice o servidor precisou examinar. Rodei as duas situações na mesma coleção, antes e depois do índice:</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.vendas.createIndex({ canal: 1, data: -1 })
+canal_1_data_-1</pre>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> function resumo(e) { return { estagio: e.executionStages.stage, chaves: e.totalKeysExamined, docs: e.totalDocsExamined, devolvidos: e.nReturned }; }
+loja> printjson(resumo(db.vendas.find({ canal: "site" }).sort({ data: -1 }).explain("executionStats").executionStats))
+{
+  estagio: 'FETCH',
+  chaves: 3,
+  docs: 3,
+  devolvidos: 3
+}</pre>
+
+<p><code>chaves: 3</code> e <code>docs: 3</code> — o servidor foi direto nas três vendas do site. Antes do índice, a mesma consulta mostrava <code>estagio: 'SORT'</code>, <code>chaves: 0</code> e <code>docs: 6</code>: leu as seis vendas e ordenou na memória. Com seis documentos a diferença é de microssegundos; com seis milhões, é a diferença entre abrir o painel e ver a rodinha girando.</p>
+
+<p>O custo de um índice: ele ocupa espaço em disco e é atualizado a cada <code>insertOne</code>, <code>updateOne</code> e <code>deleteOne</code>. Cada índice a mais deixa a escrita um pouco mais lenta. Não existe índice grátis, e por isso a regra é <em>criar o índice que o painel usa</em>, não "indexar tudo por garantia".</p>
+
+<hr>
+
+<h2>11. Referência rápida do painel</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estágio</th><th>O que faz</th><th>Exemplo desta aula</th></tr>
+<tr><td><code>$match</code></td><td>filtra documentos (como o filtro do <code>find()</code>)</td><td><code>{ $match: { canal: "site" } }</code></td></tr>
+<tr><td><code>$unwind</code></td><td>abre a lista: um documento por item</td><td><code>{ $unwind: "$itens" }</code></td></tr>
+<tr><td><code>$addFields</code></td><td>cria ou sobrescreve campos no documento</td><td><code>{ $addFields: { subtotal: … } }</code></td></tr>
+<tr><td><code>$group</code></td><td>junta por chave e calcula acumuladores</td><td><code>{ $group: { _id: "$canal", … } }</code></td></tr>
+<tr><td><code>$project</code></td><td>escolhe, renomeia e calcula campos da saída</td><td><code>{ $project: { _id: 0, canal: "$_id" } }</code></td></tr>
+<tr><td><code>$sort</code></td><td>ordena (<code>1</code> crescente, <code>-1</code> decrescente)</td><td><code>{ $sort: { receita: -1 } }</code></td></tr>
+<tr><td><code>$limit</code></td><td>corta o resultado</td><td><code>{ $limit: 3 }</code></td></tr>
+<tr><td><code>$facet</code></td><td>ramifica em vários mini-pipelines</td><td><code>{ $facet: { porCanal: [ … ] } }</code></td></tr>
+<tr><td><code>$count</code></td><td>troca os documentos por um documento com a contagem</td><td><code>{ $count: "quantas" }</code></td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Acumulador</th><th>Resultado</th><th>Cuidado</th></tr>
+<tr><td><code>$sum</code></td><td>soma valores (ou conta, se for <code>1</code>)</td><td>valor não numérico entra como zero</td></tr>
+<tr><td><code>$avg</code></td><td>média dos valores numéricos</td><td>ignora os que não são números</td></tr>
+<tr><td><code>$min</code> / <code>$max</code></td><td>menor / maior valor do grupo</td><td>funciona com texto e data também</td></tr>
+<tr><td><code>$first</code> / <code>$last</code></td><td>primeiro / último da ordem de chegada</td><td>só faz sentido com <code>$sort</code> antes</td></tr>
+<tr><td><code>$push</code></td><td>lista com todos os valores, repetidos</td><td>pode crescer muito</td></tr>
+<tr><td><code>$addToSet</code></td><td>lista sem repetir</td><td>usado para contar vendas distintas</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Expressão</th><th>Para que serve</th><th>Exemplo</th></tr>
+<tr><td><code>$multiply</code></td><td>multiplicar</td><td><code>{ $multiply: ["$itens.qtd", "$itens.preco"] }</code></td></tr>
+<tr><td><code>$divide</code></td><td>dividir (ticket médio)</td><td><code>{ $divide: ["$receita", "$vendas"] }</code></td></tr>
+<tr><td><code>$round</code></td><td>arredondar casas decimais</td><td><code>{ $round: ["$total", 2] }</code></td></tr>
+<tr><td><code>$size</code></td><td>quantos itens tem a lista</td><td><code>{ $size: "$vendas" }</code></td></tr>
+<tr><td><code>$dateToString</code></td><td>data em texto, com formato</td><td><code>{ format: "%Y-%m-%d", date: "$data" }</code></td></tr>
+<tr><td><code>$cond</code></td><td>se … então … senão</td><td><code>{ $cond: [ { $gt: ["$total", 100] }, "alta", "baixa" ] }</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Por que a soma <code>{ $sum: "$itens.qtd" }</code> dá <strong>zero</strong> quando falta o <code>$unwind</code>?</p><label><input type="radio" name="q1"> porque <code>$sum</code> só funciona com números inteiros</label><label><input type="radio" name="q1"> porque <code>itens</code> é uma lista, e uma lista não é número: entra na conta valendo zero</label><label><input type="radio" name="q1"> porque o campo <code>qtd</code> não existe</label><label><input type="radio" name="q1"> porque o <code>$group</code> precisa de <code>$match</code> antes</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Você quer a receita de cada canal, na ordem do que rendeu mais. Qual sequência de etapas faz isso?</p><label><input type="radio" name="q2"> <code>$sort</code>, <code>$unwind</code>, <code>$group</code></label><label><input type="radio" name="q2"> <code>$group</code>, <code>$unwind</code>, <code>$sort</code></label><label><input type="radio" name="q2"> <code>$unwind</code>, <code>$addFields</code> com <code>$multiply</code>, <code>$group</code>, <code>$sort</code></label><label><input type="radio" name="q2"> <code>$match</code>, <code>$project</code>, <code>$count</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. A soma deu <code>104.69999999999999</code>. Qual é a explicação?</p><label><input type="radio" name="q3"> é aritmética de ponto flutuante: números como 29,9 não têm representação exata em binário</label><label><input type="radio" name="q3"> o MongoDB corrompeu o dado ao gravar</label><label><input type="radio" name="q3"> falta um índice na coleção</label><label><input type="radio" name="q3"> o <code>$sum</code> está somando duas vezes o mesmo item</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.vendas.<input data-answer="aggregate">([ { $unwind: "$itens" } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Uma venda com vários itens pode guardar a lista <strong>dentro</strong> do documento; o preço fica gravado no item, como registro histórico.</li>
+  <li><code>find()</code> devolve fichas; <code>aggregate()</code> devolve <strong>números</strong> calculados por um pipeline de etapas.</li>
+  <li><code>$group</code> sempre tem <code>_id</code> — a chave do agrupamento. Para "tudo junto", <code>_id: null</code>.</li>
+  <li>Sem <code>$unwind</code>, somar um campo de dentro da lista dá <strong>zero sem erro</strong>. Abra a lista antes de somar.</li>
+  <li><code>"$campo"</code> lê o valor do campo; sem o cifrão você escreve o texto. No <code>$sort</code>, o cifrão é proibido.</li>
+  <li>Dinheiro com ponto flutuante sobra centavo: use <code>$round</code> para exibir, ou centavos inteiros / <code>Decimal128</code> para guardar.</li>
+  <li><code>$match</code> cedo reduz o trabalho das etapas seguintes; <code>$sort</code> depois de filtrar custa menos memória.</li>
+  <li>Quantidade e dinheiro contam histórias diferentes: o produto que mais vende em peças pode não ser o que mais rende.</li>
+  <li><code>$facet</code> responde várias perguntas de uma vez, a partir do mesmo ponto do pipeline.</li>
+  <li>Índice com <code>{ canal: 1, data: -1 }</code> troca "ler tudo e ordenar" por "ir direto nas três fichas" — e cobra espaço e escrita mais lenta.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

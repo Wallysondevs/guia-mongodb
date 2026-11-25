@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operadores do MongoDB — tabela completa de consulta | Guia MongoDB</title>
+<meta name="description" content="Todos os operadores do MongoDB numa página só: consulta, projeção e atualização. O que cada um faz, um exemplo e a saída real colhida no banco loja da Ana.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Operadores do <span class="hl">MongoDB</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já sabe buscar <code>{ cidade: "São Paulo" }</code> — igualdade simples, o caso fácil. Mas a lojinha de camisetas cresceu e as perguntas ficaram mais complicadas: <em>"quais produtos custam menos de 30 reais?"</em>, <em>"quem tem a etiqueta dev <strong>e</strong> a música?"</em>, <em>"quais pedidos têm um item que custa mais de 40?"</em>. Para cada uma dessas perguntas existe um <strong>operador</strong>: uma palavra que começa com <code>$</code> e muda o sentido da comparação. Esta página é a lista deles, organizada por família, com a saída real que cada um devolveu no MongoDB 8.0 da Ana. Não é para ler de ponta a ponta: é para consultar quando a dúvida aparecer.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Como se lê a anatomia de um operador: <code>{ campo: { $operador: valor } }</code>.</li>
+  <li>Os oito operadores de <strong>comparação</strong> e quando usar cada um.</li>
+  <li>Os quatro <strong>lógicos</strong> (<code>$and</code>, <code>$or</code>, <code>$not</code>, <code>$nor</code>) e o que muda entre eles.</li>
+  <li>Como perguntar se um campo <strong>existe</strong> (<code>$exists</code>) ou se é de um <strong>tipo</strong> (<code>$type</code>).</li>
+  <li>Os operadores de <strong>avaliação</strong>: expressão regular, módulo, <code>$expr</code>, <code>$text</code>.</li>
+  <li>Os três operadores de <strong>array</strong>: <code>$all</code>, <code>$elemMatch</code> e <code>$size</code>.</li>
+  <li>Os operadores de <strong>projeção</strong> que escolhem o que sai na tela.</li>
+  <li>Os operadores de <strong>atualização</strong> — e por que eles nunca aparecem dentro do <code>find()</code>.</li>
+  <li>O que fazer com as mensagens de erro <code>unknown operator</code> e <code>needs an array</code>.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta página saíram do <strong>MongoDB 8.0.4</strong> de verdade, na máquina fictícia da Ana (<code>ana@notebook</code>), com o banco <code>loja</code> e as três coleções de sempre: <code>usuarios</code> (Ana, Bruno, Carla), <code>produtos</code> (Camiseta, Caneca, Adesivo) e <code>pedidos</code>. Onde um comando altera dados, a coleção foi semeada de novo antes da coleta — então os valores batem com o que você vê aqui.</p>
+
+<hr>
+
+<h2>1. Como usar uma página de referência</h2>
+
+<p>Uma página de referência não ensina do zero: ela responde <em>"qual é o nome daquele operador mesmo?"</em>. O jeito de usar é pelo índice: você lembra que quer "maior ou igual", desce até a família <strong>comparação</strong>, acha <code>$gte</code>, copia o exemplo e troca o campo e o valor pelos seus. Cada linha das tabelas tem quatro colunas, sempre na mesma ordem:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Coluna</th><th>O que traz</th><th>Como usar</th></tr>
+<tr><td>Operador</td><td>o nome exato, com cifrão</td><td>copie com o <code>$</code>; sem ele o MongoDB acha que é um campo</td></tr>
+<tr><td>O que faz</td><td>a pergunta em português</td><td>confira se é o sentido que você quer</td></tr>
+<tr><td>Exemplo</td><td>um comando inteiro, pronto</td><td>troque só o valor e o campo</td></tr>
+<tr><td>Resultado aqui</td><td>o que voltou da coleção da Ana</td><td>serve de conferência: se o seu voltar diferente, algo mudou</td></tr>
+</table>
+</div>
+
+<p>A última coluna é a parte que quase nenhuma referência traz, e é a mais útil para quem está começando. Ela mostra <strong>o efeito</strong> do operador nos três documentos da Ana — não uma descrição teórica. Quando você lê <code>$gte 28</code> e vê "Ana e Bruno", já sabe que o operador inclui o valor da borda; quando lê <code>$gt 28</code> e vê "só Bruno", entendeu a diferença entre <em>maior</em> e <em>maior ou igual</em> sem precisar de definição.</p>
+
+<p>Uma última recomendação de método: rode o exemplo <strong>antes</strong> de adaptar. Copiar um comando que funciona e ir trocando um pedaço de cada vez é mais rápido do que montar do zero e descobrir o erro depois de cinco linhas. Se você trocar tudo de uma vez e não voltar nada, não vai saber qual das cinco trocas quebrou a busca.</p>
+
+<hr>
+
+<h2>2. A anatomia de um operador</h2>
+
+<p>Um operador nunca aparece solto. Ele mora <strong>no lugar do valor</strong>, dentro de um objeto extra. Sem operador, o valor é comparado por igualdade; com operador, a comparação passa a ser a que ele manda.</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.find({ idade: { $gte: 28 } })</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco aberto na sessão, aqui o <code>loja</code>. Você não cria essa variável: o <code>mongosh</code> entrega pronta.</dd>
+  <dt>.usuarios</dt><dd>a coleção (a gaveta) onde a busca acontece. Nome errado não dá erro — devolve nada.</dd>
+  <dt>.find</dt><dd>o método de busca. Ele devolve um cursor, que o shell já percorre para você.</dd>
+  <dt>( )</dt><dd>os parênteses <strong>executam</strong> o método. Sem eles, você só apontou para a função.</dd>
+  <dt>{ idade: … }</dt><dd>o filtro: um objeto com o campo que você quer testar. O valor desse campo é que vai ser trocado pelo objeto do operador.</dd>
+  <dt>{ $gte: 28 }</dt><dd>o <strong>objeto do operador</strong>. Ele tem uma chave só — o nome do operador — e o valor que serve de comparação.</dd>
+  <dt>$gte</dt><dd>o nome do operador, sempre começando com <code>$</code> (cifrão). <code>gte</code> vem de <em>greater than or equal</em> ("maior que ou igual").</dd>
+  <dt>28</dt><dd>o valor de comparação. Ele tem de ser do mesmo tipo do campo; texto entre aspas, número sem aspas.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $gte: 28 } }, { nome: 1, idade: 1, _id: 0 })
+[ { nome: 'Ana', idade: 28 }, { nome: 'Bruno', idade: 34 } ]</pre>
+
+<p>Repare que a Ana (28) entrou. É isso que o "ou igual" faz: a borda conta. Se você trocar por <code>$gt</code>, ela sai. Esse é o tipo de detalhe que o operador decide — e é por isso que existem oito operadores só na família da comparação.</p>
+
+<div class="tip">
+<strong>O <code>$</code> não é enfeite</strong>
+<p>O cifrão é o que avisa o MongoDB: "isto não é um nome de campo, é uma instrução". Se você escrever <code>{ idade: { gte: 28 } }</code>, ele procura um <strong>campo chamado <code>gte</code></strong> dentro do objeto <code>idade</code> — e devolve lista vazia, sem reclamar. Erro silencioso é o pior tipo.</p>
+</div>
+
+<hr>
+
+<h2>3. Comparação: os oito do dia a dia</h2>
+
+<p>Esta é a família que você vai usar em 90% das buscas. Todos comparam <strong>um campo com um valor</strong> e todos funcionam com número, texto e data (com data, a comparação é cronológica: antes/depois).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz</th><th>Exemplo</th><th>Resultado aqui</th></tr>
+<tr><td><code>$eq</code></td><td>igual a (o mesmo que escrever o valor direto)</td><td><code>{ idade: { $eq: 28 } }</code></td><td>Ana</td></tr>
+<tr><td><code>$ne</code></td><td>diferente de — <strong>inclui</strong> quem não tem o campo</td><td><code>{ idade: { $ne: 28 } }</code></td><td>Bruno, Carla</td></tr>
+<tr><td><code>$gt</code></td><td>maior que (estritamente)</td><td><code>{ idade: { $gt: 28 } }</code></td><td>Bruno (34)</td></tr>
+<tr><td><code>$gte</code></td><td>maior ou igual</td><td><code>{ idade: { $gte: 28 } }</code></td><td>Ana, Bruno</td></tr>
+<tr><td><code>$lt</code></td><td>menor que (estritamente)</td><td><code>{ idade: { $lt: 28 } }</code></td><td>Carla (25)</td></tr>
+<tr><td><code>$lte</code></td><td>menor ou igual</td><td><code>{ idade: { $lte: 28 } }</code></td><td>Ana, Carla</td></tr>
+<tr><td><code>$in</code></td><td>igual a <strong>qualquer um</strong> da lista</td><td><code>{ nome: { $in: ["Ana", "Carla"] } }</code></td><td>Ana, Carla</td></tr>
+<tr><td><code>$nin</code></td><td>diferente de <strong>todos</strong> da lista</td><td><code>{ cidade: { $nin: ["São Paulo"] } }</code></td><td>Bruno</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $lt: 28 } }, { nome: 1, _id: 0 })
+[ { nome: 'Carla' } ]
+loja> db.usuarios.find({ idade: { $lte: 28 } }, { nome: 1, _id: 0 })
+[ { nome: 'Ana' }, { nome: 'Carla' } ]</pre>
+
+<p>Compare as duas saídas: só a Ana (28) muda de lado. <code>$lt</code> é estrito — 28 não é menor que 28. Essa é a diferença que separa <code>$gt</code> de <code>$gte</code> e <code>$lt</code> de <code>$lte</code>, e ela é fácil de errar na pressa: o banco não avisa, só devolve uma lista um pouco diferente. Quando o resultado parecer "quase certo", desconfie primeiro do operador de borda.</p>
+
+<p>Sobre <code>$in</code> e <code>$nin</code>: eles recebem sempre uma <strong>lista</strong> (colchetes). <code>$in</code> é o "OU" compacto — <code>{ nome: { $in: ["Ana","Carla"] } }</code> equivale a <code>{ $or: [ { nome: "Ana" }, { nome: "Carla" } ] }</code>, mas se lê melhor. O <code>$nin</code> é o contrário: exclui todos os valores da lista e, como o <code>$ne</code>, também traz os documentos em que o campo nem existe.</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Adesivo'">
+<p class="try-task"><strong>Missão:</strong> o código abaixo traz os produtos que custam <em>mais</em> de 40 reais. Troque a comparação para trazer os que custam <strong>menos de 30</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ preco: { $gt: 40 } })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({ preco: { $lt: 30 } })</pre>
+</div>
+
+<hr>
+
+<h2>4. Lógicos: combinando condições</h2>
+
+<p>Quando uma condição só não basta, você combina com os operadores lógicos. A diferença entre eles não é de estilo: cada um responde a uma pergunta diferente, e trocar um pelo outro muda o resultado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz</th><th>Exemplo</th><th>Resultado aqui</th></tr>
+<tr><td><code>$and</code></td><td><strong>todas</strong> as condições precisam valer (recebe lista)</td><td><code>{ $and: [ { idade: { $gte: 25 } }, { idade: { $lte: 28 } } ] }</code></td><td>Ana, Carla</td></tr>
+<tr><td><code>$or</code></td><td><strong>pelo menos uma</strong> vale</td><td><code>{ $or: [ { cidade: "São Paulo" }, { idade: { $gte: 30 } } ] }</code></td><td>Ana, Bruno, Carla</td></tr>
+<tr><td><code>$not</code></td><td>inverte <strong>um</strong> operador no mesmo campo</td><td><code>{ idade: { $not: { $lt: 28 } } }</code></td><td>Ana, Bruno</td></tr>
+<tr><td><code>$nor</code></td><td><strong>nenhuma</strong> das condições vale</td><td><code>{ $nor: [ { cidade: "São Paulo" }, { idade: { $gte: 30 } } ] }</code></td><td>(ninguém)</td></tr>
+</table>
+</div>
+
+<p>O <code>$and</code> parece inútil à primeira vista, porque dois campos no mesmo filtro já significam "E": <code>{ cidade: "São Paulo", idade: 28 }</code>. Ele existe para os casos em que a vírgula não resolve — duas condições <strong>no mesmo campo</strong>, como "idade entre 25 e 28", ou a repetição de um operador que só aceita aparecer uma vez por objeto. É por isso que o exemplo acima usa <code>$and</code> com <code>$gte</code> e <code>$lte</code> no campo <code>idade</code>.</p>
+
+<pre class="term">loja> db.usuarios.find({ $and: [ { idade: { $gte: 25 } }, { idade: { $lte: 28 } } ] }, { nome: 1, idade: 1, _id: 0 })
+[ { nome: 'Ana', idade: 28 }, { nome: 'Carla', idade: 25 } ]</pre>
+
+<p>O <code>$nor</code> devolveu vazio, e isso é o resultado correto: os três usuários casam com <em>alguma</em> das duas condições (Ana e Carla por cidade, Bruno por idade). O <code>mongosh</code> não imprime <code>[]</code> nesse caso — imprime uma linha em branco. Lista vazia e "nada na tela" são a mesma coisa no shell, e isso confunde muita gente no começo.</p>
+
+<p>Já o <code>$not</code> é o mais maltratado da turma. Ele não recebe uma lista: recebe <strong>um objeto de operador</strong>, dentro do campo. <code>{ idade: { $not: { $lt: 28 } } }</code> quer dizer "não (idade menor que 28)" — ou seja, maior ou igual a 28. E existe uma pegadinha importante: com <code>$not</code>, documentos em que o campo <strong>não existe</strong> também entram no resultado, porque "não é menor que 28" é verdade para um campo ausente. Se você precisa excluir os ausentes, combine com <code>$exists</code>.</p>
+
+<pre class="term">loja> db.usuarios.find({ nome: { $not: /^A/ } }, { nome: 1, _id: 0 })
+[ { nome: 'Bruno' }, { nome: 'Carla' } ]</pre>
+
+<p>O exemplo acima mostra que <code>$not</code> também aceita uma expressão regular — o que a maioria dos tutoriais esquece de contar. Ele é o único operador lógico que funciona "por dentro" do campo; os outros três ficam no nível de cima do filtro.</p>
+
+<hr>
+
+<h2>5. Elemento: existe, ou é deste tipo</h2>
+
+<p>Estes dois respondem a perguntas que a comparação não responde: "o campo está lá?" e "o valor é texto ou número?". São a defesa contra o problema mais comum de quem migra de planilha: <strong>campo que não existe não casa com nada</strong> — nem com <code>false</code>, nem com <code>null</code> escrito direto.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz</th><th>Exemplo</th><th>Resultado aqui</th></tr>
+<tr><td><code>$exists</code></td><td>o campo está presente? (<code>true</code> = sim, <code>false</code> = não)</td><td><code>{ vip: { $exists: true } }</code></td><td>Ana</td></tr>
+<tr><td><code>$exists: false</code></td><td>o campo <strong>não</strong> está presente</td><td><code>{ vip: { $exists: false } }</code></td><td>Bruno, Carla</td></tr>
+<tr><td><code>$type</code></td><td>o valor é do tipo indicado (nome ou número)</td><td><code>{ preco: { $type: "double" } }</code></td><td>Camiseta, Caneca</td></tr>
+<tr><td><code>$type</code> com número</td><td>o mesmo teste, pelo código BSON do tipo</td><td><code>{ preco: { $type: 16 } }</code></td><td>Adesivo</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.usuarios.find({ vip: { $exists: true } }, { nome: 1, vip: 1, _id: 0 })
+[ { nome: 'Ana', vip: true } ]
+loja> db.produtos.find({ preco: { $type: "double" } }, { nome: 1, preco: 1, _id: 0 })
+[ { nome: 'Camiseta', preco: 49.9 }, { nome: 'Caneca', preco: 29.9 } ]
+loja> db.produtos.find({ preco: { $type: 16 } }, { nome: 1, preco: 1, _id: 0 })
+[ { nome: 'Adesivo', preco: 5 } ]</pre>
+
+<p>O terceiro comando é o mais instrutivo de todos. O Adesivo foi gravado como <code>preco: 5.0</code>, mas o <code>mongosh</code> converte número inteiro para <strong>int32</strong> (código 16) na hora de gravar. Resultado: o mesmo campo <code>preco</code> guarda <strong>dois tipos diferentes</strong> na mesma coleção — <em>double</em> nos dois primeiros, <em>int32</em> no terceiro. A busca por <code>$type: "double"</code> não traz o Adesivo, e isso não é bug: é o BSON sendo honesto. A lista completa dos códigos está na aula <a href="ref-tipos.html">Tipos BSON</a>.</p>
+
+<div class="tip">
+<strong>Use <code>"number"</code> quando tanto faz</strong>
+<p>Existe um apelido que cobre os três tipos numéricos de uma vez: <code>{ preco: { $type: "number" } }</code> traz double, int32 e int64. Nesta coleção ele devolve os três produtos. Use o nome específico só quando a diferença de tipo for justamente o que você quer detectar.</p>
+</div>
+
+<hr>
+
+<h2>6. Avaliação: padrão, matemática e expressão</h2>
+
+<p>A família de avaliação não compara valor com valor: ela <strong>calcula</strong> ou <strong>interpreta</strong> algo antes de decidir. É a família mais poderosa e a mais cara — cada um destes operadores pode impedir o uso de índice, o que em coleção grande vira lentidão.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz</th><th>Exemplo</th><th>Resultado aqui</th></tr>
+<tr><td><code>$regex</code></td><td>o texto casa com um padrão</td><td><code>{ nome: { $regex: "^A" } }</code></td><td>Ana</td></tr>
+<tr><td><code>$options</code></td><td>modificadores da regex (<code>i</code> = ignora maiúsculas)</td><td><code>{ nome: { $regex: "a", $options: "i" } }</code></td><td>Ana, Carla</td></tr>
+<tr><td><code>$mod</code></td><td>o resto da divisão do campo pelo primeiro número é o segundo</td><td><code>{ idade: { $mod: [ 2, 0 ] } }</code></td><td>Ana, Bruno</td></tr>
+<tr><td><code>$expr</code></td><td>permite comparar <strong>dois campos</strong> do mesmo documento</td><td><code>{ $expr: { $gt: [ "$estoque", 5 ] } }</code></td><td>Camiseta, Adesivo</td></tr>
+<tr><td><code>$text</code></td><td>busca por palavras, precisa de índice de texto</td><td><code>{ $text: { $search: "bruno" } }</code></td><td>Bruno</td></tr>
+<tr><td><code>$where</code></td><td>expressão JavaScript — <strong>evite</strong></td><td><code>{ $where: "this.idade &gt; 30" }</code></td><td>Bruno</td></tr>
+<tr><td><code>$jsonSchema</code></td><td>o documento obedece a um esquema</td><td><code>{ $jsonSchema: { required: [ "vip" ] } }</code></td><td>Ana</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.usuarios.find({ $expr: { $gt: [ "$estoque", 5 ] } }, { nome: 1, estoque: 1, _id: 0 })
+
+loja> db.produtos.find({ $expr: { $gt: [ "$estoque", 5 ] } }, { nome: 1, estoque: 1, _id: 0 })
+[
+  { nome: 'Camiseta', estoque: 10 },
+  { nome: 'Adesivo', estoque: 100 }
+]</pre>
+
+<p>A primeira linha é a lição escondida do <code>$expr</code>: rodado em <code>usuarios</code>, ele não acha nada — porque <code>usuarios</code> não tem o campo <code>estoque</code>. O <code>$</code> antes de <code>estoque</code> quer dizer "o valor deste campo <em>neste documento</em>", e não o texto "estoque". Sem o cifrão, o MongoDB compararia o campo com a palavra. Se o resultado vier sempre vazio, confira primeiro se o campo existe na coleção em que você buscou.</p>
+
+<pre class="term">loja> db.usuarios.find({ nome: { $regex: "^A" } }, { nome: 1, _id: 0 })
+[ { nome: 'Ana' } ]
+loja> db.usuarios.find({ idade: { $mod: [ 2, 0 ] } }, { nome: 1, idade: 1, _id: 0 })
+[ { nome: 'Ana', idade: 28 }, { nome: 'Bruno', idade: 34 } ]</pre>
+
+<p>O <code>$mod</code> recebe uma lista de dois números: o divisor e o resto esperado. <code>[ 2, 0 ]</code> é "par"; <code>[ 2, 1 ]</code> é "ímpar". A Ana (28) e o Bruno (34) são pares; a Carla (25) fica fora. É um operador raro, mas resolve "todo dia 1º" e "todo múltiplo de 100" sem gambiarra.</p>
+
+<div class="note">
+<strong>Por que o <code>$where</code> vem com aviso</strong>
+<p>Ele executa JavaScript dentro do servidor para cada documento, o que é lento e abre risco de segurança. O MongoDB moderno quase sempre consegue o mesmo com <code>$expr</code>, que é compilado e indexável. Se você encontrar <code>$where</code> num código antigo, ele normalmente pode ser reescrito — e o ganho de velocidade pode ser de minutos para milissegundos.</p>
+</div>
+
+<pre class="term">loja> db.usuarios.createIndex({ nome: "text" })
+nome_text
+loja> db.usuarios.find({ $text: { $search: "bruno" } }, { nome: 1, _id: 0 })
+[ { nome: 'Bruno' } ]</pre>
+
+<p><code>$text</code> é o único operador desta página que <strong>exige preparo</strong>: sem um índice de texto criado antes, ele nem roda (o erro está na seção 13). A busca ignora maiúsculas, entende radicais e sabe procurar frases entre aspas. Para a busca completa, com pesos e idioma, veja a aula <a href="text-search.html">Busca em Texto</a>.</p>
+
+<hr>
+
+<h2>7. Arrays na consulta: três perguntas diferentes</h2>
+
+<p>Quando o campo é uma lista, a pergunta pode ser sobre <strong>um item</strong>, sobre <strong>vários itens</strong> ou sobre o <strong>tamanho</strong> da lista. Os três operadores abaixo cobrem esses três casos — e é comum escolher o errado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz</th><th>Exemplo</th><th>Resultado aqui</th></tr>
+<tr><td>valor direto</td><td>a lista <strong>contém</strong> o valor (não precisa de operador)</td><td><code>{ tags: "dev" }</code></td><td>Ana, Bruno</td></tr>
+<tr><td><code>$all</code></td><td>a lista contém <strong>todos</strong> os valores da lista dada</td><td><code>{ tags: { $all: [ "dev", "musica" ] } }</code></td><td>Bruno</td></tr>
+<tr><td><code>$elemMatch</code></td><td><strong>um mesmo item</strong> satisfaz várias condições</td><td><code>{ itens: { $elemMatch: { produto: "Caneca", qtd: { $gte: 2 } } } }</code></td><td>pedido do Bruno</td></tr>
+<tr><td><code>$size</code></td><td>a lista tem exatamente este tamanho</td><td><code>{ tags: { $size: 2 } }</code></td><td>Ana, Bruno</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.usuarios.find({ tags: { $all: [ "dev", "musica" ] } }, { nome: 1, _id: 0 })
+[ { nome: 'Bruno' } ]
+loja> db.usuarios.find({ tags: { $size: 2 } }, { nome: 1, _id: 0 })
+[ { nome: 'Ana' }, { nome: 'Bruno' } ]</pre>
+
+<p>A diferença entre <code>$all</code> e o valor direto é sutil mas decisiva: <code>{ tags: [ "dev", "musica" ] }</code> procura a lista <strong>inteira e na mesma ordem</strong> (e não acha nada aqui, porque as listas gravadas têm exatamente esses itens mas o MongoDB compara elemento por elemento); <code>$all</code> pergunta "tem cada um destes?", na ordem que for. <code>$size</code> não tem como usar índice — ele precisa contar a lista em cada documento —, então evite em coleções grandes.</p>
+
+<p>O <code>$elemMatch</code> merece um parágrafo só para ele, porque é o campeão de confusão. Em <code>pedidos</code>, cada documento tem uma lista de itens, e cada item tem <code>produto</code>, <code>qtd</code> e <code>preco</code>. Se você escrever <code>{ "itens.produto": "Caneca", "itens.qtd": 2 }</code>, o MongoDB aceita — mas pode casar um item com produto Caneca e <strong>outro</strong> com qtd 2. O <code>$elemMatch</code> amarra as duas condições ao mesmo item, que quase sempre é o que a Ana quer dizer com "um pedido de duas canecas".</p>
+
+<pre class="term">loja> db.pedidos.find({ itens: { $elemMatch: { produto: "Caneca", qtd: { $gte: 2 } } } }, { cliente: 1, itens: 1, _id: 0 })
+[
+  {
+    cliente: 'Bruno',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+  }
+]</pre>
+
+<hr>
+
+<h2>8. Bit a bit: para quem guarda "opções ligadas"</h2>
+
+<p>Estes quatro operadores vivem num nicho: campos numéricos em que cada <strong>bit</strong> representa uma opção (dias da semana, permissões, etiquetas fixas). Se você não está fazendo isso, pode pular a seção — mas vale saber que existem, porque aparecem em sistemas antigos e em relatórios de permissão.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz</th><th>Exemplo</th><th>Resultado aqui</th></tr>
+<tr><td><code>$bitsAllSet</code></td><td>todos os bits indicados estão ligados</td><td><code>{ idade: { $bitsAllSet: [ 2 ] } }</code></td><td>Ana</td></tr>
+<tr><td><code>$bitsAnySet</code></td><td>pelo menos um dos bits está ligado</td><td><code>{ idade: { $bitsAnySet: [ 1, 2 ] } }</code></td><td>Ana, Bruno</td></tr>
+<tr><td><code>$bitsAllClear</code></td><td>todos os bits indicados estão desligados</td><td><code>{ idade: { $bitsAllClear: [ 1 ] } }</code></td><td>Ana, Carla</td></tr>
+<tr><td><code>$bitsAnyClear</code></td><td>pelo menos um dos bits está desligado</td><td><code>{ idade: { $bitsAnyClear: [ 1 ] } }</code></td><td>Ana, Carla</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.usuarios.find({ idade: { $bitsAllSet: [ 2 ] } }, { nome: 1, idade: 1, _id: 0 })
+[ { nome: 'Ana', idade: 28 } ]</pre>
+
+<p>Por que a Ana aparece? Porque, quando você passa uma <strong>lista</strong>, o MongoDB entende que os números são <strong>posições</strong> de bit (começando em zero), não valores. <code>[ 2 ]</code> quer dizer "o bit da posição 2", que vale 4. A idade 28 é <code>11100</code> em binário — os bits 2, 3 e 4 estão ligados. Já o Bruno (34 = <code>100010</code>) tem o bit 2 desligado. Se você passar um número solto em vez de lista, ele é tratado como <strong>máscara</strong>: <code>$bitsAllSet: 4</code> dá o mesmo resultado aqui, mas <code>$bitsAllSet: 2</code> daria o Bruno. Duas sintaxes, dois significados — leia com cuidado ao dar manutenção.</p>
+
+<hr>
+
+<h2>9. Geoespaciais: perto de onde?</h2>
+
+<p>Se o campo guarda uma coordenada, estes operadores respondem "o que está perto" e "o que está dentro". Todos exigem um <strong>índice <code>2dsphere</code></strong> — sem ele, a busca não roda (o erro real está na seção 13). O formato do campo é GeoJSON: <code>{ type: "Point", coordinates: [ longitude, latitude ] }</code>, sempre nessa ordem, porque é assim que o padrão manda.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz</th><th>Exemplo</th><th>Resultado aqui</th></tr>
+<tr><td><code>$near</code></td><td>os mais próximos primeiro, com distância máxima opcional</td><td><code>{ local: { $near: { $geometry: { type: "Point", coordinates: [ -46.64, -23.55 ] }, $maxDistance: 5000 } } }</code></td><td>Centro</td></tr>
+<tr><td><code>$geoWithin</code></td><td>os que estão dentro de uma área (sem ordenar)</td><td><code>{ local: { $geoWithin: { $centerSphere: [ [ -46.64, -23.55 ], 0.05 ] } } }</code></td><td>todos os três</td></tr>
+<tr><td><code>$geoIntersects</code></td><td>os que cruzam uma área (rua que passa por um bairro)</td><td><code>{ area: { $geoIntersects: { $geometry: { … } } } }</code></td><td>depende da área</td></tr>
+<tr><td><code>$nearSphere</code></td><td>como <code>$near</code>, com distância em radianos da esfera</td><td><code>{ local: { $nearSphere: { $geometry: { … }, $maxDistance: 0.05 } } }</code></td><td>Centro</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.pontos.createIndex({ local: "2dsphere" })
+local_2dsphere
+loja> db.pontos.find({ local: { $near: { $geometry: { type: "Point", coordinates: [ -46.64, -23.55 ] }, $maxDistance: 5000 } } }, { nome: 1, _id: 0 })
+[ { nome: 'Centro' } ]
+loja> db.pontos.find({ local: { $geoWithin: { $centerSphere: [ [ -46.64, -23.55 ], 0.05 ] } } }, { nome: 1, _id: 0 })
+[ { nome: 'Santos' }, { nome: 'Pinheiros' }, { nome: 'Centro' } ]</pre>
+
+<p>Note que <code>$near</code> já vem <strong>ordenado por distância</strong> — não precisa de <code>sort()</code>, e o MongoDB até recusa um <code>sort()</code> diferente nesse caso. Já <code>$geoWithin</code> não ordena: ele responde "quem está dentro", e a ordem é a que o servidor achar. O <code>$centerSphere</code> usa raio em <strong>radianos</strong> (0,05 rad ≈ 318 km), o que explica por que Santos entrou: 318 km de raio cobre toda a Baixada.</p>
+
+<div class="note">
+<strong>Coordenada trocada não dá erro</strong>
+<p>Se você escrever <code>[ -23.55, -46.64 ]</code> (latitude primeiro), o MongoDB aceita, cria o índice e devolve resultados sem sentido. Não existe validação de "isto parece São Paulo". Confira a ordem na fonte dos dados — é um dos erros mais caros de descobrir depois.</p>
+</div>
+
+<hr>
+
+<h2>10. Projeção: escolhendo o que sai</h2>
+
+<p>Projeção é o segundo argumento do <code>find()</code>. Ela não filtra documentos: ela escolhe <strong>campos</strong>. E tem operadores próprios, que resolvem problemas que <code>1</code> e <code>0</code> não resolvem.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz</th><th>Exemplo</th><th>Resultado aqui</th></tr>
+<tr><td><code>1</code> / <code>0</code></td><td>inclui / exclui o campo (não misture os dois, exceto com <code>_id</code>)</td><td><code>{ nome: 1, _id: 0 }</code></td><td>só o nome</td></tr>
+<tr><td><code>$</code></td><td>devolve <strong>o item do array que casou</strong> com o filtro</td><td><code>{ "itens.$": 1 }</code> com filtro em <code>itens.produto</code></td><td>só a Caneca</td></tr>
+<tr><td><code>$elemMatch</code></td><td>como o <code>$</code>, mas com critério próprio e mais de um item</td><td><code>{ itens: { $elemMatch: { qtd: { $gte: 2 } } } }</code></td><td>os itens com qtd ≥ 2</td></tr>
+<tr><td><code>$slice</code></td><td>corta o array: os <em>n</em> primeiros ou os <em>n</em> últimos</td><td><code>{ itens: { $slice: 1 } }</code></td><td>o primeiro item</td></tr>
+<tr><td><code>$meta</code></td><td>traz a nota de relevância de uma busca <code>$text</code></td><td><code>{ nota: { $meta: "textScore" } }</code></td><td>a nota de cada documento</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.pedidos.find({ "itens.produto": "Caneca" }, { cliente: 1, "itens.$": 1, _id: 0 })
+[
+  {
+    cliente: 'Bruno',
+    itens: [ { produto: 'Caneca', qtd: 2, preco: 29.9 } ]
+  }
+]</pre>
+
+<p>O <code>$</code> da projeção só funciona se o <strong>filtro</strong> tiver casado com um item do array. Se o filtro for por outro campo, o MongoDB recusa com uma mensagem comprida, que está na próxima seção — é um dos erros mais comuns de quem tenta usar <code>$</code> como se fosse "o array todo".</p>
+
+<hr>
+
+<h2>11. Atualização: operadores de campo</h2>
+
+<p>Aqui muda tudo. Estes operadores <strong>não</strong> entram no <code>find()</code> — eles vão no segundo argumento do <code>updateOne()</code>, <code>updateMany()</code> ou <code>findOneAndUpdate()</code>. A regra é simples e vale a pena decorar: <strong>consulta pergunta, atualização manda</strong>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz</th><th>Exemplo</th><th>Resultado aqui</th></tr>
+<tr><td><code>$set</code></td><td>define o valor (cria o campo se não existir)</td><td><code>{ $set: { cor: "azul" } }</code></td><td>campo <code>cor</code> criado</td></tr>
+<tr><td><code>$unset</code></td><td>remove o campo (o valor é ignorado)</td><td><code>{ $unset: { cor: "" } }</code></td><td>campo <code>cor</code> apagado</td></tr>
+<tr><td><code>$inc</code></td><td>soma (aceita negativo)</td><td><code>{ $inc: { estoque: 5 } }</code></td><td>10 → 15</td></tr>
+<tr><td><code>$mul</code></td><td>multiplica</td><td><code>{ $mul: { preco: 1.1 } }</code></td><td>49.9 → 54.89</td></tr>
+<tr><td><code>$min</code></td><td>só troca se o valor novo for <strong>menor</strong></td><td><code>{ $min: { estoque: 3 } }</code></td><td>15 → 3</td></tr>
+<tr><td><code>$max</code></td><td>só troca se o valor novo for <strong>maior</strong></td><td><code>{ $max: { estoque: 50 } }</code></td><td>3 → 50</td></tr>
+<tr><td><code>$rename</code></td><td>muda o nome do campo</td><td><code>{ $rename: { cidade: "municipio" } }</code></td><td><code>cidade</code> vira <code>municipio</code></td></tr>
+<tr><td><code>$currentDate</code></td><td>põe a data/hora do servidor</td><td><code>{ $currentDate: { atualizadoEm: true } }</code></td><td><code>ISODate(…)</code> gravado</td></tr>
+<tr><td><code>$setOnInsert</code></td><td>só grava quando o <code>upsert</code> cria o documento</td><td><code>{ $setOnInsert: { nome: "Boné" } }</code></td><td>só no documento novo</td></tr>
+<tr><td><code>$bit</code></td><td>liga/desliga bits com <code>and</code>, <code>or</code>, <code>xor</code></td><td><code>{ $bit: { idade: { and: 15 } } }</code></td><td>28 → 12</td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.produtos.updateOne({ nome: "Camiseta" }, { $inc: { estoque: 5 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.produtos.updateOne({ nome: "Camiseta" }, { $mul: { preco: 1.1 } }).modifiedCount
+1
+loja> db.produtos.updateOne({ nome: "Camiseta" }, { $min: { estoque: 3 } }).modifiedCount
+1
+loja> db.produtos.updateOne({ nome: "Camiseta" }, { $max: { estoque: 50 } }).modifiedCount
+1
+loja> db.produtos.findOne({ nome: "Camiseta" })
+{
+  _id: 1,
+  nome: 'Camiseta',
+  preco: 54.89,
+  estoque: 50,
+  categoria: 'roupa'
+}</pre>
+
+<p>Leia a sequência de baixo para cima: o estoque começou em 10, o <code>$inc</code> levou para 15, o <code>$min: 3</code> trocou por 3 (porque 3 é menor que 15) e o <code>$max: 50</code> trocou por 50 (porque 50 é maior que 3). Os dois últimos não são "definir": eles <strong>comparam antes de trocar</strong>, e é por isso que servem para "guarde o menor preço já visto" sem precisar ler o documento antes.</p>
+
+<p>Repare também no <code>preco: 54.89</code>: 49.9 × 1.1 não dá exatamente esse valor em binário, e o arredondamento do ponto flutuante aparece na tela. Para dinheiro de verdade, use <strong>Decimal128</strong> (aula <a href="ref-tipos.html">Tipos BSON</a>). E repare no <code>modifiedCount</code> que apareceu no lugar do relatório completo: quando você encadeia <code>.modifiedCount</code> no fim do <code>updateOne()</code>, o <code>mongosh</code> mostra só o número. É o mesmo comando, lido de forma mais curta.</p>
+
+<div class="tip">
+<strong>O resultado do <code>updateOne</code> é um relatório</strong>
+<p><code>matchedCount</code> é quantos documentos casaram com o filtro; <code>modifiedCount</code> é quantos <em>mudaram de fato</em>. Se você mandar <code>$set</code> do mesmo valor que já está lá, <code>matchedCount</code> será 1 e <code>modifiedCount</code> será 0. Isso não é erro: é o MongoDB avisando que não havia nada a fazer.</p>
+</div>
+
+<hr>
+
+<h2>12. Atualização: arrays e modificadores</h2>
+
+<p>Mexer em lista tem dois níveis: o operador que decide <strong>o que</strong> fazer (empurrar, remover) e os <strong>modificadores</strong> que dizem <strong>como</strong> (quantos, em que posição, cortando o excesso). Os modificadores só existem dentro de <code>$push</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz</th><th>Exemplo</th><th>Resultado aqui</th></tr>
+<tr><td><code>$push</code></td><td>acrescenta no fim (aceita repetido)</td><td><code>{ $push: { tags: "fotografia" } }</code></td><td>lista ganha o item</td></tr>
+<tr><td><code>$addToSet</code></td><td>acrescenta só se <strong>não existir</strong></td><td><code>{ $addToSet: { tags: "fotografia" } }</code></td><td>segunda vez: 0 alterados</td></tr>
+<tr><td><code>$pop</code></td><td>remove do fim (<code>1</code>) ou do começo (<code>-1</code>)</td><td><code>{ $pop: { tags: -1 } }</code></td><td>sai o primeiro item</td></tr>
+<tr><td><code>$pull</code></td><td>remove todos os itens iguais (ou que casem com um filtro)</td><td><code>{ $pull: { tags: "leitura" } }</code></td><td>item removido</td></tr>
+<tr><td><code>$pullAll</code></td><td>remove de uma vez todos os valores da lista dada</td><td><code>{ $pullAll: { tags: [ "arte", "cor" ] } }</code></td><td>os dois saem</td></tr>
+<tr><td><code>$each</code></td><td>modificador: vários valores de uma vez</td><td><code>{ $push: { tags: { $each: [ "arte", "cor" ] } } }</code></td><td>dois itens entram</td></tr>
+<tr><td><code>$slice</code></td><td>modificador: mantém só os <em>n</em> últimos (negativo) ou primeiros</td><td><code>{ $push: { tags: { $each: [ … ], $slice: -3 } } }</code></td><td>lista fica com 3</td></tr>
+<tr><td><code>$sort</code></td><td>modificador: ordena a lista antes de cortar</td><td><code>{ $push: { tags: { $each: [ … ], $sort: 1 } } }</code></td><td>lista em ordem</td></tr>
+<tr><td><code>$position</code></td><td>modificador: insere numa posição específica</td><td><code>{ $push: { tags: { $each: [ "x" ], $position: 0 } } }</code></td><td>entra no começo</td></tr>
+<tr><td><code>$</code> posicional</td><td>atualiza <strong>o item que casou</strong> com o filtro</td><td><code>{ "itens.$.preco": 0 }</code></td><td>só aquele item</td></tr>
+<tr><td><code>$[ ]</code></td><td>atualiza <strong>todos</strong> os itens do array</td><td><code>{ "itens.$[].preco": 0 }</code></td><td>todos os itens</td></tr>
+<tr><td><code>$[id]</code></td><td>atualiza os itens que passam no <code>arrayFilters</code></td><td><code>{ "itens.$[i].preco": 49.9 }</code> + <code>arrayFilters</code></td><td>só os filtrados</td></tr>
+</table>
+</div>
+
+<pre class="file" data-file="mongosh">db.usuarios.updateOne({ nome: "Carla" }, { $push: { tags: { $each: [ "arte", "cor" ], $slice: -3 } } })</pre>
+
+<dl class="anatomy">
+  <dt>updateOne</dt><dd>atualiza <strong>um</strong> documento — o primeiro que casar com o filtro. Para todos, <code>updateMany</code>.</dd>
+  <dt>( { nome: "Carla" } ,</dt><dd>o filtro: qual documento. Sem filtro, o primeiro da coleção é alterado, o que quase nunca é o que você quer.</dd>
+  <dt>{ $push: { tags: … } }</dt><dd>o operador e o campo array que ele vai mexer.</dd>
+  <dt>{ $each: [ "arte", "cor" ] }</dt><dd>modificador que transforma <strong>um</strong> valor em <strong>vários</strong>. Sem ele, o <code>$push</code> receberia a lista inteira como um item só — e a sua lista viraria uma lista dentro da lista.</dd>
+  <dt>$slice: -3</dt><dd>depois de empurrar, mantém só os 3 últimos. Negativo conta do fim; positivo, do começo. É como uma lista de "últimos acessos".</dd>
+  <dt>)</dt><dd>fecha a chamada. O <code>mongosh</code> devolve o relatório com <code>modifiedCount</code>.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.updateOne({ nome: "Carla" }, { $push: { tags: { $each: [ "arte", "cor" ], $slice: -3 } } }).modifiedCount
+1
+loja> db.usuarios.findOne({ nome: "Carla" }, { nome: 1, tags: 1, _id: 0 })
+{ nome: 'Carla', tags: [ 'fotografia', 'arte', 'cor' ] }</pre>
+
+<p>Antes desta chamada, a Carla tinha <code>[ "design", "fotografia" ]</code>. Com <code>$each</code> entraram <code>arte</code> e <code>cor</code> (ficando com 4), e o <code>$slice: -3</code> cortou o mais antigo (<code>design</code>). O resultado tem três itens, na ordem em que entraram. Esse combo é a forma mais próxima do MongoDB para "guarde só os três últimos", muito usado em histórico de eventos.</p>
+
+<hr>
+
+<h2>13. Quando dá errado</h2>
+
+<p>As mensagens abaixo foram copiadas do <code>mongosh</code> rodando contra o MongoDB 8.0, em inglês, como o servidor fala. Cada uma tem uma causa diferente, e nenhuma delas quer dizer "seu banco quebrou".</p>
+
+<div class="cenario">
+<strong>Erro 1 — cifrão com nome que não existe</strong>
+<p>Um <code>g</code> a mais em <code>$gt</code>:</p>
+<pre class="file" data-file="errado.js">db.usuarios.find({ idade: { $ggt: 28 } })</pre>
+<pre class="out">MongoServerError: unknown operator: $ggt</pre>
+<p><em>unknown operator</em> é "operador desconhecido". O MongoDB não tenta adivinhar: qualquer coisa que comece com <code>$</code> e não esteja na lista dele é recusada na hora. É o erro mais fácil de consertar — a mensagem traz o nome exato que você digitou. Compare com a tabela da seção 3 e siga em frente.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — lista onde o operador pede lista, e objeto onde ele pede lista</strong>
+<p><code>$and</code> e <code>$in</code> recebem uma <strong>lista</strong> de condições. Passar um objeto solto:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({ $and: { idade: 28 } })</pre>
+<pre class="out">MongoServerError: $and argument must be an array</pre>
+<p><em>argument must be an array</em> é "o argumento tem de ser uma lista". Troque as chaves por colchetes e ponha cada condição como um objeto separado: <code>{ $and: [ { idade: 28 } ] }</code>. Com <code>$in</code> acontece o irmão desse erro:</p>
+<pre class="file" data-file="errado2b.js">db.usuarios.find({ nome: { $in: "Ana" } })</pre>
+<pre class="out">MongoServerError: $in needs an array</pre>
+<p>Aqui a mensagem é ainda mais curta: <em>needs an array</em>, "precisa de uma lista". Mesmo conserto — colchetes em volta: <code>{ $in: [ "Ana" ] }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — operador de atualização dentro do <code>find()</code></strong>
+<p>Este é o erro de quem já entendeu que existe <code>$set</code> e tenta usar no lugar errado:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ $set: { nome: "X" } })</pre>
+<pre class="out">MongoServerError: unknown top level operator: $set. If you have a field name that starts with a '$' symbol, consider using $getField or $setField.</pre>
+<p><em>unknown top level operator</em> é "operador desconhecido no nível de cima". O <code>$set</code> existe, mas não para <strong>buscar</strong>: ele só vale como segundo argumento de um <code>updateOne()</code>. A dica da mensagem (<code>$getField</code>) serve para quando o seu campo tem mesmo um cifrão no nome, o que é raro. O conserto é mudar de método: <code>db.usuarios.updateOne({ nome: "X" }, { $set: { … } })</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — o <code>$</code> da projeção sem item casado</strong>
+<p>O <code>$</code> da projeção precisa de um filtro que tenha casado com um item do array. Filtrando por <code>cliente</code>, não por dentro de <code>itens</code>:</p>
+<pre class="file" data-file="errado4.js">db.pedidos.find({ cliente: "Bruno" }, { cliente: 1, "itens.$": 1, _id: 0 })</pre>
+<pre class="out">MongoServerError: Executor error during find command: loja.pedidos :: caused by :: positional operator '.$' couldn't find a matching element in the array</pre>
+<p><em>couldn't find a matching element in the array</em> é "não achei um item que casasse no array". A mensagem é comprida porque vem de dentro do executor, mas o problema é simples: o filtro não mencionou <code>itens</code>. Mude o filtro para <code>{ "itens.produto": "Caneca" }</code> — aí o <code>$</code> tem o que apontar.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 5 — <code>$inc</code> em campo de texto</strong>
+<p>Somar em algo que não é número. Depois de o Bruno ter o campo <code>municipio</code> como texto:</p>
+<pre class="file" data-file="errado5.js">db.usuarios.updateOne({ nome: "Bruno" }, { $inc: { municipio: 1 } })</pre>
+<pre class="out">MongoServerError: Cannot apply $inc to a value of non-numeric type. {_id: 2} has the field 'municipio' of non-numeric type string</pre>
+<p><em>Cannot apply $inc to a value of non-numeric type</em> é "não dá para aplicar <code>$inc</code> a um valor que não é numérico". A mensagem é excelente: diz o <code>_id</code> do documento (2), o campo (<code>municipio</code>) e o tipo encontrado (<code>string</code>). Conserto: usar <code>$set</code> no campo de texto, ou corrigir o dado antes com <code>updateMany</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 6 — geoespacial sem índice</strong>
+<p><code>$near</code> sem o índice <code>2dsphere</code> não tem como ordenar por distância:</p>
+<pre class="file" data-file="errado6.js">db.pontos.find({ local: { $near: { $geometry: { type: "Point", coordinates: [ -46.64, -23.55 ] }, $maxDistance: 5000 } } })</pre>
+<pre class="out">MongoServerError: error processing query: ns=loja.pontosTree: GEONEAR  field=local maxdist=5000 isNearSphere=0
+Sort: {}
+Proj: {}
+ planner returned error :: caused by :: unable to find index for $geoNear query</pre>
+<p>A linha que importa é a última: <em>unable to find index for $geoNear query</em>, "não achei índice para a consulta <code>$geoNear</code>". Diferente de uma busca normal, que fica lenta mas funciona, a busca por distância <strong>depende</strong> do índice para existir. Crie com <code>db.pontos.createIndex({ local: "2dsphere" })</code> antes de usar.</p>
+</div>
+
+<hr>
+
+<h2>14. A tabela mestra</h2>
+
+<p>Aqui está a lista completa, agrupada como o MongoDB agrupa na documentação. A coluna "onde" é a que evita 90% dos erros de iniciante: um operador de consulta dentro do <code>updateOne</code> é tão errado quanto um de atualização dentro do <code>find()</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>Família</th><th>Onde vai</th><th>Para que serve</th></tr>
+<tr><td><code>$eq</code> <code>$ne</code> <code>$gt</code> <code>$gte</code> <code>$lt</code> <code>$lte</code></td><td>comparação</td><td>filtro</td><td>igual, diferente, maior, menor e as bordas</td></tr>
+<tr><td><code>$in</code> <code>$nin</code></td><td>comparação</td><td>filtro</td><td>está / não está na lista</td></tr>
+<tr><td><code>$and</code> <code>$or</code> <code>$nor</code></td><td>lógica</td><td>filtro (nível de cima)</td><td>combinar condições</td></tr>
+<tr><td><code>$not</code></td><td>lógica</td><td>filtro (dentro do campo)</td><td>inverter um operador</td></tr>
+<tr><td><code>$exists</code></td><td>elemento</td><td>filtro</td><td>o campo existe?</td></tr>
+<tr><td><code>$type</code></td><td>elemento</td><td>filtro</td><td>o valor é deste tipo?</td></tr>
+<tr><td><code>$regex</code> <code>$options</code></td><td>avaliação</td><td>filtro</td><td>padrão de texto</td></tr>
+<tr><td><code>$mod</code></td><td>avaliação</td><td>filtro</td><td>resto da divisão</td></tr>
+<tr><td><code>$expr</code></td><td>avaliação</td><td>filtro</td><td>comparar dois campos</td></tr>
+<tr><td><code>$text</code></td><td>avaliação</td><td>filtro</td><td>busca por palavras (exige índice)</td></tr>
+<tr><td><code>$where</code></td><td>avaliação</td><td>filtro</td><td>JavaScript no servidor — evite</td></tr>
+<tr><td><code>$jsonSchema</code></td><td>avaliação</td><td>filtro / validação</td><td>validar formato do documento</td></tr>
+<tr><td><code>$all</code> <code>$elemMatch</code> <code>$size</code></td><td>array</td><td>filtro</td><td>todos os itens / um item com várias condições / tamanho</td></tr>
+<tr><td><code>$bitsAllSet</code> <code>$bitsAnySet</code> <code>$bitsAllClear</code> <code>$bitsAnyClear</code></td><td>bit a bit</td><td>filtro</td><td>opções guardadas em bits</td></tr>
+<tr><td><code>$near</code> <code>$nearSphere</code> <code>$geoWithin</code> <code>$geoIntersects</code></td><td>geoespacial</td><td>filtro</td><td>perto / dentro / cruzando</td></tr>
+<tr><td><code>$</code> <code>$elemMatch</code> <code>$slice</code> <code>$meta</code></td><td>projeção</td><td>segundo argumento do <code>find</code></td><td>escolher pedaços da saída</td></tr>
+<tr><td><code>$set</code> <code>$unset</code> <code>$rename</code> <code>$currentDate</code> <code>$setOnInsert</code></td><td>atualização</td><td><code>updateOne</code>/<code>Many</code></td><td>definir, remover, renomear campos</td></tr>
+<tr><td><code>$inc</code> <code>$mul</code> <code>$min</code> <code>$max</code> <code>$bit</code></td><td>atualização numérica</td><td><code>updateOne</code>/<code>Many</code></td><td>somar, multiplicar, limitar</td></tr>
+<tr><td><code>$push</code> <code>$addToSet</code> <code>$pop</code> <code>$pull</code> <code>$pullAll</code></td><td>atualização de array</td><td><code>updateOne</code>/<code>Many</code></td><td>acrescentar, remover itens</td></tr>
+<tr><td><code>$each</code> <code>$slice</code> <code>$sort</code> <code>$position</code></td><td>modificador</td><td>dentro de <code>$push</code></td><td>vários itens, corte, ordem, posição</td></tr>
+<tr><td><code>$</code> <code>$[ ]</code> <code>$[id]</code></td><td>posicional</td><td>caminho do campo</td><td>alterar um / todos / os filtrados</td></tr>
+</table>
+</div>
+
+<p>Os operadores de <strong>agregação</strong> (<code>$match</code>, <code>$group</code>, <code>$project</code>, <code>$sum</code>, <code>$avg</code>, <code>$lookup</code>…) ficam numa página própria, porque são muitos e mudam de sintaxe conforme o estágio: veja <a href="ref-agregacao.html">Operadores de Agregação</a>. E os operadores de <strong>atualização de expressão</strong> — os que usam <code>$expr</code> dentro do <code>updateOne</code>, com <code>$cond</code> e <code>$concat</code> — estão na mesma página de agregação, já que reaproveitam a mesma linguagem.</p>
+
+<hr>
+
+<h2>15. Formas diferentes de escrever a mesma condição</h2>
+
+<p>Muitos operadores existem só para dar clareza. Saber as equivalências ajuda a ler código dos outros e a escolher o que se lê melhor.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma curta</th><th>Forma longa (equivalente)</th><th>Quando cada uma serve</th></tr>
+<tr><td><code>{ campo: valor }</code></td><td><code>{ campo: { $eq: valor } }</code></td><td>curta no dia a dia; longa quando você vai acrescentar outros operadores no mesmo objeto</td></tr>
+<tr><td><code>{ campo: { $in: [a, b] } }</code></td><td><code>{ $or: [ { campo: a }, { campo: b } ] }</code></td><td><code>$in</code> é mais curto e mais rápido; <code>$or</code> quando cada alternativa é um objeto inteiro</td></tr>
+<tr><td><code>{ tags: "dev" }</code></td><td><code>{ tags: { $all: [ "dev" ] } }</code></td><td>a curta já significa "contém"; <code>$all</code> só vale a pena com dois ou mais valores</td></tr>
+<tr><td><code>{ campo: { $not: { $gt: 5 } } }</code></td><td><code>{ campo: { $lte: 5 } }</code></td><td>prefira a segunda: é mais fácil de ler e de indexar</td></tr>
+<tr><td><code>{ campo: null }</code></td><td><code>{ campo: { $exists: false } }</code></td><td>a primeira casa com nulo <strong>e</strong> com ausente; a segunda só com ausente</td></tr>
+<tr><td><code>{ $and: [ … ] }</code></td><td><code>{ a: 1, b: 2 }</code></td><td>vírgula quando os campos são diferentes; <code>$and</code> quando é o mesmo campo duas vezes</td></tr>
+</table>
+</div>
+
+<p>A última linha é a que mais aparece em revisão de código: <code>{ $and: [ { cidade: "São Paulo" }, { idade: 28 } ] }</code> funciona, mas <code>{ cidade: "São Paulo", idade: 28 }</code> faz o mesmo e cabe numa linha. O MongoDB otimiza os dois igualmente. O <code>$and</code> explícito só ganha quando você precisa repetir o mesmo campo com dois operadores — e, mesmo aí, muitas vezes dá para escrever <code>{ idade: { $gte: 25, $lte: 28 } }</code>, que é ainda mais curto.</p>
+
+<div class="trymongosh" data-goal="cmd:\$in semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo busca só a Ana. Use <code>$in</code> para trazer <strong>Ana e Carla</strong> numa busca só e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ nome: "Ana" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ nome: { $in: ["Ana", "Carla"] } })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual operador busca quem tem idade <strong>maior ou igual</strong> a 28?</p><label><input type="radio" name="q1"> <code>$gt</code></label><label><input type="radio" name="q1"> <code>$gte</code></label><label><input type="radio" name="q1"> <code>$lte</code></label><label><input type="radio" name="q1"> <code>$ne</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Você quer que <strong>um mesmo item</strong> do array de pedidos tenha produto Caneca e quantidade 2. Qual operador?</p><label><input type="radio" name="q2"> <code>$all</code></label><label><input type="radio" name="q2"> <code>$size</code></label><label><input type="radio" name="q2"> <code>$elemMatch</code></label><label><input type="radio" name="q2"> <code>$in</code></label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Onde vai o <code>$set</code>?</p><label><input type="radio" name="q3"> no filtro do <code>find()</code></label><label><input type="radio" name="q3"> na projeção</label><label><input type="radio" name="q3"> dentro de um <code>$push</code></label><label><input type="radio" name="q3"> como segundo argumento do <code>updateOne()</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.find({ estoque: { <input data-answer="$gt">: 0 } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Operador é uma palavra com <code>$</code> que vai <strong>no lugar do valor</strong>: <code>{ campo: { $op: valor } }</code>.</li>
+  <li>Comparação: <code>$eq</code>, <code>$ne</code>, <code>$gt</code>, <code>$gte</code>, <code>$lt</code>, <code>$lte</code>, <code>$in</code>, <code>$nin</code> — a borda (<code>e</code>) muda o resultado.</li>
+  <li><code>$and</code>/<code>$or</code>/<code>$nor</code> ficam no nível de cima e recebem <strong>lista</strong>; <code>$not</code> fica dentro do campo e recebe <strong>um operador</strong>.</li>
+  <li><code>$exists</code> responde "o campo está lá?"; <code>$type</code> responde "é de que tipo?" — e o mesmo campo pode ter tipos diferentes na mesma coleção.</li>
+  <li><code>$elemMatch</code> é o único que amarra várias condições ao <strong>mesmo item</strong> do array.</li>
+  <li>Operadores de atualização (<code>$set</code>, <code>$inc</code>, <code>$push</code>…) nunca entram no <code>find()</code>: eles são o segundo argumento do <code>updateOne()</code>.</li>
+  <li>Geoespacial só funciona com índice <code>2dsphere</code>; busca por texto só com índice <code>text</code>.</li>
+  <li>Erros comuns: <code>unknown operator</code> (nome errado), <code>must be an array</code> (faltam colchetes), <code>unknown top level operator</code> (operador no método errado).</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

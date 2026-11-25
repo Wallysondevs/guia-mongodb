@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projeto 1: agenda de contatos no MongoDB | Guia MongoDB</title>
+<meta name="description" content="Agenda de contatos no MongoDB em três versões: um telefone por ficha, listas de e-mails, endereço aninhado e histórico de conversas, com saídas reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Projeto <span class="hl">Agenda de Contatos</span></h1>
+
+<p class="intro">A agenda da <strong>Ana</strong> está espalhada em quatro lugares: os contatos do celular, um caderno de capa dura, as conversas do WhatsApp e os bilhetes de pedido presos com fita na parede. Quando alguém liga, ela procura em três lugares e ainda erra o nome. Neste projeto você vai montar uma agenda de contatos no MongoDB do zero, em <strong>três versões</strong>: a primeira guarda um telefone por pessoa, a segunda aceita vários e-mails e vários telefones, e a terceira guarda o endereço inteiro mais o histórico de conversas. Cada versão existe porque a anterior tinha um defeito — e o defeito é justamente o que ensina. Todas as saídas desta página foram colhidas num MongoDB 8.0 de verdade.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Como transformar uma agenda de papel em <strong>documentos</strong> dentro de uma <strong>coleção</strong>.</li>
+  <li>A escolher os campos: por que o telefone vira texto e o aniversário pode virar data.</li>
+  <li>A versão 1: <code>insertOne()</code>, <code>find()</code>, <code>findOne()</code> e <code>countDocuments()</code>.</li>
+  <li>A versão 2: <strong>listas</strong> dentro do documento, com <code>emails</code>, <code>telefones</code> e <code>tags</code>.</li>
+  <li>A procurar dentro de uma lista, com igualdade simples e com <code>$in</code>.</li>
+  <li>A impedir e-mail repetido com um <strong>índice único</strong> — e quanto isso custa.</li>
+  <li>A versão 3: <strong>endereço aninhado</strong> e <strong>histórico</strong> de conversas.</li>
+  <li>A consultar campo aninhado com ponto, <code>$elemMatch</code> e <code>$all</code>.</li>
+  <li>O relatório do mês com <code>aggregate()</code>: quantos contatos por cidade e por tag.</li>
+  <li>Os erros reais: o <code>=</code> no filtro, o e-mail duplicado e o <code>$push</code> em campo que não é lista.</li>
+</ul>
+</div>
+
+<p>Todas as saídas foram colhidas no <strong>MongoDB 8.0</strong>, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>, prompt <code>ana@notebook:~$</code>), com o banco <code>loja</code> e o shell <code>mongosh</code>. O projeto usa uma coleção chamada <code>contatos</code>. As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador: nelas, o banco começa vazio nessa coleção, então o script de cada caixa cria os documentos antes de consultar.</p>
+
+<hr>
+
+<h2>1. A ideia antes do código: a gaveta, a ficha e a etiqueta</h2>
+
+<p>Pense no fichário de uma clínica de bairro. Existe uma <strong>gaveta</strong> com uma etiqueta na frente: "pacientes". Dentro dela, uma <strong>ficha</strong> por pessoa. Cada ficha é de papel, mas segue sempre o mesmo desenho: primeiro o nome, depois o telefone, depois o endereço. Quando a recepcionista precisa ligar para alguém, ela abre a gaveta, percorre as fichas e para na que tem o nome procurado.</p>
+
+<p>No MongoDB, a gaveta se chama <strong>coleção</strong> (<em>collection</em>) e a ficha se chama <strong>documento</strong> (<em>document</em>). A coleção aqui vai se chamar <code>contatos</code>. Cada documento é escrito em JavaScript, com chaves entre <code>{ }</code> e pares <code>campo: valor</code>. O campo é o rótulo escrito na ficha ("nome", "telefone"); o valor é o que está escrito ao lado dele ("Ana Souza", "11 98888-1010"). Você já viu esse formato na aula <a href="json-bson.html">JSON e BSON</a>.</p>
+
+<p>A diferença importante em relação ao fichário de papel é que o MongoDB <strong>não exige o mesmo desenho em todas as fichas</strong>. Uma ficha pode ter <code>historico</code> e outra não. Isso parece bagunça, mas é exatamente o que a Ana precisa: o cliente que comprou uma vez não tem histórico nenhum, e o cliente antigo tem vinte conversas. Nas próximas seções você vai ver que essa liberdade cobra um preço — quem lê o banco precisa saber o que esperar — e como o índice e a disciplina de nomes resolvem boa parte disso.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No dia a dia da Ana</th><th>No MongoDB</th></tr>
+<tr><td>a gaveta com a etiqueta "clientes"</td><td>a <strong>coleção</strong> <code>contatos</code></td></tr>
+<tr><td>uma ficha de papel com nome e telefone</td><td>um <strong>documento</strong> <code>{ nome: "Ana Souza", telefone: "11 98888-1010" }</code></td></tr>
+<tr><td>o rótulo impresso na ficha</td><td>o <strong>campo</strong> (a chave antes dos dois-pontos)</td></tr>
+<tr><td>o que está escrito ao lado do rótulo</td><td>o <strong>valor</strong> (texto, número, data, lista)</td></tr>
+<tr><td>o número de registro carimbado no canto</td><td>o <code>_id</code>, que o MongoDB cria sozinho</td></tr>
+<tr><td>o índice de nomes na última gaveta</td><td>um <strong>índice</strong> criado com <code>createIndex()</code></td></tr>
+<tr><td>a lista de compras grampeada na ficha</td><td>um <strong>array</strong>, como <code>telefones: ["11 98888-1010", "11 97777-3030"]</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que a Ana precisa guardar (e o que ela não precisa)</h2>
+
+<p>Antes de digitar um comando sequer, decida o desenho da ficha. Essa é a parte que não aparece na tela e decide se o projeto vai doer depois. Para a agenda, a Ana quer: nome, e-mails, telefones, endereço, etiquetas (<code>tags</code>) como "cliente" e "vip", e o histórico do que já conversaram. Também quer saber quando o contato foi criado.</p>
+
+<p>Três decisões merecem explicação, porque cada uma tem um custo. <strong>Primeira: o telefone é texto, não número.</strong> Se você guardar <code>11988881010</code> como número, perde o zero à esquerda do DDD quando ele existir, perde o <code>+55</code>, perde os espaços que deixam o número legível e não consegue guardar "ramal 22". O custo de guardar como texto é que comparar ou somar telefone deixa de fazer sentido — o que ninguém precisa fazer com telefone. <strong>Segunda: o nome fica inteiro num campo só.</strong> Separar <code>nome</code> e <code>sobrenome</code> ajuda a ordenar por sobrenome, mas obriga a Ana a decidir o que é o quê em "Maria do Socorro" e em "Zé". O custo é que ordenar por sobrenome exige depois uma expressão no <code>aggregate()</code>. <strong>Terceira: o aniversário pode ser data ou texto.</strong> Como texto <code>"1997-03-14"</code>, ele ordena e é fácil de digitar; não permite calcular idade nem achar os aniversariantes do mês sem converter. Como <code>ISODate</code>, permite. Na versão 1 você vai ver o texto; na versão 3, a data.</p>
+
+<p>Sobre o <code>_id</code>: o MongoDB cria um sozinho, do tipo <code>ObjectId</code>, quando você não informa nenhum. Não é preciso inventar número de ficha. Se a Ana quiser usar o CPF como identificador, dá — mas CPF muda de formato, tem ponto e traço, e um dia alguém digita errado. O caminho comum é deixar o <code>_id</code> em paz e criar um índice único no campo que não pode repetir, como o e-mail (seção 7).</p>
+
+<p>Por último, uma regra prática que vale para todo projeto: <strong>o documento deve caber na pergunta que você faz</strong>. A Ana pergunta "quem é essa pessoa e como falo com ela?". Um documento com nome, e-mails, telefones e endereço responde isso numa leitura só. Se ela perguntasse "quais foram todas as compras desta pessoa nos últimos cinco anos?", o histórico de compras não deveria morar dentro da ficha: cresceria sem parar. Guarde junto o que é lido junto; separe o que cresce sozinho.</p>
+
+<hr>
+
+<h2>3. Versão 1: uma ficha com um valor por campo</h2>
+
+<p>A versão 1 é a tradução literal do caderno. Uma pessoa, um telefone, um e-mail, um aniversário. É o mínimo que funciona, e serve para você aprender o caminho completo: escrever, ler e contar.</p>
+
+<pre class="file" data-file="v1.js">db.contatos.insertOne({
+  nome: "Ana Souza",
+  email: "ana@notebook",
+  telefone: "11 98888-1010",
+  aniversario: "1997-03-14"
+})</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o banco de dados em que você está agora. Se você não fez <code>use loja</code> antes, ele vale <code>test</code> e a ficha vai para o banco errado (aula <a href="usar-banco.html">Trocando de Banco</a>).</dd>
+  <dt>.contatos</dt><dd>a coleção, ou seja, a gaveta. Se ela não existir, o MongoDB cria na hora — não existe "criar coleção" separado do primeiro <code>insert</code>.</dd>
+  <dt>.insertOne(</dt><dd>o método que insere <strong>um</strong> documento. O "One" no fim é a promessa: ele nunca insere dois.</dd>
+  <dt>{ … }</dt><dd>o documento: a ficha em si, com os pares <code>campo: valor</code>. Repare nos dois-pontos; o sinal de igual não vale aqui.</dd>
+  <dt>)</dt><dd>fecha a chamada. Sem esse parêntese o <code>mongosh</code> fica esperando o resto do comando e mostra <code>...</code>.</dd>
+</dl>
+
+<p>A resposta tem dois campos. <code>acknowledged: true</code> quer dizer "o servidor recebeu e confirmou"; se fosse <code>false</code>, você teria pedido uma escrita sem confirmação. <code>insertedId</code> é o identificador da ficha que acabou de nascer, um <code>ObjectId</code> de 24 dígitos hexadecimais — os primeiros 8 carregam a data de criação.</p>
+
+<pre class="term">$ mongosh loja
+loja&gt; db.contatos.insertOne({ nome: "Ana Souza", email: "ana@notebook", telefone: "11 98888-1010", aniversario: "1997-03-14" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076c84b21925724189b03d')
+}</pre>
+
+<p>Agora a segunda ficha, a do Bruno, que é fornecedor de camisetas. O comando é o mesmo, mudando só o conteúdo. Na prática, quando você tem várias fichas para escrever de uma vez, existe o <code>insertMany()</code> (aula <a href="insertMany.html">insertMany()</a>), que veremos na versão 2.</p>
+
+<pre class="file" data-file="v1b.js">db.contatos.insertOne({
+  nome: "Bruno Lima",
+  email: "bruno.lima@exemplo.com",
+  telefone: "21 97777-2020",
+  aniversario: "1989-11-02"
+})</pre>
+
+<hr>
+
+<h2>4. Versão 1 funcionando: procurar, contar e o primeiro defeito</h2>
+
+<p>Guardar sem achar não serve. Para ler, você usa o <code>find()</code> com uma <strong>projeção</strong> — o segundo objeto, que diz quais campos voltam. Sem a projeção, cada ficha volta inteira, com o <code>_id</code> e tudo; numa agenda com 2.000 contatos isso é muita linha na tela. Aqui pedimos só <code>nome</code> e <code>telefone</code>, e desligamos o <code>_id</code> com <code>_id: 0</code>. O <code>1</code> significa "mostre", o <code>0</code> significa "esconda"; misturar os dois sentidos no mesmo objeto é erro (aula <a href="projecao.html">Projeção</a>).</p>
+
+<pre class="term">loja&gt; db.contatos.find({}, { nome: 1, telefone: 1, _id: 0 })
+[
+  { nome: 'Ana Souza', telefone: '11 98888-1010' },
+  { nome: 'Bruno Lima', telefone: '21 97777-2020' }
+]
+loja&gt; db.contatos.countDocuments()
+2</pre>
+
+<p>Duas fichas, duas linhas, na ordem em que foram gravadas. Essa ordem tem nome — <strong>ordem natural</strong> — e não é uma promessa: nada garante que ela continue assim depois de uma remoção ou de uma atualização. Se a ordem importa, diga qual você quer com <code>.sort({ nome: 1 })</code> (aula <a href="sort.html">sort()</a>). E <code>countDocuments()</code> responde "quantas fichas há na gaveta?" sem trazer nenhuma: é a diferença entre contar as folhas e fotocopiá-las.</p>
+
+<p>Para uma ficha só, existe o <code>findOne()</code>. Ele devolve o documento direto, sem colchetes, ou <code>null</code> quando nada casa. É o que a Ana usa quando alguém liga e ela digita o telefone: quer a ficha, não a lista.</p>
+
+<pre class="file" data-file="v1c.js">db.contatos.findOne({ telefone: "11 98888-1010" })</pre>
+
+<p>Aqui aparece o primeiro defeito da versão 1, e é o mesmo defeito da planilha que travou a Ana. O Bruno vende camisetas e também dá suporte; ele tem dois telefones. A Ana tem dois e-mails, um pessoal e um da loja. Na versão 1, só há duas saídas, e as duas são ruins. A primeira é criar campos numerados: <code>telefone1</code>, <code>telefone2</code>, <code>telefone3</code>. Funciona até o dia em que alguém tem quatro — e aí a ficha não aceita. A segunda é duplicar a ficha: dois documentos para a mesma pessoa, o que estraga qualquer contagem e obriga a Ana a lembrar de atualizar os dois. A versão 2 resolve isso com uma ideia simples: um campo pode guardar uma <strong>lista</strong>.</p>
+
+<div class="trymongosh" data-goal="cmd:insertMany out:Bruno Lima semerro">
+<p class="try-task"><strong>Missão:</strong> a agenda está vazia (a consulta abaixo não acha nada). Use <code>insertMany()</code> para cadastrar a Ana e o Bruno, cada um com <code>nome</code> e <code>telefone</code>, e termine mostrando as duas fichas.</p>
+<pre class="script" data-file="mongosh">db.contatos.find({}, { nome: 1, telefone: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.contatos.deleteMany({});
+db.contatos.insertMany([
+  { nome: "Ana Souza", telefone: "11 98888-1010" },
+  { nome: "Bruno Lima", telefone: "21 97777-2020" }
+]);
+db.contatos.find({}, { nome: 1, telefone: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>5. Versão 2: listas dentro do documento</h2>
+
+<p>Um <strong>array</strong> é um campo que guarda vários valores na ordem em que você escreveu, entre colchetes e separados por vírgula. É a lista de compras grampeada na ficha. Com ele, a ficha da Ana passa a ter <code>emails</code> (dois) e <code>telefones</code> (dois), e ninguém precisa decidir quantos "telefone2" existem. Repare no plural dos nomes: <code>emails</code>, <code>telefones</code>, <code>tags</code>. O plural é um aviso para quem lê o banco depois — e quem lê depois pode ser você, seis meses mais tarde.</p>
+
+<pre class="file" data-file="v2.js">db.contatos.insertMany([
+  { nome: "Ana Souza",
+    emails: ["ana@notebook", "ana.souza@exemplo.com"],
+    telefones: ["11 98888-1010", "11 97777-3030"],
+    tags: ["cliente", "vip"] },
+  { nome: "Bruno Lima",
+    emails: ["bruno.lima@exemplo.com"],
+    telefones: ["21 97777-2020"],
+    tags: ["fornecedor"] },
+  { nome: "Carla Dias",
+    emails: ["carla.dias@exemplo.com"],
+    telefones: ["11 96666-4040"],
+    tags: ["cliente", "arte"] }
+])</pre>
+
+<p>A resposta do <code>insertMany()</code> traz <code>insertedIds</code>, um mapa em que a chave é a posição no array que você enviou. Repare nas aspas simples em volta dos números <code>'0'</code>, <code>'1'</code>, <code>'2'</code>: são chaves de texto, não índices de lista. Se um documento já existir e a inserção parar no meio, esse mapa mostra quantos entraram antes do erro — assunto da aula <a href="insertMany.html">insertMany()</a>, que trata do <code>ordered</code>.</p>
+
+<pre class="term">loja&gt; db.contatos.insertMany([
+...   { nome: "Ana Souza", emails: ["ana@notebook", "ana.souza@exemplo.com"], telefones: ["11 98888-1010", "11 97777-3030"], tags: ["cliente", "vip"] },
+...   { nome: "Bruno Lima", emails: ["bruno.lima@exemplo.com"], telefones: ["21 97777-2020"], tags: ["fornecedor"] },
+...   { nome: "Carla Dias", emails: ["carla.dias@exemplo.com"], telefones: ["11 96666-4040"], tags: ["cliente", "arte"] }
+... ])
+{
+  acknowledged: true,
+  insertedIds: {
+    '0': ObjectId('6b076c0abed522ac6a89b03d'),
+    '1': ObjectId('6b076c0abed522ac6a89b03e'),
+    '2': ObjectId('6b076c0abed522ac6a89b03f')
+  }
+}</pre>
+
+<p>O <code>...</code> no começo das linhas é o <code>mongosh</code> dizendo "continue, ainda não fechei o comando". Ele aparece porque o objeto não terminou: falta um <code>]</code> ou um <code>}</code>. Se você se perder no meio, aperte <kbd>Ctrl</kbd>+<kbd>C</kbd> e comece de novo — nada foi enviado ao servidor enquanto o comando não fecha.</p>
+
+<hr>
+
+<h2>6. Versão 2: procurar dentro da lista</h2>
+
+<p>Aqui vem a parte que surpreende quem vem da planilha. Quando você filtra um campo que é lista, o MongoDB não compara a lista inteira: ele pergunta se <strong>algum item</strong> da lista é igual ao valor. Então <code>{ emails: "carla.dias@exemplo.com" }</code> acha a Carla mesmo que o campo dela seja um array de um item só. E <code>{ tags: "vip" }</code> acha a Ana, que tem duas tags. É o comportamento de "contém", e é o que você quer numa agenda.</p>
+
+<pre class="term">loja&gt; db.contatos.find({ emails: "carla.dias@exemplo.com" }, { nome: 1, _id: 0 })
+[ { nome: 'Carla Dias' } ]
+loja&gt; db.contatos.find({ emails: { $in: ["ana@notebook", "naoexiste@exemplo.com"] } }, { nome: 1, _id: 0 })
+[ { nome: 'Ana Souza' } ]
+loja&gt; db.contatos.find({ tags: "vip" }, { nome: 1, tags: 1, _id: 0 })
+[ { nome: 'Ana Souza', tags: [ 'cliente', 'vip' ] } ]</pre>
+
+<p>O <code>$in</code> serve para testar <strong>vários valores de uma vez</strong>, e basta um casar. É a diferença entre "quero a ficha da Carla" e "quero as fichas de qualquer pessoa desta lista de e-mails", que é o que a Ana faz quando exporta os e-mails de uma campanha. O custo é que <code>$in</code> com uma lista enorme fica lento se não houver índice; com três ou quatro valores, é indistinguível.</p>
+
+<p>Note que a Carla não aparece no segundo resultado, e isso é um acerto, não uma falha: o e-mail dela não está na lista procurada. Note também que o campo <code>tags</code> volta inteiro, com as duas etiquetas, mesmo tendo casado por uma só. Casar não é recortar.</p>
+
+<p>Falta o caso que a igualdade simples não resolve. A Ana quer "quem tem um telefone com rótulo <em>recado</em>", mas na versão 3 o telefone será um objeto com <code>rotulo</code> e <code>numero</code>. Aí não basta olhar um item: é preciso olhar duas condições <strong>no mesmo item</strong>. Isso é o <code>$elemMatch</code>, que aparece na seção 10.</p>
+
+<hr>
+
+<h2>7. Versão 2: impedir e-mail repetido com um índice único</h2>
+
+<p>Nada até aqui impede a Ana de cadastrar a mesma pessoa duas vezes. Quem impede é o banco, e o instrumento é o <strong>índice único</strong>. Um índice é a lista alfabética no fim de um livro: em vez de folhear 300 páginas procurando "e-mail", você vai direto ao ponto. O índice guarda uma cópia ordenada do campo, e é por isso que ele <strong>ocupa espaço em disco</strong> e deixa toda escrita um pouco mais lenta — cada inserção precisa atualizar também a lista. Em troca, a leitura que usa esse campo fica muito mais rápida, e a duplicata passa a ser impossível.</p>
+
+<pre class="file" data-file="indice.js">db.contatos.createIndex({ emails: 1 }, { unique: true })</pre>
+
+<dl class="anatomy">
+  <dt>db.contatos</dt><dd>a coleção onde o índice será criado. Índice é por coleção, não por banco.</dd>
+  <dt>.createIndex(</dt><dd>o método que cria o índice. Se já existir um com o mesmo desenho, ele não faz nada e devolve o nome.</dd>
+  <dt>{ emails: 1 }</dt><dd>o campo indexado e o sentido: <code>1</code> crescente. Como <code>emails</code> é uma lista, o índice vira <em>multikey</em>: uma entrada para cada e-mail de cada ficha.</dd>
+  <dt>{ unique: true }</dt><dd>a regra extra: dois documentos não podem ter o mesmo e-mail. Sem isso, o índice só acelera.</dd>
+  <dt>)</dt><dd>fecha a chamada. A resposta é o nome do índice: <code>emails_1</code>.</dd>
+</dl>
+
+<pre class="term">loja&gt; db.contatos.createIndex({ emails: 1 }, { unique: true })
+emails_1
+loja&gt; db.contatos.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { emails: 1 }, name: 'emails_1', unique: true }
+]</pre>
+
+<p>São dois índices: o <code>_id_</code>, que nasce com toda coleção e você não escolhe, e o <code>emails_1</code>, que você acabou de criar. O <code>v: 2</code> é a versão do formato do índice, um detalhe interno: ignore. O nome <code>emails_1</code> segue a regra campo + sentido, e é esse nome que aparece na mensagem de erro de duplicata — por isso vale saber lê-lo.</p>
+
+<p>Um aviso que custa caro: índice único em campo que <strong>falta</strong> em alguns documentos não funciona como você espera. Documento sem o campo conta como <code>null</code>, e dois <code>null</code> são duplicata. Na seção 12 você vê a mensagem real desse tropeço e a saída com <code>sparse: true</code>.</p>
+
+<hr>
+
+<h2>8. Versão 2: acrescentar, tirar e não repetir</h2>
+
+<p>Atualizar uma lista tem três operadores, e a diferença entre eles é o que evita dor de cabeça. O <code>$push</code> <strong>acrescenta</strong> um item ao fim, sempre, mesmo que já exista. O <code>$addToSet</code> acrescenta <strong>só se ainda não estiver lá</strong> — o nome diz "adicionar ao conjunto", e conjunto não tem repetido. O <code>$pull</code> <strong>remove</strong> todas as ocorrências do valor. Nenhum dos três pede que você leia a lista antes: o servidor faz isso numa operação só.</p>
+
+<pre class="file" data-file="lista.js">db.contatos.updateOne(
+  { nome: "Ana Souza" },
+  { $push: { telefones: "11 95555-5050" } }
+)</pre>
+
+<pre class="term">loja&gt; db.contatos.updateOne({ nome: "Ana Souza" }, { $push: { telefones: "11 95555-5050" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja&gt; db.contatos.find({ nome: "Ana Souza" }, { telefones: 1, _id: 0 })
+[
+  { telefones: [ '11 98888-1010', '11 97777-3030', '11 95555-5050' ] }
+]
+loja&gt; db.contatos.updateOne({ nome: "Ana Souza" }, { $addToSet: { tags: "cliente" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 0,
+  upsertedCount: 0
+}
+loja&gt; db.contatos.find({ nome: "Ana Souza" }, { tags: 1, _id: 0 })
+[ { tags: [ 'cliente', 'vip' ] } ]</pre>
+
+<p>Leia os dois resultados de <code>updateOne()</code> com atenção, porque é aqui que quase todo mundo se confunde. O primeiro diz <code>matchedCount: 1, modifiedCount: 1</code>: achou uma ficha e mudou uma. O segundo diz <code>matchedCount: 1, modifiedCount: 0</code>: achou a ficha, mas <strong>não mudou nada</strong>, porque "cliente" já estava na lista de tags. Não é erro. O comando deu certo; o dado é que já estava como devia. Quem olha só o <code>modifiedCount</code> e conclui "falhou" acaba duplicando dados para "consertar" o que estava certo.</p>
+
+<p>O <code>$pull</code> é o oposto e é o que a Ana usa quando um telefone é desligado:</p>
+
+<pre class="file" data-file="remove.js">db.contatos.updateOne({ nome: "Ana Souza" }, { $pull: { telefones: "11 97777-3030" } })</pre>
+
+<p>O custo dessa simplicidade: <code>$push</code> repetido sem critério enche a lista de lixo. Se a origem do dado pode mandar o mesmo telefone duas vezes (uma importação, por exemplo), use <code>$addToSet</code> e durma tranquila. E cuidado com <code>$push</code> em campo que não é lista — é o erro 3 da seção 12.</p>
+
+<div class="trymongosh" data-goal="cmd:\$push out:11 97777-3030 semerro">
+<p class="try-task"><strong>Missão:</strong> a Ana ganhou a linha nova <code>11 95555-5050</code>. Acrescente esse número <strong>sem apagar os dois que já estão na lista</strong> e termine mostrando os telefones dela.</p>
+<pre class="script" data-file="mongosh">db.contatos.deleteMany({});
+db.contatos.insertOne({ nome: "Ana Souza", telefones: ["11 98888-1010", "11 97777-3030"] });
+db.contatos.updateOne({ nome: "Ana Souza" }, { $set: { telefones: ["11 95555-5050"] } });
+db.contatos.find({ nome: "Ana Souza" }, { telefones: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.contatos.deleteMany({});
+db.contatos.insertOne({ nome: "Ana Souza", telefones: ["11 98888-1010", "11 97777-3030"] });
+db.contatos.updateOne({ nome: "Ana Souza" }, { $push: { telefones: "11 95555-5050" } });
+db.contatos.find({ nome: "Ana Souza" }, { telefones: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>9. Versão 3: endereço aninhado e histórico de conversas</h2>
+
+<p>Na versão 2, o endereço viraria <code>rua</code>, <code>cidade</code>, <code>uf</code>, <code>cep</code> — quatro campos soltos no meio da ficha, ao lado de <code>nome</code> e <code>tags</code>. Funciona, mas perde uma informação: esses quatro campos andam <strong>juntos</strong>. Um documento dentro de outro diz isso sem precisar de comentário. É o mesmo que grampear a ficha de endereço na ficha do contato em vez de colar os dados dela na ficha principal.</p>
+
+<pre class="file" data-file="v3.js">db.contatos.insertMany([
+  { nome: "Ana Souza",
+    emails: ["ana@notebook"],
+    telefones: [ { rotulo: "celular", numero: "11 98888-1010" },
+                 { rotulo: "recado",  numero: "11 97777-3030" } ],
+    endereco: { rua: "Rua das Acácias, 42", cidade: "São Paulo", uf: "SP" },
+    tags: ["cliente", "vip"],
+    historico: [ { data: ISODate("2024-03-02T10:15:00Z"),
+                   canal: "whatsapp",
+                   assunto: "pedido de camiseta branca" } ] },
+  { nome: "Bruno Lima",
+    emails: ["bruno.lima@exemplo.com"],
+    telefones: [ { rotulo: "celular", numero: "21 97777-2020" } ],
+    endereco: { rua: "Av. Atlântica, 500", cidade: "Rio de Janeiro", uf: "RJ" },
+    tags: ["fornecedor"],
+    historico: [] },
+  { nome: "Carla Dias",
+    emails: ["carla.dias@exemplo.com"],
+    telefones: [ { rotulo: "celular", numero: "11 96666-4040" } ],
+    endereco: { rua: "Rua das Palmeiras, 8", cidade: "São Paulo", uf: "SP" },
+    tags: ["cliente", "arte"],
+    historico: [ { data: ISODate("2024-04-18T09:00:00Z"),
+                   canal: "email",
+                   assunto: "orçamento de 30 camisetas" } ] }
+])</pre>
+
+<p>Agora o telefone também virou documento, com <code>rotulo</code> e <code>numero</code>. Isso resolve um problema que a versão 2 tinha: uma lista de telefones soltos não diz qual é o celular e qual é o recado. Com o rótulo, diz. O custo é que procurar por número passa a exigir o caminho completo (<code>telefones.numero</code>), e comparar dois campos do mesmo item exige <code>$elemMatch</code>.</p>
+
+<p>O <code>historico</code> é a decisão mais perigosa da página. Guardar as conversas dentro do contato deixa a leitura rápida: uma consulta traz a ficha e a vida inteira da pessoa. Mas esse array <strong>cresce para sempre</strong>. Um documento do MongoDB tem limite de 16 MB; com o histórico dentro dele, uma cliente antiga e falante vai empurrando o documento para esse teto, e cada atualização reescreve o documento inteiro. A regra: se o histórico é curto e sempre lido junto, embuta; se cresce sem parar, crie uma coleção <code>interacoes</code> com <code>contatoId</code> e guarde lá (aula <a href="embed-vs-ref.html">Embutir × Referenciar</a>). Para uma lojinha de camisetas, embutir é razoável — mas você precisa saber que escolheu isso.</p>
+
+<pre class="term">loja&gt; db.contatos.findOne({ nome: "Ana Souza" }, { _id: 0, nome: 1, endereco: 1, telefones: 1 })
+{
+  nome: 'Ana Souza',
+  telefones: [
+    { rotulo: 'celular', numero: '11 98888-1010' },
+    { rotulo: 'recado', numero: '11 97777-3030' }
+  ],
+  endereco: { rua: 'Rua das Acácias, 42', cidade: 'São Paulo', uf: 'SP' }
+}</pre>
+
+<p>Repare na ordem: o <code>mongosh</code> mostrou <code>telefones</code> antes de <code>endereco</code>, embora no código o endereço viesse primeiro. Documentos guardam os campos na ordem em que foram escritos, mas você <strong>não deve contar com isso</strong>: projeções, atualizações e versões do servidor podem reorganizar. Quem lê usa o nome do campo, não a posição.</p>
+
+<hr>
+
+<h2>10. Versão 3: as consultas que a Ana faz de verdade</h2>
+
+<p>Para falar com um campo que está dentro de outro, use a <strong>notação de ponto</strong> — e ela vai entre aspas, porque o JavaScript não aceita ponto no meio de um nome de chave. <code>"endereco.cidade"</code> significa "dentro do campo <code>endereco</code>, o campo <code>cidade</code>". Sem as aspas, o <code>mongosh</code> tenta interpretar <code>endereco.cidade</code> como uma conta e reclama.</p>
+
+<pre class="term">loja&gt; db.contatos.find({ "endereco.cidade": "São Paulo" }, { nome: 1, "endereco.cidade": 1, _id: 0 }).sort({ nome: 1 })
+[
+  { nome: 'Ana Souza', endereco: { cidade: 'São Paulo' } },
+  { nome: 'Carla Dias', endereco: { cidade: 'São Paulo' } }
+]
+loja&gt; db.contatos.find({ telefones: { $elemMatch: { rotulo: "recado" } } }, { nome: 1, _id: 0 })
+[ { nome: 'Ana Souza' } ]
+loja&gt; db.contatos.find({ tags: { $all: ["cliente", "vip"] } }, { nome: 1, _id: 0 })
+[ { nome: 'Ana Souza' } ]</pre>
+
+<p>Três consultas, três ideias. A primeira mostra que o caminho dentro da projeção funciona igual ao do filtro: pedir <code>"endereco.cidade": 1</code> traz o objeto <code>endereco</code> só com a cidade. A segunda é o <code>$elemMatch</code>: ele exige que <strong>as duas condições caiam no mesmo item</strong> da lista. Se você escrevesse <code>{ "telefones.rotulo": "recado", "telefones.numero": "11 96666-4040" }</code>, o MongoDB aceitaria — mas casaria mesmo que o rótulo estivesse num item e o número em outro. Com <code>$elemMatch</code> não: rótulo e número precisam ser do mesmo objeto. A terceira é o <code>$all</code>: "tem todas estas tags". Enquanto <code>{ tags: ["cliente", "vip"] }</code> pergunta "a lista é exatamente esta?", <code>$all</code> pergunta "estas estão presentes?", aceitando outras junto.</p>
+
+<p>E o erro que não dá mensagem: filtrar o documento aninhado <strong>inteiro</strong>.</p>
+
+<pre class="term">loja&gt; db.contatos.find({ endereco: { cidade: "São Paulo" } }, { nome: 1, _id: 0 })
+
+loja&gt; </pre>
+
+<p>A linha em branco é a resposta: nenhum documento. Quando o valor do filtro é um objeto, o MongoDB compara o objeto <strong>campo por campo, na ordem, com igualdade exata</strong>. O endereço da Ana tem <code>rua</code> e <code>uf</code> além da cidade, então nunca será igual a <code>{ cidade: "São Paulo" }</code>. Não é bug: é igualdade de documento, e vale também dentro de listas. Use a notação de ponto e o problema desaparece.</p>
+
+<div class="trymongosh" data-goal="out:Rua das Palmeiras, 8 cmd:endereco\.rua">
+<p class="try-task"><strong>Missão:</strong> mostre o nome e a <strong>rua</strong> de cada contato que mora em São Paulo. Hoje a consulta traz só o nome; a saída precisa ter a rua também.</p>
+<pre class="script" data-file="mongosh">db.contatos.deleteMany({});
+db.contatos.insertMany([
+  { nome: "Ana Souza", endereco: { rua: "Rua das Acácias, 42", cidade: "São Paulo" } },
+  { nome: "Carla Dias", endereco: { rua: "Rua das Palmeiras, 8", cidade: "São Paulo" } }
+]);
+db.contatos.find({ "endereco.cidade": "São Paulo" }, { nome: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.contatos.deleteMany({});
+db.contatos.insertMany([
+  { nome: "Ana Souza", endereco: { rua: "Rua das Acácias, 42", cidade: "São Paulo" } },
+  { nome: "Carla Dias", endereco: { rua: "Rua das Palmeiras, 8", cidade: "São Paulo" } }
+]);
+db.contatos.find({ "endereco.cidade": "São Paulo" }, { nome: 1, "endereco.rua": 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>11. O relatório do mês: agrupando com <code>aggregate()</code></h2>
+
+<p>As consultas acima devolvem fichas. O relatório que a Ana leva para a reunião devolve <strong>números</strong>: quantos contatos por cidade e quantos por etiqueta. Para isso existe o <code>aggregate()</code>, que é uma esteira de etapas: cada etapa recebe os documentos da anterior, transforma e passa adiante. Duas etapas resolvem este relatório — <code>$group</code>, que agrupa e conta, e <code>$sort</code>, que ordena o resultado.</p>
+
+<pre class="file" data-file="relatorio.js">db.contatos.aggregate([
+  { $group: { _id: "$endereco.cidade", total: { $sum: 1 } } },
+  { $sort: { total: -1, _id: 1 } }
+])</pre>
+
+<pre class="term">loja&gt; db.contatos.aggregate([ { $group: { _id: "$endereco.cidade", total: { $sum: 1 } } }, { $sort: { total: -1, _id: 1 } } ])
+[ { _id: 'São Paulo', total: 2 }, { _id: 'Rio de Janeiro', total: 1 } ]</pre>
+
+<p>O <code>"$endereco.cidade"</code>, com cifrão na frente, quer dizer "o valor deste campo em cada documento". Sem o cifrão, o MongoDB entenderia a palavra "endereco.cidade" como um texto fixo e todas as fichas cairiam no mesmo grupo. O <code>{ $sum: 1 }</code> soma 1 por documento, ou seja, conta. O <code>_id</code> do resultado é a chave do agrupamento — aqui, a cidade. Não confunda com o <code>_id</code> do documento: é o mesmo nome, com outro papel.</p>
+
+<p>Para as etiquetas é preciso mais uma etapa. Como <code>tags</code> é uma lista, agrupar por ela agruparia pela lista inteira ("cliente, vip" seria um grupo diferente de "cliente, arte"). O <code>$unwind</code> desmonta a lista: um documento com duas tags vira dois documentos, cada um com uma tag. Depois disso, o <code>$group</code> conta direito.</p>
+
+<pre class="file" data-file="tags.js">db.contatos.aggregate([
+  { $unwind: "$tags" },
+  { $group: { _id: "$tags", total: { $sum: 1 } } },
+  { $sort: { _id: 1 } }
+])</pre>
+
+<pre class="term">loja&gt; db.contatos.aggregate([ { $unwind: "$tags" }, { $group: { _id: "$tags", total: { $sum: 1 } } }, { $sort: { _id: 1 } } ])
+[
+  { _id: 'arte', total: 1 },
+  { _id: 'cliente', total: 2 },
+  { _id: 'fornecedor', total: 1 },
+  { _id: 'vip', total: 1 }
+]</pre>
+
+<p>A conta fecha: Carla tem "cliente" e "arte", Ana tem "cliente" e "vip", Bruno tem "fornecedor". São quatro etiquetas distintas e cinco ocorrências. O custo do <code>aggregate()</code> é que ele <strong>lê e transforma</strong>; numa coleção pequena é instantâneo, numa grande ele precisa de índice na etapa de <code>$match</code> para não varrer tudo. Regra prática: filtre cedo com <code>$match</code>, agrupe depois. A esteira completa está em <a href="aggregate.html">O Pipeline de Agregação</a>.</p>
+
+<hr>
+
+<h2>12. Quando dá errado</h2>
+
+<p>Os quatro erros abaixo são reais, colhidos no laboratório. As mensagens do MongoDB saem em inglês; a tradução e a explicação são minhas.</p>
+
+<div class="cenario">
+<strong>Erro 1 — o sinal de igual no filtro</strong>
+<p>Quem vem da planilha escreve <code>=</code> para comparar. Dentro de um objeto JavaScript, isso é atribuição, não comparação.</p>
+<pre class="file" data-file="errado1.js">db.contatos.find({ nome = "Ana Souza" });</pre>
+<pre class="out">Uncaught:
+SyntaxError: Invalid shorthand property initializer. (1:24)
+
+&gt; 1 | db.contatos.find({ nome = "Ana Souza" });
+    |                         ^
+  2 |</pre>
+<p>"Invalid shorthand property initializer" quer dizer "inicializador de propriedade abreviada inválido". O acento circunflexo aponta a coluna 24: exatamente o <code>=</code>. Como o erro é de sintaxe, nada foi enviado ao servidor — o próprio <code>mongosh</code> recusou. A correção é trocar por dois-pontos: <code>{ nome: "Ana Souza" }</code>. Sem o ponto e vírgula no fim, o shell mostraria <code>...</code> e ficaria esperando: ele acha que o objeto ainda não terminou.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o e-mail que já existe</strong>
+<p>Com o índice único da seção 7, cadastrar duas vezes o mesmo e-mail é barrado pelo servidor:</p>
+<pre class="file" data-file="errado2.js">db.contatos.insertOne({ nome: "Diego Alves", emails: ["ana@notebook"], telefones: [] })</pre>
+<pre class="out">Uncaught MongoServerError: E11000 duplicate key error collection: loja.contatos index: emails_1 dup key: { emails: "ana@notebook" }</pre>
+<p>Leia a mensagem em pedaços: <code>E11000</code> é o código de chave duplicada; <code>collection: loja.contatos</code> diz onde; <code>index: emails_1</code> diz qual índice foi violado (o nome que o <code>createIndex</code> devolveu); <code>dup key</code> mostra o valor repetido. A correção não é "tentar de novo": é procurar antes com <code>findOne({ emails: "ana@notebook" })</code> ou usar <code>updateOne(…, …, { upsert: true })</code>, que atualiza se existir e insere se não existir.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$push</code> em campo que é texto</strong>
+<p><code>$push</code> só trabalha com lista. Se o campo guarda uma string, o servidor recusa a operação inteira, sem mexer no documento:</p>
+<pre class="file" data-file="errado3.js">db.contatos.updateOne({ nome: "Carla Dias" }, { $push: { nome: "Carla" } })</pre>
+<pre class="out">Uncaught MongoServerError: The field 'nome' must be an array but is of type string in document {_id: ObjectId('6b076c1950324c78f489b03f')}</pre>
+<p>"The field 'nome' must be an array but is of type string" = "o campo nome tem de ser uma lista, mas é do tipo texto". Repare que o erro mostra o <code>_id</code> do documento que ele tentou mudar. Duas correções possíveis: usar <code>$set</code> para trocar o texto, ou criar um campo novo que seja lista, como <code>apelidos: ["Carla"]</code>. Não existe conversão automática de texto em lista.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — índice único em campo que falta nos documentos</strong>
+<p>Este é o mais traiçoeiro, e acontece na ordem errada: criar o índice único <em>antes</em> de os documentos terem o campo.</p>
+<pre class="file" data-file="errado4.js">db.contatos.createIndex({ emails: 1 }, { unique: true })</pre>
+<pre class="out">Uncaught MongoServerError[DuplicateKey]: Index build failed: 0bb555fe-89dd-41ce-8259-83cba3237e82: Collection loja.contatos ( 0d7c08b3-2da1-4c06-9def-54a19dd6a905 ) :: caused by :: E11000 duplicate key error collection: loja.contatos index: emails_1 dup key: { emails: null }</pre>
+<p>"Index build failed" = "a construção do índice falhou". Os dois códigos compridos são identificadores internos da operação; o que importa vem depois de <code>caused by</code>: <code>dup key: { emails: null }</code>. Os documentos antigos não têm o campo <code>emails</code>, e para o índice campo ausente vale <code>null</code> — dois <code>null</code> são duplicata. A saída é declarar o índice como <code>sparse</code>, que ignora documentos sem o campo:</p>
+<pre class="file" data-file="certo4.js">db.contatos.createIndex({ emails: 1 }, { unique: true, sparse: true })</pre>
+<p>Com isso o índice é criado (a resposta é <code>emails_1</code>). O custo do <code>sparse</code>: ele só serve para consultas que filtram por <code>emails</code>, e documentos sem o campo ficam fora dele — ou seja, você não pode mais usar esse índice para achar "quem não tem e-mail".</p>
+</div>
+
+<hr>
+
+<h2>13. Qual versão usar (e o custo de cada uma)</h2>
+
+<p>As três versões convivem no mesmo banco: a v1 vira um caso particular da v2, que vira um caso particular da v3. Na prática você escolhe pela <strong>pergunta</strong> que o sistema precisa responder, não pela elegância.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Versão</th><th>O que ganha</th><th>O que custa</th><th>Use quando</th></tr>
+<tr><td><strong>v1</strong> — um valor por campo</td><td>simples de ler e de explicar; cabe numa linha de planilha</td><td>não aceita dois telefones; obriga campo numerado ou ficha duplicada</td><td>o dado é único por natureza, como CPF ou data de nascimento</td></tr>
+<tr><td><strong>v2</strong> — listas</td><td>vários e-mails, telefones e tags sem inventar campos</td><td>não diz qual telefone é qual; indexar lista é mais caro (multikey)</td><td>vários valores do mesmo tipo, sem rótulo</td></tr>
+<tr><td><strong>v3</strong> — aninhado + histórico</td><td>agrupa o que anda junto; guarda histórico curto</td><td>consulta exige caminho com ponto; histórico grande chega aos 16 MB</td><td>o dado interno é sempre lido com o pai</td></tr>
+</table>
+</div>
+
+<p>Uma armadilha comum: achar que "quanto mais aninhado, mais moderno". Não é. Cada nível a mais é um caminho a mais para escrever nas consultas e um lugar a mais para o dado divergir. Aninhe quando os campos formam uma <strong>unidade</strong> (rua, cidade e uf são um endereço) e quando a lista é <strong>pequena e limitada</strong> (dois ou três telefones). Fora disso, coleção separada.</p>
+
+<hr>
+
+<h2>14. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th><th>Detalhe que morde</th></tr>
+<tr><td><code>db.contatos.insertOne({…})</code></td><td>insere uma ficha</td><td>devolve <code>insertedId</code>; o documento não pode passar de 16 MB</td></tr>
+<tr><td><code>db.contatos.insertMany([…])</code></td><td>insere várias fichas</td><td>para no primeiro erro, a menos que use <code>{ ordered: false }</code></td></tr>
+<tr><td><code>db.contatos.find(filtro, projeção)</code></td><td>devolve a lista de fichas que casam</td><td>sem <code>sort</code>, a ordem não é garantida</td></tr>
+<tr><td><code>db.contatos.findOne(filtro)</code></td><td>devolve uma ficha ou <code>null</code></td><td><code>null</code> não é erro: é "não achei"</td></tr>
+<tr><td><code>db.contatos.countDocuments(filtro)</code></td><td>conta sem trazer os documentos</td><td><code>count()</code> é obsoleto; use este</td></tr>
+<tr><td><code>db.contatos.updateOne(filtro, update)</code></td><td>muda a primeira ficha que casar</td><td><code>modifiedCount: 0</code> quer dizer "já estava assim"</td></tr>
+<tr><td><code>db.contatos.createIndex(chave, opções)</code></td><td>cria o índice que acelera e/ou restringe</td><td><code>unique</code> + campo ausente = erro de <code>null</code></td></tr>
+<tr><td><code>db.contatos.getIndexes()</code></td><td>lista os índices da coleção</td><td>o <code>_id_</code> sempre aparece</td></tr>
+<tr><td><code>db.contatos.aggregate([…])</code></td><td>passa os documentos por etapas</td><td>cada etapa recebe o resultado da anterior</td></tr>
+<tr><td><code>db.contatos.drop()</code></td><td>apaga a coleção inteira, com índices</td><td>devolve <code>true</code> ou <code>false</code>, não um documento</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Operador</th><th>O que faz na lista</th><th>Exemplo com <code>telefones</code></th></tr>
+<tr><td>igualdade</td><td>casa se <strong>algum item</strong> for igual</td><td><code>{ telefones: "11 98888-1010" }</code></td></tr>
+<tr><td><code>$in</code></td><td>casa se algum item estiver na lista dada</td><td><code>{ telefones: { $in: ["11 98888-1010", "21 97777-2020"] } }</code></td></tr>
+<tr><td><code>$all</code></td><td>casa se <strong>todos</strong> os valores estiverem presentes</td><td><code>{ tags: { $all: ["cliente", "vip"] } }</code></td></tr>
+<tr><td><code>$elemMatch</code></td><td>casa se as condições caírem no <strong>mesmo item</strong></td><td><code>{ telefones: { $elemMatch: { rotulo: "recado" } } }</code></td></tr>
+<tr><td><code>$size</code></td><td>casa pela quantidade de itens</td><td><code>{ telefones: { $size: 2 } }</code></td></tr>
+<tr><td><code>$push</code></td><td>acrescenta, mesmo repetido</td><td><code>{ $push: { telefones: "11 95555-5050" } }</code></td></tr>
+<tr><td><code>$addToSet</code></td><td>acrescenta só se não existir</td><td><code>{ $addToSet: { tags: "cliente" } }</code></td></tr>
+<tr><td><code>$pull</code></td><td>remove todas as ocorrências do valor</td><td><code>{ $pull: { telefones: "11 97777-3030" } }</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Por que o telefone é guardado como texto (<code>"11 98888-1010"</code>) e não como número?</p><label><input type="radio" name="q1"> porque o MongoDB não aceita números</label><label><input type="radio" name="q1"> para não perder zero à esquerda, espaços e <code>+55</code>, e poder guardar ramal</label><label><input type="radio" name="q1"> porque texto ocupa menos espaço em disco</label><label><input type="radio" name="q1"> para poder somar dois telefones</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que <code>db.contatos.updateOne({ nome: "Ana Souza" }, { $addToSet: { tags: "cliente" } })</code> faz quando "cliente" já está na lista?</p><label><input type="radio" name="q1"> duplica a tag, ficando com duas iguais</label><label><input type="radio" name="q1"> dá erro de chave duplicada</label><label><input type="radio" name="q1"> não muda nada e responde <code>modifiedCount: 0</code></label><label><input type="radio" name="q1"> apaga a tag e insere de novo</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual filtro acha os contatos que moram em São Paulo, sabendo que a cidade está dentro de <code>endereco</code>?</p><label><input type="radio" name="q1"> <code>{ "endereco.cidade": "São Paulo" }</code></label><label><input type="radio" name="q1"> <code>{ endereco: { cidade: "São Paulo" } }</code></label><label><input type="radio" name="q1"> <code>{ endereco.cidade: "São Paulo" }</code></label><label><input type="radio" name="q1"> <code>{ "endereco": "São Paulo" }</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.contatos.<input data-answer="createIndex">({ emails: 1 }, { unique: true })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>A gaveta é a <strong>coleção</strong> <code>contatos</code>; a ficha é o <strong>documento</strong>, com pares <code>campo: valor</code>.</li>
+  <li>A v1 guarda um valor por campo e já nasce com o defeito de não aceitar dois telefones.</li>
+  <li>A v2 usa <strong>listas</strong>: filtrar por um campo lista casa se <strong>algum item</strong> for igual ao valor.</li>
+  <li><code>$in</code> testa vários valores; <code>$all</code> exige todos; <code>$elemMatch</code> exige que as condições sejam do <strong>mesmo item</strong>.</li>
+  <li>O <strong>índice único</strong> impede e-mail repetido, acelera a busca e cobra espaço em disco e escrita mais lenta.</li>
+  <li><code>$push</code> acrescenta sempre; <code>$addToSet</code> evita repetido; <code>$pull</code> remove. <code>modifiedCount: 0</code> não é falha.</li>
+  <li>A v3 embute <code>endereco</code> e <code>historico</code>; embutir só vale para o que é lido junto e não cresce sem limite.</li>
+  <li>Campo aninhado se consulta com <strong>ponto e aspas</strong>: <code>"endereco.cidade"</code>. Filtrar o objeto inteiro exige igualdade exata e quase nunca casa.</li>
+  <li><code>aggregate()</code> é esteira de etapas: <code>$group</code> conta, <code>$unwind</code> desmonta listas, <code>$sort</code> ordena o resultado.</li>
+  <li>As mensagens de erro vêm em inglês; leia o código (<code>E11000</code>), o índice e o valor repetido antes de tentar de novo.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

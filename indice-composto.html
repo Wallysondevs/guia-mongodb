@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Índice Composto — dois campos, uma lista | Guia MongoDB</title>
+<meta name="description" content="Índice composto no MongoDB: createIndex com dois campos, a regra do prefixo, por que a ordem importa, ordenar sem SORT, a regra ESR e a consulta coberta, com saídas reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Índice Composto</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já tem um índice em <code>cidade</code> e outro em <code>idade</code>, e mesmo assim a consulta "clientes de São Paulo, do mais velho para o mais novo" continua lenta. O motivo é simples: essa pergunta usa os <strong>dois campos juntos</strong>, e nenhum dos índices sozinhos responde às duas coisas. Um índice composto é uma lista ordenada por <strong>mais de um campo</strong> ao mesmo tempo — primeiro por cidade e, dentro de cada cidade, por idade. Nesta aula você cria o seu, entende a <strong>regra do prefixo</strong> (a que faz todo mundo achar que índice "não funciona") e vê com números reais quando a ordenação sai de graça.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um índice composto, com a analogia da lista telefônica por bairro e rua.</li>
+  <li>A anatomia de <code>createIndex({ status: 1, cliente: 1 })</code> e o nome que nasce.</li>
+  <li>A <strong>regra do prefixo</strong>: um índice composto atende o primeiro campo, e o segundo só junto com o primeiro.</li>
+  <li>Como ler <code>indexBounds</code> e ver o que o banco usou de cada campo.</li>
+  <li>Por que a ordem dos campos muda o índice — e muda a consulta que ele atende.</li>
+  <li>Ordenar (<code>sort</code>) sem trabalho extra quando o índice já está na ordem.</li>
+  <li>A regra prática <strong>ESR</strong>: igualdade, ordenação, faixa.</li>
+  <li>O que é uma <strong>consulta coberta</strong> (<code>PROJECTION_COVERED</code>).</li>
+  <li>O custo: quando um composto substitui dois índices simples e quando só ocupa espaço.</li>
+  <li>Os três cenários de erro: varredura por falta de prefixo, <code>SORT</code> teimoso e <code>hint</code> para índice inexistente.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong> de verdade, no banco <code>loja</code> da máquina fictícia da Ana (<code>ana@notebook</code>). A coleção <code>eventos</code> desta aula é a mesma da aula <a href="indices.html">O que é um Índice</a>: 2.000 documentos com <code>codigo</code> de 1 a 2000 e <code>tipo</code> valendo <code>"compra"</code> ou <code>"visita"</code>.</p>
+
+<hr>
+
+<h2>1. A ideia: a lista telefônica por bairro e rua</h2>
+
+<p>A lista telefônica de uma cidade pequena não é uma lista de nomes: é uma lista de <strong>bairros</strong> e, dentro de cada bairro, das <strong>ruas</strong> em ordem, e, dentro de cada rua, dos moradores. Quando você pede "quem mora na rua das Acácias, no Centro?", o atendente vai direto: procura "Centro", depois "rua das Acácias", e pronto. Ele nunca precisa olhar os outros bairros.</p>
+
+<p>Repare no que essa organização tem de especial: a segunda informação (rua) só ajuda <strong>depois</strong> que a primeira (bairro) foi fixada. Se você chegasse e dissesse apenas "quem mora na rua das Acácias?", sem dizer o bairro, a lista por bairro não ajudaria muito — a mesma rua pode existir em vários bairros, e o atendente teria que folhear todos. É exatamente essa a <strong>regra do prefixo</strong> que você vai ver na seção 4: o índice composto é útil a partir do primeiro campo, e o segundo só entra em cena quando o primeiro está definido.</p>
+
+<p>No MongoDB é igual. <code>{ status: 1, cliente: 1 }</code> cria uma lista ordenada por <strong>status</strong> e, dentro de cada status, por <strong>cliente</strong>. Ela responde muito bem a "pedidos pendentes do Bruno", bem a "pedidos pendentes", e mal a "pedidos do Bruno" — porque essa pergunta não começa pelo primeiro campo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na lista telefônica</th><th>No MongoDB</th></tr>
+<tr><td>O bairro, primeiro nível</td><td><code>status</code>, o primeiro campo do índice</td></tr>
+<tr><td>A rua, dentro do bairro</td><td><code>cliente</code>, o segundo campo</td></tr>
+<tr><td>"Centro, rua das Acácias"</td><td><code>{ status: "pendente", cliente: "Bruno" }</code></td></tr>
+<tr><td>"Todos os bairros, rua das Acácias"</td><td>pergunta que o índice não atende bem</td></tr>
+<tr><td>A lista inteira, já em ordem</td><td>o índice percorrido do começo ao fim</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do índice composto</h2>
+
+<p>A chamada é a mesma do índice simples, com mais um par dentro do objeto. O que muda é o significado: a ordem em que você escreve os campos vira a <strong>hierarquia</strong> da lista.</p>
+
+<pre class="file" data-file="mongosh">db.pedidos.createIndex({ status: 1, cliente: 1 })</pre>
+
+<dl class="anatomy">
+  <dt>db.pedidos</dt><dd>a <strong>coleção</strong> que vai ganhar a lista. Um composto pertence a uma coleção só; não existe índice "de duas coleções".</dd>
+  <dt>.createIndex</dt><dd>o método de sempre. <strong>Não há</strong> um comando separado para composto: a diferença está só no objeto.</dd>
+  <dt>{ status: 1,</dt><dd>o <strong>primeiro campo</strong> do índice, em ordem crescente. É o "bairro" da lista telefônica: o nível mais importante, o que decide tudo.</dd>
+  <dt>cliente: 1 }</dt><dd>o <strong>segundo campo</strong>, também crescente, ordenado <em>dentro</em> de cada valor do primeiro. A ordem dele é independente da do primeiro: <code>{ status: 1, cliente: -1 }</code> é válido.</dd>
+  <dt>, { name: … }</dt><dd>as <strong>opções</strong>, iguais às do índice simples: <code>name</code>, <code>unique</code>, <code>sparse</code>. Num composto, <code>unique</code> vale para a <strong>combinação</strong> (aula <a href="indice-unico.html">Índice Único</a>).</dd>
+</dl>
+
+<pre class="term">$ mongosh
+loja> db.pedidos.createIndex({ status: 1, cliente: 1 })
+status_1_cliente_1
+loja> db.pedidos.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { status: 1, cliente: 1 }, name: 'status_1_cliente_1' }
+]</pre>
+
+<p>O nome segue a regra: campo e direção de cada par, colados por sublinhado. E o <code>key</code> na lista mostra a <strong>ordem</strong> dos campos — que é a informação mais importante do índice composto. Se você virar a ordem no <code>createIndex</code>, o <code>key</code> muda e o índice é outro.</p>
+
+<hr>
+
+<h2>3. O primeiro composto numa coleção grande</h2>
+
+<p>Com 2 documentos em <code>pedidos</code>, qualquer coisa responde rápido e o índice não prova nada. Por isso esta aula usa a coleção <code>eventos</code>, com 2.000 documentos. A consulta da Ana é "as compras, em ordem de código". Para isso, o índice precisa começar por <code>tipo</code> (a igualdade) e continuar por <code>codigo</code> (a ordem):</p>
+
+<pre class="file" data-file="composto.js">db.eventos.createIndex({ tipo: 1, codigo: 1 })
+db.eventos.getIndexes()</pre>
+
+<pre class="term">loja> db.eventos.createIndex({ tipo: 1, codigo: 1 })
+tipo_1_codigo_1
+loja> db.eventos.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { tipo: 1, codigo: 1 }, name: 'tipo_1_codigo_1' }
+]</pre>
+
+<p>Agora a consulta que filtra por <code>tipo</code>. O plano mostra <code>IXSCAN</code> e os limites de cada campo do índice:</p>
+
+<pre class="term">loja> db.eventos.find({ tipo: "compra" }).explain("executionStats").executionStats
+{
+  executionSuccess: true,
+  nReturned: 666,
+  executionTimeMillis: 1,
+  totalKeysExamined: 666,
+  totalDocsExamined: 666,
+  executionStages: {
+    isCached: false,
+    stage: 'FETCH',
+    nReturned: 666,
+    executionTimeMillisEstimate: 0,
+    works: 667,
+    advanced: 666,
+    needTime: 0,
+    needYield: 0,
+    saveState: 0,
+    restoreState: 0,
+    isEOF: 1,
+    docsExamined: 666,
+    alreadyHasObj: 0,
+    inputStage: {
+      stage: 'IXSCAN',
+      nReturned: 666,
+      executionTimeMillisEstimate: 0,
+      works: 667,
+      advanced: 666,
+      needTime: 0,
+      needYield: 0,
+      saveState: 0,
+      restoreState: 0,
+      isEOF: 1,
+      keyPattern: { tipo: 1, codigo: 1 },
+      indexName: 'tipo_1_codigo_1',
+      isMultiKey: false,
+      multiKeyPaths: { tipo: [], codigo: [] },
+      isUnique: false,
+      isSparse: false,
+      isPartial: false,
+      indexVersion: 2,
+      direction: 'forward',
+      indexBounds: {
+        tipo: [ '["compra", "compra"]' ],
+        codigo: [ '[MinKey, MaxKey]' ]
+      },
+      keysExamined: 666,
+      seeks: 1,
+      dupsTested: 0,
+      dupsDropped: 0
+    }
+  }
+}</pre>
+
+<p>O bloco <code>indexBounds</code> é o coração da leitura. Ele tem <strong>uma linha por campo do índice</strong>, na mesma ordem do <code>key</code>:</p>
+
+<ul>
+  <li><code>tipo: [ '["compra", "compra"]' ]</code> — o trecho usado no primeiro campo: de "compra" até "compra", ou seja, um valor só. O banco fixou o tipo.</li>
+  <li><code>codigo: [ '[MinKey, MaxKey]' ]</code> — no segundo campo, ele varre <strong>tudo</strong>: do menor ao maior. Faz sentido: você não filtrou código, só quis os de um tipo.</li>
+</ul>
+
+<p>Quando a consulta filtra os dois campos, os dois limites ficam apertados:</p>
+
+<pre class="term">loja> db.eventos.find({ tipo: "compra", codigo: 1500 }).explain("executionStats").queryPlanner.winningPlan
+{
+  isCached: false,
+  stage: 'FETCH',
+  inputStage: {
+    stage: 'IXSCAN',
+    keyPattern: { tipo: 1, codigo: 1 },
+    indexName: 'tipo_1_codigo_1',
+    isUnique: false,
+    isSparse: false,
+    isPartial: false,
+    indexVersion: 2,
+    direction: 'forward',
+    indexBounds: { tipo: [ '["compra", "compra"]' ], codigo: [ '[1500, 1500]' ] }
+  }
+}</pre>
+
+<p>Agora <code>codigo: [ '[1500, 1500]' ]</code>: um ponto só. E o <code>executionStats</code> dessa consulta mostra <code>totalKeysExamined: 1</code> e <code>totalDocsExamined: 1</code> — o índice composto achou o documento com uma leitura, mesmo com dois campos no filtro.</p>
+
+<hr>
+
+<h2>4. A regra do prefixo: o segundo campo sozinho não ajuda</h2>
+
+<p>Esta é a regra que mais confunde e a que mais aparece em código de produção. Um índice composto <code>{ tipo: 1, codigo: 1 }</code> serve para consultas que começam por <code>tipo</code>. Ele <strong>não</strong> serve para consultas que usam só <code>codigo</code> — porque a lista está ordenada por tipo primeiro; procurar um código ali seria folhear todos os tipos.</p>
+
+<p>A prova, na mesma coleção, com o mesmo índice criado:</p>
+
+<pre class="term">loja> db.eventos.find({ codigo: 1500 }).explain("executionStats").executionStats
+{
+  executionSuccess: true,
+  nReturned: 1,
+  executionTimeMillis: 3,
+  totalKeysExamined: 0,
+  totalDocsExamined: 2000,
+  executionStages: {
+    isCached: false,
+    stage: 'COLLSCAN',
+    filter: { codigo: { '$eq': 1500 } },
+    nReturned: 1,
+    executionTimeMillisEstimate: 0,
+    works: 2001,
+    advanced: 1,
+    needTime: 1999,
+    needYield: 0,
+    saveState: 0,
+    restoreState: 0,
+    isEOF: 1,
+    direction: 'forward',
+    docsExamined: 2000
+  }
+}</pre>
+
+<p><code>COLLSCAN</code>, <code>totalKeysExamined: 0</code>, <code>totalDocsExamined: 2000</code>. O índice está lá, intacto, e o banco <strong>não o tocou</strong>: leu os 2.000 documentos para devolver 1. Compare com a consulta que inclui <code>tipo</code>: 1 chave, 1 documento. A diferença não é de alguns por cento — é de duas mil leituras.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Consulta</th><th>Índice <code>{ tipo: 1, codigo: 1 }</code></th><th>Por quê</th></tr>
+<tr><td><code>{ tipo: "compra" }</code></td><td>usa (IXSCAN)</td><td>o primeiro campo está definido</td></tr>
+<tr><td><code>{ tipo: "compra", codigo: 1500 }</code></td><td>usa, com os dois limites apertados</td><td>prefixo completo</td></tr>
+<tr><td><code>{ codigo: 1500 }</code></td><td><strong>não usa</strong> (COLLSCAN)</td><td>falta o primeiro campo</td></tr>
+<tr><td><code>{ codigo: { $gt: 100 } }</code></td><td><strong>não usa</strong></td><td>faixa no segundo campo sem prefixo</td></tr>
+<tr><td><code>{ tipo: "compra" }</code> + <code>sort({ codigo: 1 })</code></td><td>usa, sem ordenar na memória</td><td>igualdade no prefixo + ordem no segundo</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>A regra em uma frase</strong>
+<p>Um índice composto <code>{ a: 1, b: 1 }</code> atende <code>a</code>, <code>a + b</code>, <code>a + faixa em b</code> e <code>a + sort em b</code>. Não atende <code>b</code> sozinho nem <code>b + sort em a</code>. Se você precisa dos dois sentidos, são dois índices.</p>
+</div>
+
+<hr>
+
+<h2>5. A ordem dos campos importa — e muito</h2>
+
+<p>Trocar a ordem dos campos no <code>createIndex</code> cria <strong>outro índice</strong>, com outro nome e outra utilidade. Não é um detalhe estético: é a diferença entre uma consulta de 1 leitura e uma de 2.000.</p>
+
+<pre class="term">loja> db.eventos.createIndex({ codigo: 1, tipo: 1 })
+codigo_1_tipo_1
+loja> db.eventos.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { tipo: 1, codigo: 1 }, name: 'tipo_1_codigo_1' },
+  { v: 2, key: { codigo: 1, tipo: 1 }, name: 'codigo_1_tipo_1' }
+]</pre>
+
+<p>Agora existem os dois. São parecidos, mas respondem a perguntas diferentes: o primeiro começa por tipo, o segundo começa por código. Manter os dois é caro (duas listas, duas atualizações por gravação) e normalmente é sinal de que faltou decidir qual consulta é a mais frequente.</p>
+
+<p>Como decidir? Olhe as consultas reais da aplicação e conte. Se 90% das buscas filtram por <code>tipo</code> e ordenam por <code>codigo</code>, o índice <code>tipo_1_codigo_1</code> é o certo. Se a maioria busca por <code>codigo</code> e só mostra o tipo, é o outro. Não existe "ordem certa" no vácuo — existe a ordem que atende as suas consultas.</p>
+
+<div class="trymongosh" data-goal="out:cidade_1_idade_1 semerro">
+<p class="try-task"><strong>Missão:</strong> a consulta da Ana filtra por <code>cidade</code> e ordena por <code>idade</code>. Crie o índice composto na ordem que atende essa consulta (cidade primeiro).</p>
+<pre class="script" data-file="mongosh">db.usuarios.createIndex({ idade: 1, cidade: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ cidade: 1, idade: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>6. Ordenar com o índice composto</h2>
+
+<p>Aqui o índice composto brilha de verdade. A regra é: se o filtro fixa (igualdade) os primeiros campos, o índice já está na ordem do campo seguinte — e o banco não precisa ordenar nada. É a consulta "as compras em ordem de código" da Ana:</p>
+
+<pre class="file" data-file="ordenar-composto.js">db.eventos.find({ tipo: "compra" }).sort({ codigo: 1 }).explain("executionStats").queryPlanner.winningPlan</pre>
+
+<pre class="term">loja> db.eventos.find({ tipo: "compra" }).sort({ codigo: 1 }).explain("executionStats").queryPlanner.winningPlan
+{
+  isCached: false,
+  stage: 'FETCH',
+  inputStage: {
+    stage: 'IXSCAN',
+    keyPattern: { tipo: 1, codigo: 1 },
+    indexName: 'tipo_1_codigo_1',
+    isUnique: false,
+    isSparse: false,
+    isPartial: false,
+    indexVersion: 2,
+    direction: 'forward',
+    indexBounds: {
+      tipo: [ '["compra", "compra"]' ],
+      codigo: [ '[MinKey, MaxKey]' ]
+    }
+  }
+}</pre>
+
+<p>Nem sinal de <code>SORT</code>: o plano é <code>FETCH</code> sobre <code>IXSCAN</code>, e o <code>direction: 'forward'</code> diz que ele percorreu a lista na ordem natural (crescente). Se a Ana pedisse <code>sort({ codigo: -1 })</code>, o plano continuaria sem <code>SORT</code>, mas com <code>direction: 'backward'</code>: mesma lista, lida ao contrário.</p>
+
+<p>Sem índice nenhum, a mesma consulta precisa ordenar na memória. Já vimos o custo na aula anterior: uma etapa <code>SORT</code>, com <code>memLimit: 104857600</code> (100 MB) e a possibilidade de transbordar para o disco quando o volume passa disso. Num relatório grande, é a diferença entre segundos e minutos.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Filtro</th><th>Ordenação</th><th>Índice <code>{ tipo: 1, codigo: 1 }</code></th></tr>
+<tr><td><code>{ tipo: "compra" }</code></td><td><code>sort({ codigo: 1 })</code></td><td>atende, sem <code>SORT</code></td></tr>
+<tr><td><code>{ tipo: "compra" }</code></td><td><code>sort({ codigo: -1 })</code></td><td>atende, em <code>backward</code></td></tr>
+<tr><td><code>{}</code></td><td><code>sort({ codigo: 1 })</code></td><td><strong>não</strong> atende: aparece <code>SORT</code></td></tr>
+<tr><td><code>{ tipo: "compra" }</code></td><td><code>sort({ tipo: 1 })</code></td><td>atende (tipo é constante no filtro)</td></tr>
+<tr><td><code>{ codigo: 1500 }</code></td><td><code>sort({ tipo: 1 })</code></td><td><strong>não</strong> atende: falta o prefixo</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="out:categoria_1_preco_1 semerro outre:'Adesivo',\s*preco: 5[\s\S]*'Caneca'">
+<p class="try-task"><strong>Missão:</strong> crie um índice composto <code>categoria</code> + <code>preco</code> e traga os produtos de <code>casa</code> do mais barato para o mais caro. Repare na ordem: o Adesivo vem antes da Caneca.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ categoria: "casa" }, { _id: 0, nome: 1, preco: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.createIndex({ categoria: 1, preco: 1 })
+db.produtos.find({ categoria: "casa" }, { _id: 0, nome: 1, preco: 1 }).sort({ preco: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>7. A regra ESR: igualdade, ordenação, faixa</h2>
+
+<p>Quando a consulta tem campos dos três tipos, a ordem dos campos no índice segue uma receita: <strong>E</strong>quality (igualdade), <strong>S</strong>ort (ordenação), <strong>R</strong>ange (faixa). O motivo é sempre o mesmo: o índice só aproveita o campo seguinte se os anteriores estiverem "resolvidos" — e igualdade resolve um campo de uma vez, enquanto faixa deixa o campo em aberto.</p>
+
+<p>Exemplo concreto da loja: "pedidos pendentes, do cliente Bruno, com preço acima de 100". A consulta é <code>{ status: "pendente", cliente: "Bruno", total: { $gt: 100 } }</code>. A receita manda: igualdade primeiro (<code>status</code>, <code>cliente</code>), faixa por último (<code>total</code>). Se houver ordenação, ela vem entre os dois.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Parte da consulta</th><th>Letra</th><th>Posição no índice</th><th>Exemplo</th></tr>
+<tr><td>filtro de igualdade</td><td>E</td><td>primeiro</td><td><code>{ status: "pendente" }</code></td></tr>
+<tr><td>ordenação</td><td>S</td><td>depois das igualdades</td><td><code>sort({ criadoEm: -1 })</code></td></tr>
+<tr><td>faixa (<code>$gt</code>, <code>$lt</code>, <code>$in</code> grande)</td><td>R</td><td>por último</td><td><code>{ total: { $gt: 100 } }</code></td></tr>
+</table>
+</div>
+
+<p>Ordem final do índice: <code>{ status: 1, cliente: 1, total: 1 }</code> — se houvesse sort por data, <code>{ status: 1, cliente: 1, criadoEm: -1, total: 1 }</code>. Inverter (colocar a faixa no meio) faz o índice parar de aproveitar os campos seguintes: depois de uma faixa, o banco não consegue mais "pular" direto para outro campo.</p>
+
+<p>Uma ressalva honesta: essa receita é um ponto de partida, não uma lei da física. O planejador do MongoDB testa planos e pode escolher outro índice. O que <em>nunca</em> muda é a regra do prefixo (seção 4). A receita ESR serve para desenhar o índice; o <code>explain()</code> serve para conferir se ele foi usado.</p>
+
+<hr>
+
+<h2>8. Consulta coberta: quando nem o documento é lido</h2>
+
+<p>Se todos os campos que a consulta precisa estão <strong>dentro do índice</strong>, o MongoDB não precisa buscar o documento original. Ele responde só com a lista. Isso se chama <strong>consulta coberta</strong> (<em>covered query</em>) e aparece no plano como <code>PROJECTION_COVERED</code>, sem a etapa <code>FETCH</code>.</p>
+
+<pre class="file" data-file="coberta.js">db.eventos.find({ tipo: "compra" }, { _id: 0, tipo: 1, codigo: 1 }).explain("executionStats").queryPlanner.winningPlan</pre>
+
+<pre class="term">loja> db.eventos.find({ tipo: "compra" }, { _id: 0, tipo: 1, codigo: 1 }).explain("executionStats").queryPlanner.winningPlan
+{
+  isCached: false,
+  stage: 'PROJECTION_COVERED',
+  transformBy: { _id: 0, tipo: 1, codigo: 1 },
+  inputStage: {
+    stage: 'IXSCAN',
+    keyPattern: { tipo: 1, codigo: 1 },
+    indexName: 'tipo_1_codigo_1',
+    isUnique: false,
+    isSparse: false,
+    isPartial: false,
+    indexVersion: 2,
+    direction: 'forward',
+    indexBounds: {
+      tipo: [ '["compra", "compra"]' ],
+      codigo: [ '[MinKey, MaxKey]' ]
+    }
+  }
+}</pre>
+
+<p>Repare no que <strong>não</strong> existe nesse plano: a etapa <code>FETCH</code>. O banco respondeu com o que estava na lista, sem abrir nenhum documento. É o plano mais barato que existe. Duas condições para isso acontecer: todos os campos pedidos estão no índice, e o <code>_id</code> foi excluído da projeção (<code>_id: 0</code>) — porque o <code>_id</code> não faz parte deste índice composto.</p>
+
+<p>Na prática, consulta coberta é uma otimização de segunda ordem: primeiro acerte o índice, depois pense em cobrir. Mas vale saber que ela existe — em relatórios que só leem dois ou três campos, ela é a diferença entre "rápido" e "instantâneo".</p>
+
+<hr>
+
+<h2>9. O custo: composto × dois índices simples</h2>
+
+<p>A pergunta que a Ana fez: "não é melhor ter um índice para cada campo?". Depende da consulta, e dá para medir. Na coleção de 2.000 eventos, os tamanhos reais foram:</p>
+
+<pre class="term">loja> db.eventos.stats().indexSizes
+{ _id_: 36864, tipo_1_codigo_1: 36864, tipo_1: 28672, codigo_1: 36864 }</pre>
+
+<p>Um composto em <code>tipo</code> e <code>codigo</code>: 36.864 bytes. Dois índices separados: 28.672 + 36.864 = 65.536 bytes. O composto ocupa <strong>quase a metade</strong> e, melhor ainda, responde a consultas que os dois simples <em>não</em> respondem bem (as que filtram e ordenam pelos dois campos). Não é mágica: o composto só substitui os simples quando as consultas sempre incluem o prefixo.</p>
+
+<p>As contas que importam:</p>
+
+<ul>
+  <li><strong>espaço</strong>: cada índice é uma copia ordenada daquele campo (ou daqueles campos) — ocupa disco e, se couber, memória;</li>
+  <li><strong>escrita</strong>: cada <code>insertOne</code> atualiza todos os índices. Dois simples = duas atualizações; um composto = uma;</li>
+  <li><strong>construção</strong>: criar um composto lê a coleção inteira uma vez, igual a um simples;</li>
+  <li><strong>limite</strong>: o MongoDB tem limite de campos por índice composto (32) e de índices por coleção — mas na prática o limite é o bom senso: cada índice tem de se pagar.</li>
+</ul>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Um composto</th><th>Dois simples</th></tr>
+<tr><td>consultas sempre filtram os dois campos</td><td>melhor: um índice, uma atualização</td><td>desperdício</td></tr>
+<tr><td>consultas filtram só o primeiro campo</td><td>atende (prefixo)</td><td>atende</td></tr>
+<tr><td>consultas filtram só o segundo campo</td><td><strong>não</strong> atende</td><td>atende</td></tr>
+<tr><td>consultas variam entre os dois campos</td><td>insuficiente sozinho</td><td>pode ser o certo</td></tr>
+<tr><td>ordenação por <code>a</code> com filtro em <code>b</code></td><td>não atende</td><td>não atende (índice é por campo)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>Os três cenários abaixo não são erros de sintaxe: são situações em que o índice existe e <strong>não faz o que você esperava</strong>. O primeiro é de longe o mais comum.</p>
+
+<div class="cenario">
+<strong>Cenário 1 — filtrar só pelo segundo campo</strong>
+<p>O índice é <code>{ tipo: 1, codigo: 1 }</code> e a consulta é pelo código, sem o tipo:</p>
+<pre class="file" data-file="sem-prefixo.js">db.eventos.find({ codigo: 1500 }).explain("executionStats").executionStats</pre>
+<pre class="out">{
+  executionSuccess: true,
+  nReturned: 1,
+  executionTimeMillis: 3,
+  totalKeysExamined: 0,
+  totalDocsExamined: 2000,
+  executionStages: {
+    isCached: false,
+    stage: 'COLLSCAN',
+    filter: { codigo: { '$eq': 1500 } },
+    ...
+    docsExamined: 2000
+  }
+}</pre>
+<p><code>COLLSCAN</code> e <code>totalDocsExamined: 2000</code>. Não há mensagem de erro — e é por isso que esse caso é traiçoeiro: a consulta funciona, devolve o documento certo, e só é lenta. A correção é incluir o campo do prefixo no filtro (se ele existir) ou criar um índice que comece pelo campo usado: <code>db.eventos.createIndex({ codigo: 1 })</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 2 — ordenar por um campo que não está na posição certa</strong>
+<p>A coleção <code>produtos</code> tem um índice por categoria e preço. A consulta pede todos os produtos (sem filtrar categoria) em ordem de preço:</p>
+<pre class="file" data-file="sort-errado.js">db.produtos.find({}).sort({ preco: 1 }).explain("executionStats").executionStats.executionStages.stage</pre>
+<pre class="out">SORT</pre>
+<p>A etapa é <code>SORT</code>, e não <code>FETCH</code> com <code>IXSCAN</code>: o banco vai ler tudo e ordenar na memória, porque o índice <code>categoria_1_preco_1</code> só serve de atalho para preço <em>depois</em> de uma categoria definida. Com 3 produtos ninguém sente; com 300 mil, a ordenação consome memória e pode ir para o disco. A correção é criar <code>{ preco: 1 }</code> (ou filtrar por categoria, que aí o composto resolve).</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 3 — <code>hint</code> para um índice que não existe</strong>
+<p>O <code>hint()</code> força o uso de um índice específico. Se o nome ou o padrão de chave estiver errado, a consulta nem é planejada:</p>
+<pre class="file" data-file="hint-errado.js">db.eventos.find({ tipo: "compra" }).hint({ codigo: 1 })</pre>
+<pre class="out">MongoServerError[BadValue]: error processing query: ns=loja.eventosTree: tipo $eq "compra"
+Sort: {}
+Proj: {}
+ planner returned error :: caused by :: hint provided does not correspond to an existing index</pre>
+<p>A parte útil é a última linha: <strong>"hint provided does not correspond to an existing index"</strong> — o hint informado não corresponde a nenhum índice existente. As linhas do meio (<code>Sort</code>, <code>Proj</code>) mostram como o servidor decompôs a consulta; o sufixo <code>Tree</code> no namespace é um detalhe interno da execução. O <code>{ codigo: 1 }</code> não existe sozinho: o índice que existe é <code>{ tipo: 1, codigo: 1 }</code>. Com o padrão certo, ele passa:</p>
+<pre class="file" data-file="hint-certo.js">db.eventos.find({ tipo: "compra" }).hint("tipo_1_codigo_1")</pre>
+<p>O <code>hint</code> aceita o nome do índice (texto) ou o padrão de chave completo. Na dúvida, <code>getIndexes()</code> e copie o <code>key</code> exatamente.</p>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida do índice composto</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que faz</th></tr>
+<tr><td><code>createIndex({ a: 1, b: 1 })</code></td><td>lista ordenada por <code>a</code> e, dentro, por <code>b</code></td></tr>
+<tr><td><code>createIndex({ a: 1, b: -1 })</code></td><td>mesma coisa, com <code>b</code> decrescente</td></tr>
+<tr><td><code>createIndex({ a: 1, b: 1 }, { unique: true })</code></td><td>a combinação <code>a+b</code> não pode repetir</td></tr>
+<tr><td><code>createIndex({ a: 1, b: 1 }, { name: "idx_ab" })</code></td><td>nome próprio para o índice</td></tr>
+<tr><td><code>getIndexes()</code></td><td>mostra o <code>key</code> com a ordem dos campos</td></tr>
+<tr><td><code>explain("executionStats")</code></td><td>mostra <code>indexBounds</code> por campo e se houve <code>SORT</code></td></tr>
+<tr><td><code>hint("nome")</code></td><td>força um índice; erro se não existir</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Consulta</th><th>Índice <code>{ a: 1, b: 1 }</code></th></tr>
+<tr><td><code>{ a: 1 }</code></td><td>atende</td></tr>
+<tr><td><code>{ a: 1, b: 2 }</code></td><td>atende, limites apertados nos dois</td></tr>
+<tr><td><code>{ a: 1 }</code> + <code>sort({ b: 1 })</code></td><td>atende, sem <code>SORT</code></td></tr>
+<tr><td><code>{ b: 2 }</code></td><td><strong>não</strong> atende (falta prefixo)</td></tr>
+<tr><td><code>{ a: 1 }</code> + <code>sort({ c: 1 })</code></td><td>usa o índice para <code>a</code>, mas ordena (<code>SORT</code>)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Com o índice <code>{ tipo: 1, codigo: 1 }</code>, qual consulta <strong>não</strong> aproveita o índice?</p><label><input type="radio" name="q1"> <code>{ tipo: "compra" }</code></label><label><input type="radio" name="q1"> <code>{ codigo: 1500 }</code></label><label><input type="radio" name="q1"> <code>{ tipo: "compra", codigo: 1500 }</code></label><label><input type="radio" name="q1"> <code>{ tipo: "compra" }</code> com <code>sort({ codigo: 1 })</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Na regra ESR, qual parte da consulta fica por <strong>último</strong> no índice?</p><label><input type="radio" name="q2"> a igualdade</label><label><input type="radio" name="q2"> a ordenação</label><label><input type="radio" name="q2"> a faixa (<code>$gt</code>, <code>$lt</code>)</label><label><input type="radio" name="q2"> o <code>_id</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que aparece no plano quando a consulta é totalmente resolvida pelo índice, sem ler documentos?</p><label><input type="radio" name="q3"> <code>PROJECTION_COVERED</code>, sem <code>FETCH</code></label><label><input type="radio" name="q3"> <code>COLLSCAN</code></label><label><input type="radio" name="q3"> <code>SORT</code></label><label><input type="radio" name="q3"> <code>hint provided</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.eventos.createIndex({ tipo: <input data-answer="1">, codigo: 1 })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Índice composto é uma lista ordenada por vários campos, na ordem em que você os escreveu: <code>{ tipo: 1, codigo: 1 }</code>.</li>
+  <li>O nome segue o padrão <code>campo_ordem</code> para cada campo: <code>status_1_cliente_1</code>.</li>
+  <li><strong>Regra do prefixo</strong>: o índice atende o primeiro campo, e o segundo só junto com o primeiro.</li>
+  <li>O <code>indexBounds</code> mostra, campo por campo, o trecho usado: <code>[MinKey, MaxKey]</code> quer dizer "varreu tudo naquele campo".</li>
+  <li>A ordem dos campos cria índices diferentes e atende consultas diferentes; não existe ordem certa sem olhar as consultas.</li>
+  <li>Com igualdade no prefixo, a ordenação pelo campo seguinte sai de graça (sem etapa <code>SORT</code>).</li>
+  <li>Receita ESR: igualdade, depois ordenação, depois faixa.</li>
+  <li>Consulta coberta (<code>PROJECTION_COVERED</code>) não lê documento nenhum — só o índice.</li>
+  <li>Um composto pode substituir dois simples: 36.864 bytes contra 65.536, e uma atualização em vez de duas.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

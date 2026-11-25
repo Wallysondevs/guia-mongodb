@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Validação com JSON Schema — o contrato do documento | Guia MongoDB</title>
+<meta name="description" content="Validação no MongoDB com JSON Schema para quem nunca usou banco: required, bsonType, enum, minimum, o erro Document failed validation explicado e o collMod em coleção existente.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Validação com JSON Schema</span></h1>
+
+<p class="intro">A <strong>Ana</strong> contrata uma pessoa para digitar os produtos no sistema. Na primeira semana aparecem três problemas: uma camiseta com preço "99,90" (texto, com vírgula), uma caneca com categoria "cozinha" (que não existe no cadastro) e um boné sem preço nenhum. O MongoDB aceitou os três, porque aceita qualquer documento. Uma semana depois, o relatório de vendas soma zero e ninguém sabe por quê. A solução é um <strong>contrato</strong>: um <strong>JSON Schema</strong> que diz quais campos existem, de que tipo são e quais valores são permitidos — e que o servidor confere <em>antes</em> de gravar. Nesta aula você vai ver o contrato em ação, o erro real que ele devolve e como aplicá-lo numa coleção que já tem dados.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um <strong>JSON Schema</strong> e por que ele não é a mesma coisa que o esquema do Mongoose.</li>
+  <li>Como criar uma coleção com <code>validator</code> e conferir o que ficou gravado.</li>
+  <li>O papel de <code>bsonType</code>, <code>required</code>, <code>properties</code>, <code>enum</code> e <code>minimum</code>.</li>
+  <li>Como ler o erro <code>Document failed validation</code> e o <code>errInfo</code> que vem junto.</li>
+  <li>Os tipos BSON mais usados num validador: <code>string</code>, <code>int</code>, <code>double</code>, <code>bool</code>, <code>date</code>, <code>objectId</code>, <code>array</code>.</li>
+  <li>Como aplicar um validador numa coleção que já existe, com <code>collMod</code>.</li>
+  <li>A diferença entre <code>validationLevel</code> e <code>validationAction</code>.</li>
+  <li>Como usar <code>$jsonSchema</code> numa consulta para achar documentos fora do contrato.</li>
+  <li>Os três erros reais desta aula, com a mensagem que o MongoDB devolve.</li>
+  <li>O custo da validação: uma verificação a mais em cada escrita.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>). As coleções <code>produtos_v</code> e <code>produtos</code> foram usadas nos exemplos. As caixas "Experimente" rodam no simulador do <code>mongosh</code> — que <strong>não</strong> aplica validadores: ali o exercício é garantir o formato certo no documento, que é a metade do trabalho que o validador cobra.</p>
+
+<hr>
+
+<h2>1. A ideia: a conferência na porta</h2>
+
+<p>Imagine a entrada de um show. O segurança tem uma lista de regras: só entra quem tem ingresso, o ingresso tem de ser do dia, menor de idade só com responsável. Ele confere na porta, não depois. Quem não cumpre fica de fora — e sai sabendo o motivo: "seu ingresso é de ontem".</p>
+
+<p>O validador do MongoDB é esse segurança, mas na porta da <em>coleção</em>. Cada <code>insert</code> e cada <code>update</code> passa por ele antes de ser gravado. Se o documento não cumpre o contrato, a escrita é recusada e o erro diz qual regra falhou e qual valor estava errado. É diferente de validar no código da aplicação: aqui a regra vale para <strong>todos</strong> os programas que escrevem na coleção, inclusive o script que você roda no terminal às pressas.</p>
+
+<p>O contrato é escrito em <strong>JSON Schema</strong>, um padrão aberto para descrever a forma de um documento JSON. O MongoDB usa esse padrão dentro do operador <code>$jsonSchema</code>. Não confunda com o <em>schema</em> do Mongoose (aula <a href="schema.html">Schema</a>), que é uma classe no código Node: o JSON Schema mora no banco e vale para qualquer cliente.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na portaria do show</th><th>No MongoDB</th></tr>
+<tr><td>A lista de regras afixada na parede</td><td>O <code>validator</code> da coleção</td></tr>
+<tr><td>A conferência do ingresso</td><td>A validação na hora da escrita</td></tr>
+<tr><td>"Seu ingresso é de ontem"</td><td><code>Document failed validation</code> com o detalhe da regra</td></tr>
+<tr><td>"Sem ingresso, não entra"</td><td><code>validationAction: "error"</code></td></tr>
+<tr><td>"Anota aí e deixa passar"</td><td><code>validationAction: "warn"</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Por que não validar só no código?</strong>
+<p>Porque o banco é compartilhado. A aplicação, o script de importação, o notebook do estagiário e o <code>mongosh</code> do suporte escrevem na mesma coleção. Uma regra que vive só num programa vale só para aquele programa. A regra no banco vale para todos.</p>
+</div>
+
+<hr>
+
+<h2>2. O contrato: um documento que descreve documentos</h2>
+
+<p>O JSON Schema é um documento comum, com campos como <code>bsonType</code> (o tipo), <code>required</code> (os campos obrigatórios) e <code>properties</code> (as regras de cada campo). Como é um documento, ele mesmo poderia ser gravado numa coleção — mas o lugar dele é a opção <code>validator</code> da coleção.</p>
+
+<pre class="file" data-file="contrato.js">db.createCollection("produtos_v", {
+  validator: { $jsonSchema: {
+    bsonType: "object",
+    title: "produto",
+    required: ["nome", "preco", "categoria"],
+    properties: {
+      nome:      { bsonType: "string", description: "texto, obrigatório" },
+      preco:     { bsonType: "number", minimum: 0, description: "número maior ou igual a zero" },
+      estoque:   { bsonType: "int", minimum: 0, description: "inteiro, nunca negativo" },
+      categoria: { enum: ["roupa", "casa"], description: "só roupa ou casa" }
+    }
+  } },
+  validationLevel: "strict",
+  validationAction: "error"
+})</pre>
+
+<dl class="anatomy">
+  <dt>createCollection</dt><dd>cria a coleção já com opções. Diferente de deixar o <code>insertOne</code> criar sozinho, aqui você define o contrato desde o primeiro documento.</dd>
+  <dt>validator</dt><dd>a opção que guarda a regra. Aceita <code>$jsonSchema</code> ou operadores de consulta comuns (<code>$and</code>, <code>$or</code>).</dd>
+  <dt>$jsonSchema</dt><dd>o operador que diz "as regras seguem o padrão JSON Schema".</dd>
+  <dt>bsonType: "object"</dt><dd>o documento inteiro precisa ser um objeto — não um número, não um texto.</dd>
+  <dt>required</dt><dd>a lista de campos que <strong>todo</strong> documento precisa ter. Campo fora da lista é opcional.</dd>
+  <dt>properties</dt><dd>as regras de cada campo: tipo, mínimo, valores permitidos.</dd>
+  <dt>validationLevel: "strict"</dt><dd>valida todas as inserções e todas as atualizações.</dd>
+  <dt>validationAction: "error"</dt><dd>recusa a escrita inválida. A outra opção, <code>"warn"</code>, grava e só registra no log.</dd>
+</dl>
+
+<pre class="term">loja> db.getCollectionInfos({ name: "produtos_v" })[0].options.validator
+{
+  '$jsonSchema': {
+    bsonType: 'object',
+    title: 'produto',
+    required: [ 'nome', 'preco', 'categoria' ],
+    properties: {
+      nome: { bsonType: 'string', description: 'texto, obrigatório' },
+      preco: {
+        bsonType: 'number',
+        minimum: 0,
+        description: 'número maior ou igual a zero'
+      },
+      estoque: {
+        bsonType: 'int',
+        minimum: 0,
+        description: 'inteiro, nunca negativo'
+      },
+      categoria: { enum: [ 'roupa', 'casa' ], description: 'só roupa ou casa' }
+    }
+  }
+}</pre>
+
+<p><code>getCollectionInfos()</code> devolve os metadados das coleções. O <code>[0].options.validator</code> pega o primeiro resultado e desce até a opção. Repare que as <code>description</code> aparecem no erro de validação — escrevê-las em português é uma forma de a mensagem ficar legível para quem usa o sistema.</p>
+
+<hr>
+
+<h2>3. O documento certo e o documento errado</h2>
+
+<p>Com o contrato no lugar, o documento completo passa. O documento com preço em texto não passa — e a mensagem de erro diz exatamente onde.</p>
+
+<pre class="file" data-file="insere.js">db.produtos_v.insertOne({ _id: 1, nome: "Camiseta", preco: 49.9, estoque: 10, categoria: "roupa" })</pre>
+
+<pre class="term">loja> db.produtos_v.insertOne({ _id: 1, nome: "Camiseta", preco: 49.9, estoque: 10, categoria: "roupa" })
+{ acknowledged: true, insertedId: 1 }</pre>
+
+<p>Agora o preço como texto. O comando é praticamente igual; a diferença são as aspas em volta de <code>99,90</code>:</p>
+
+<pre class="file" data-file="errado.js">try {
+  db.produtos_v.insertOne({ _id: 2, nome: "Moletom", preco: "99,90", categoria: "roupa" })
+} catch (e) {
+  print(e.name + ": " + e.message)
+  printjson(e.errInfo.details.schemaRulesNotSatisfied)
+}</pre>
+
+<pre class="term">loja> try {
+...   db.produtos_v.insertOne({ _id: 2, nome: "Moletom", preco: "99,90", categoria: "roupa" })
+... } catch (e) {
+...   print(e.name + ": " + e.message)
+...   printjson(e.errInfo.details.schemaRulesNotSatisfied)
+... }
+MongoServerError: Document failed validation
+[
+  {
+    operatorName: 'properties',
+    propertiesNotSatisfied: [
+      {
+        propertyName: 'preco',
+        description: 'número maior ou igual a zero',
+        details: [
+          {
+            operatorName: 'bsonType',
+            specifiedAs: {
+              bsonType: 'number'
+            },
+            reason: 'type did not match',
+            consideredValue: '99,90',
+            consideredType: 'string'
+          }
+        ]
+      }
+    ]
+  }
+]</pre>
+
+<p>Leia de dentro para fora: <code>operatorName: 'bsonType'</code> diz que a regra violada foi a de tipo; <code>specifiedAs</code> mostra o que o contrato pedia (<code>number</code>); <code>reason: 'type did not match'</code> é o motivo em inglês; <code>consideredValue</code> é o valor recebido; <code>consideredType</code> é o tipo que o MongoDB viu. O bloco de cima (<code>operatorName: 'properties'</code>) só informa que a falha foi na propriedade <code>preco</code>, e a <code>description</code> vem do contrato — por isso vale escrever uma boa descrição.</p>
+
+<div class="warning">
+<strong>O erro sem <code>try/catch</code> é curto</strong>
+<p>Se você rodar o <code>insertOne</code> direto, o <code>mongosh</code> mostra só <code>MongoServerError: Document failed validation</code>. Os detalhes ficam em <code>e.errInfo</code>, e é preciso capturar o erro para vê-los. Numa aplicação Node, o mesmo objeto chega no <code>catch</code> — vale registrar o <code>errInfo</code> no log, porque ele diz qual campo recusou.</p>
+</div>
+
+<div class="trymongosh" data-goal="outre:preco: 99\.9 semerro">
+<p class="try-task"><strong>Missão:</strong> o documento abaixo grava o preço como texto. Troque para <strong>número</strong> e mostre o documento gravado — é o que o <code>bsonType: "number"</code> exigiria.</p>
+<pre class="script" data-file="mongosh">db.produtos.insertOne({ _id: 9, nome: "Moletom", preco: "99,90", estoque: 5, categoria: "roupa" });
+db.produtos.findOne({ _id: 9 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.insertOne({ _id: 9, nome: "Moletom", preco: 99.9, estoque: 5, categoria: "roupa" });
+db.produtos.findOne({ _id: 9 })</pre>
+</div>
+
+<hr>
+
+<h2>4. As regras que você vai usar em 90% dos casos</h2>
+
+<p>Um contrato completo tem dezenas de palavras-chave. Na prática, seis resolvem quase tudo. As palavras são em inglês porque o JSON Schema é um padrão internacional — a tradução vai na tabela.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Palavra-chave</th><th>O que exige</th><th>Exemplo</th></tr>
+<tr><td><code>bsonType</code></td><td>o tipo do valor</td><td><code>{ bsonType: "string" }</code></td></tr>
+<tr><td><code>required</code></td><td>os campos que precisam existir</td><td><code>required: ["nome", "preco"]</code></td></tr>
+<tr><td><code>properties</code></td><td>as regras de cada campo</td><td><code>properties: { preco: { … } }</code></td></tr>
+<tr><td><code>enum</code></td><td>a lista fechada de valores</td><td><code>enum: ["roupa", "casa"]</code></td></tr>
+<tr><td><code>minimum</code> / <code>maximum</code></td><td>o limite numérico</td><td><code>minimum: 0</code></td></tr>
+<tr><td><code>description</code></td><td>o texto que aparece no erro</td><td><code>description: "preço em reais"</code></td></tr>
+</table>
+</div>
+
+<p>Os tipos BSON têm nomes próprios. Confundi-los é a causa mais comum de validador que "não funciona":</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>bsonType</th><th>Aceita</th><th>Cuidado</th></tr>
+<tr><td><code>string</code></td><td>texto entre aspas</td><td><code>"49,90"</code> é texto, mesmo parecendo número</td></tr>
+<tr><td><code>int</code></td><td>inteiro de 32 bits</td><td><code>10.0</code> é <code>double</code>, não <code>int</code></td></tr>
+<tr><td><code>long</code></td><td>inteiro de 64 bits</td><td>use quando o número pode passar de 2 bilhões</td></tr>
+<tr><td><code>double</code></td><td>número com casas decimais</td><td><code>49.9</code> é <code>double</code></td></tr>
+<tr><td><code>number</code></td><td>qualquer número (<code>int</code>, <code>long</code>, <code>double</code>)</td><td>é o mais tolerante para preço</td></tr>
+<tr><td><code>bool</code></td><td><code>true</code> / <code>false</code></td><td>não aceita <code>"true"</code> como texto</td></tr>
+<tr><td><code>date</code></td><td><code>ISODate("…")</code></td><td>texto com data não é <code>date</code></td></tr>
+<tr><td><code>objectId</code></td><td><code>ObjectId("…")</code></td><td>texto com o mesmo hexadecimal não serve</td></tr>
+<tr><td><code>array</code></td><td>lista <code>[ … ]</code></td><td>documento único não é array</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:estoque: 0 semerro">
+<p class="try-task"><strong>Missão:</strong> o contrato exige o campo <code>estoque</code> (inteiro, mínimo 0). O documento abaixo não tem esse campo — acrescente <code>estoque: 0</code> e mostre a ficha gravada.</p>
+<pre class="script" data-file="mongosh">db.produtos.insertOne({ _id: 9, nome: "Moletom", preco: 99.9, categoria: "roupa" });
+db.produtos.findOne({ _id: 9 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.insertOne({ _id: 9, nome: "Moletom", preco: 99.9, estoque: 0, categoria: "roupa" });
+db.produtos.findOne({ _id: 9 })</pre>
+</div>
+
+<hr>
+
+<h2>5. Lista fechada de valores: <code>enum</code></h2>
+
+<p><code>enum</code> ("enumeração") é uma lista de valores aceitos. Serve para categoria, status, tipo de frete — tudo o que não pode ser inventado. O documento com categoria fora da lista é recusado, e o detalhe do erro mostra o valor recebido.</p>
+
+<pre class="file" data-file="enum.js">try {
+  db.produtos_v.insertOne({ _id: 3, nome: "Boné", preco: 39.9, categoria: "acessorio" })
+} catch (e) {
+  print(e.name + ": " + e.message)
+  printjson(e.errInfo.details.schemaRulesNotSatisfied)
+}</pre>
+
+<pre class="term">loja> try {
+...   db.produtos_v.insertOne({ _id: 3, nome: "Boné", preco: 39.9, categoria: "acessorio" })
+... } catch (e) {
+...   print(e.name + ": " + e.message)
+...   printjson(e.errInfo.details.schemaRulesNotSatisfied)
+... }
+MongoServerError: Document failed validation
+[
+  {
+    operatorName: 'properties',
+    propertiesNotSatisfied: [
+      {
+        propertyName: 'categoria',
+        description: 'só roupa ou casa',
+        details: [
+          {
+            operatorName: 'enum',
+            specifiedAs: {
+              enum: [
+                'roupa',
+                'casa'
+              ]
+            },
+            reason: 'value was not found in enum',
+            consideredValue: 'acessorio'
+          }
+        ]
+      }
+    ]
+  }
+]</pre>
+
+<p>O motivo agora é <code>'value was not found in enum'</code> e o valor recebido foi <code>'acessorio'</code>. A correção é usar um dos valores da lista — ou acrescentar <code>"acessorio"</code> ao contrato, decisão de negócio, não de código. Este é o tipo de erro que a Ana queria ter visto <em>antes</em> de o dado entrar.</p>
+
+<hr>
+
+<h2>6. Aplicar o contrato numa coleção que já existe: <code>collMod</code></h2>
+
+<p>Nem sempre você cria a coleção do zero. A coleção <code>produtos</code> já tinha três documentos quando a Ana decidiu validar. O comando é <code>collMod</code> ("modificar coleção"), dentro de <code>runCommand</code>, porque não é um método de coleção como o <code>find()</code>.</p>
+
+<pre class="file" data-file="collmod.js">db.runCommand({
+  collMod: "produtos",
+  validator: { $jsonSchema: {
+    bsonType: "object",
+    required: ["nome", "preco", "categoria"],
+    properties: { preco: { bsonType: "number", minimum: 0 } }
+  } },
+  validationLevel: "strict",
+  validationAction: "error"
+})</pre>
+
+<dl class="anatomy">
+  <dt>runCommand</dt><dd>executa um comando administrativo do servidor. Devolve um objeto com o resultado, e não um cursor.</dd>
+  <dt>collMod: "produtos"</dt><dd>o comando e o nome da coleção que vai ser modificada.</dd>
+  <dt>validator</dt><dd>o novo contrato. Substitui o anterior por inteiro — não há "merge" de regras.</dd>
+  <dt>validationLevel</dt><dd><code>"strict"</code> valida tudo; <code>"moderate"</code> valida inserções e só valida atualizações de documentos que já eram válidos.</dd>
+  <dt>validationAction</dt><dd><code>"error"</code> recusa; <code>"warn"</code> grava e registra no log do servidor.</dd>
+</dl>
+
+<pre class="term">loja> db.runCommand({ collMod: "produtos", validationAction: "warn" })
+{ ok: 1 }</pre>
+
+<p>O <code>{ ok: 1 }</code> quer dizer que o comando foi aceito. A partir daí, todo <code>insertOne</code> ou <code>updateOne</code> na coleção passa pela conferência. Com <code>validationAction: "warn"</code>, o documento inválido <strong>entra</strong> e o servidor apenas anota no log — útil para medir quantos documentos antigos violariam a regra antes de ligar o modo <code>"error"</code>.</p>
+
+<div class="tip">
+<strong>Ordem segura para ligar a validação num sistema em produção</strong>
+<p>Primeiro <code>validationAction: "warn"</code> por alguns dias, observando o log. Depois corrija os documentos que aparecem. Só então mude para <code>"error"</code>. Ligar direto no <code>"error"</code> pode derrubar uma importação que sempre funcionou.</p>
+</div>
+
+<hr>
+
+<h2>7. Achar os documentos fora do contrato</h2>
+
+<p>O mesmo <code>$jsonSchema</code> serve como filtro de consulta. Em vez de perguntar "quais documentos falham na validação?", você descreve a forma errada e pede os que casam. É a ferramenta para limpar a base antes de apertar o modo <code>"error"</code>.</p>
+
+<pre class="file" data-file="procura.js">db.produtos.find({ $jsonSchema: { properties: { preco: { bsonType: "string" } } } })</pre>
+
+<pre class="term">loja> db.produtos.find({ $jsonSchema: { properties: { preco: { bsonType: "string" } } } })
+[
+  { _id: 9, nome: 'Moletom', preco: '99,90', categoria: 'roupa' },
+  { _id: 11, nome: 'Boné', preco: '39,90', categoria: 'roupa' },
+  { _id: 14, nome: 'Boné', preco: '39,90', categoria: 'roupa' }
+]</pre>
+
+<p>Três documentos com preço em texto, todos anteriores ao contrato (dois entraram no modo <code>"warn"</code>). Note que <code>properties</code> sem <code>required</code> casa com qualquer documento que <em>tenha</em> o campo no tipo indicado — documentos sem o campo passam. Para achar os que não têm o campo, use <code>$exists: false</code> (aula <a href="op-exists.html">$exists</a>).</p>
+
+<p>Outro uso: <code>db.produtos_v.find({ $jsonSchema: { required: ["estoque"] } })</code> lista os documentos que têm <code>estoque</code> — útil para conferir a cobertura de um campo novo antes de torná-lo obrigatório.</p>
+
+<div class="trymongosh" data-goal="out:Moletom semerro">
+<p class="try-task"><strong>Missão:</strong> o banco tem um produto com o preço gravado como <strong>texto</strong>. Use <code>$type: "string"</code> para encontrá-lo. A busca inicial procura os de preço numérico e devolve três produtos.</p>
+<pre class="script" data-file="mongosh">db.produtos.insertOne({ _id: 9, nome: "Moletom", preco: "99,90", estoque: 1, categoria: "roupa" });
+db.produtos.find({ preco: { $type: "number" } })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.insertOne({ _id: 9, nome: "Moletom", preco: "99,90", estoque: 1, categoria: "roupa" });
+db.produtos.find({ preco: { $type: "string" } })</pre>
+</div>
+
+<hr>
+
+<h2>8. O custo da validação</h2>
+
+<p>Toda escrita passa a custar uma verificação a mais: o servidor percorre o documento comparando com o contrato. Em documentos pequenos e regras simples, é desprezível. Em <code>insertMany</code> com 100 mil documentos e um contrato com dezenas de regras aninhadas, aparece — cada documento é conferido individualmente.</p>
+
+<p>Há também o custo de manutenção: o contrato é código que vive no banco. Mudou a regra de negócio, você precisa de um <code>collMod</code> (e de um plano para os documentos antigos). E o <code>validator</code> não substitui índice: ele garante forma, não desempenho.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O que a validação garante</th><th>O que ela não faz</th></tr>
+<tr><td>o campo existe e tem o tipo certo</td><td>não impede campo a mais</td></tr>
+<tr><td>o valor está na lista permitida</td><td>não verifica se o <code>_id</code> referenciado existe</td></tr>
+<tr><td>o número está dentro do limite</td><td>não corrige os documentos antigos</td></tr>
+<tr><td>a regra vale para qualquer cliente</td><td>não substitui índice nem transação</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os três casos abaixo foram reproduzidos no laboratório. O primeiro é o mais comum; o terceiro é o que mais confunde, porque o erro acontece ao <em>criar</em> a coleção.</p>
+
+<div class="cenario">
+<strong>Erro 1 — preço em texto</strong>
+<p>O dado veio da planilha com vírgula decimal e virou string:</p>
+<pre class="file" data-file="preco.js">db.produtos_v.insertOne({ _id: 2, nome: "Moletom", preco: "99,90", categoria: "roupa" })</pre>
+<pre class="out">MongoServerError: Document failed validation</pre>
+<p>Sem o <code>try/catch</code>, é só isso que aparece. O detalhe (seção 3) mostra <code>propertyName: 'preco'</code>, <code>reason: 'type did not match'</code> e <code>consideredType: 'string'</code>. A correção é gravar <code>preco: 99.9</code> — número com ponto, não texto com vírgula. Na importação, converta antes de inserir.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — valor fora do <code>enum</code></strong>
+<p>A categoria não está na lista permitida:</p>
+<pre class="file" data-file="categoria.js">db.produtos_v.insertOne({ _id: 3, nome: "Boné", preco: 39.9, categoria: "acessorio" })</pre>
+<pre class="out">MongoServerError: Document failed validation</pre>
+<p>O detalhe traz <code>operatorName: 'enum'</code>, <code>reason: 'value was not found in enum'</code> e <code>consideredValue: 'acessorio'</code>. Duas correções possíveis, e a escolha é de negócio: usar <code>"roupa"</code>/<code>"casa"</code> ou acrescentar <code>"acessorio"</code> à lista com um <code>collMod</code>. Nunca "resolva" desligando a validação.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — nome de tipo inventado</strong>
+<p>Aqui o erro não é no documento: é no contrato. Alguém traduziu <code>object</code> para <code>"objeto"</code>:</p>
+<pre class="file" data-file="tipo.js">db.createCollection("teste_schema", { validator: { $jsonSchema: { bsonType: "objeto" } } })</pre>
+<pre class="out">MongoServerError: Unknown type name alias: objeto</pre>
+<p>Os nomes de <code>bsonType</code> são fixos em inglês: <code>object</code>, <code>string</code>, <code>number</code>, <code>bool</code>, <code>date</code>, <code>objectId</code>, <code>array</code>. Outro erro parecido: <code>required: "nome"</code> em vez de <code>required: ["nome"]</code> devolve <code>$jsonSchema keyword 'required' must be an array, but found an element of type string</code>. O contrato é conferido na hora da criação — teste-o num banco de rascunho antes de aplicar em produção.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida do validador</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção ou palavra</th><th>Valores</th><th>Efeito</th></tr>
+<tr><td><code>validator</code></td><td>objeto com <code>$jsonSchema</code></td><td>o contrato da coleção</td></tr>
+<tr><td><code>validationLevel</code></td><td><code>"strict"</code>, <code>"moderate"</code>, <code>"off"</code></td><td>quais escritas são conferidas</td></tr>
+<tr><td><code>validationAction</code></td><td><code>"error"</code>, <code>"warn"</code></td><td>recusar ou só avisar</td></tr>
+<tr><td><code>bsonType</code></td><td><code>object</code>, <code>string</code>, <code>number</code>, <code>int</code>, <code>bool</code>, <code>date</code>, <code>objectId</code>, <code>array</code></td><td>o tipo exigido</td></tr>
+<tr><td><code>required</code></td><td>array de nomes</td><td>campos que precisam existir</td></tr>
+<tr><td><code>properties</code></td><td>objeto de regras</td><td>regras por campo</td></tr>
+<tr><td><code>enum</code></td><td>array de valores</td><td>lista fechada</td></tr>
+<tr><td><code>minimum</code> / <code>maximum</code></td><td>número</td><td>limites do valor</td></tr>
+<tr><td><code>description</code></td><td>texto</td><td>aparece no erro de validação</td></tr>
+<tr><td><code>collMod</code></td><td>nome da coleção</td><td>altera o contrato de uma coleção existente</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o <code>required</code> faz num JSON Schema?</p><label><input type="radio" name="q1"> exige que o campo tenha um valor mínimo</label><label><input type="radio" name="q1"> lista os campos que todo documento precisa ter</label><label><input type="radio" name="q1"> torna o campo único na coleção</label><label><input type="radio" name="q1"> cria um índice automaticamente</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Um preço gravado como <code>"99,90"</code> passa num campo com <code>bsonType: "number"</code>?</p><label><input type="radio" name="q2"> sim, porque parece um número</label><label><input type="radio" name="q2"> sim, mas é convertido automaticamente</label><label><input type="radio" name="q2"> não, porque é texto (<code>string</code>)</label><label><input type="radio" name="q2"> depende do índice</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual a diferença entre <code>validationAction: "error"</code> e <code>"warn"</code>?</p><label><input type="radio" name="q3"> <code>"error"</code> recusa a escrita; <code>"warn"</code> grava e registra no log</label><label><input type="radio" name="q3"> <code>"warn"</code> apaga o documento inválido</label><label><input type="radio" name="q3"> não há diferença prática</label><label><input type="radio" name="q3"> <code>"error"</code> só vale para inserções</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.createCollection("produtos_v", { <input data-answer="validator">: { $jsonSchema: { bsonType: "object", required: ["nome", "preco"] } } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><strong>JSON Schema</strong> é um contrato que descreve a forma do documento; no MongoDB ele vive na opção <code>validator</code> da coleção.</li>
+  <li>A validação vale para <strong>todos</strong> os clientes — aplicação, scripts e o próprio <code>mongosh</code>.</li>
+  <li><code>bsonType</code>, <code>required</code>, <code>properties</code>, <code>enum</code>, <code>minimum</code> e <code>description</code> resolvem quase todo contrato.</li>
+  <li>O erro real é <code>MongoServerError: Document failed validation</code>; os detalhes ficam em <code>e.errInfo.details</code>.</li>
+  <li><code>"99,90"</code> é <code>string</code>, não <code>number</code>; <code>10.0</code> é <code>double</code>, não <code>int</code>.</li>
+  <li><code>collMod</code> aplica ou altera o contrato numa coleção que já existe; substitui o validador inteiro.</li>
+  <li><code>validationAction: "warn"</code> grava e registra no log; <code>"error"</code> recusa. Comece pelo <code>warn</code> em produção.</li>
+  <li><code>$jsonSchema</code> também funciona como filtro de <code>find()</code>, para achar os documentos fora do contrato.</li>
+  <li>Validar custa uma verificação por escrita e não substitui índice, transação nem disciplina de modelagem.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

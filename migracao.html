@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB Mudando o Formato dos Documentos — migração sem parar o sistema | Guia MongoDB</title>
+<meta name="description" content="Migração de dados no MongoDB para iniciantes: campo de versão, $rename, mudança de tipo com pipeline, $unset e migração em lotes, com erros reais explicados.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Mudando o Formato dos Documentos</span></h1>
+
+<p class="intro">A <strong>Ana</strong> começou com um campo <code>cidade</code>. Depois percebeu que precisava do bairro também, e que a idade estava gravada como texto em metade dos documentos. O sistema já estava rodando, com clientes usando. Ela não podia parar tudo, apagar a coleção e recomeçar. Precisava <strong>migrar</strong>: mudar o formato dos documentos que já existem, sem derrubar quem está lendo. No MongoDB isso é feito em passos pequenos: marcar a versão do formato, renomear, converter tipos, remover o que sobrou e rodar em lotes para não sobrecarregar o servidor. Nesta aula você vai ver cada passo com a saída real, os comandos que fazem isso em milhares de documentos de uma vez e as mensagens de erro que aparecem quando o caminho é o errado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que migrar em passos é mais seguro do que "apagar e recriar".</li>
+  <li>Como marcar documentos com um campo <code>versao</code> e achar os que faltam.</li>
+  <li>Como renomear um campo com <code>$rename</code>, inclusive para dentro de um documento aninhado.</li>
+  <li>Como mudar o tipo de um campo com <code>updateMany</code> e pipeline (<code>$toString</code>, <code>$toInt</code>).</li>
+  <li>Como remover um campo antigo com <code>$unset</code> e ler o <code>modifiedCount</code>.</li>
+  <li>Como migrar em lotes com um laço no <code>mongosh</code>.</li>
+  <li>O que fazer antes de começar: backup, cópia de teste e janela de manutenção.</li>
+  <li>Por que o código precisa ler os dois formatos durante a transição.</li>
+  <li>Os três erros reais desta aula, com a mensagem que o MongoDB devolve.</li>
+  <li>Uma receita de migração em cinco passos, com a ordem que evita retrabalho.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, no banco <code>loja</code>, na máquina fictícia da Ana (<code>ana@notebook</code>), com as coleções padrão do guia. As caixas "Experimente" rodam no simulador do <code>mongosh</code>, que começa sempre com o banco padrão intacto.</p>
+
+<div class="warning">
+<strong>Antes de qualquer migração: backup</strong>
+<p>Os comandos desta aula alteram dados de verdade. Rode <code>mongodump</code> antes (aula <a href="mongodump.html">mongodump</a>), teste o script numa cópia do banco e só então aponte para produção. Um <code>updateMany({}, …)</code> sem filtro não tem desfazer.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: reformar a loja com as portas abertas</h2>
+
+<p>Pense numa loja que precisa trocar o piso. Fechar por uma semana custa caro; arrancar tudo de uma vez e colocar o piso novo é rápido, mas ninguém compra durante a obra. A alternativa é reformar por setores, à noite, deixando o resto da loja funcionando — e sinalizando com uma placa onde o piso já é novo.</p>
+
+<p>Migrar dados é isso. O "piso novo" é o formato novo do documento; a "placa" é o campo <code>versao</code>; os "setores" são os lotes de documentos. Quem lê o banco durante a obra precisa entender as duas placas — e é por isso que o código da aplicação, por um tempo, lê o formato antigo e o novo.</p>
+
+<p>A pressa é a inimiga. O comando <code>updateMany({}, { … })</code> altera a coleção inteira numa tacada: se ele travar no meio, você fica com metade dos documentos em cada formato e sem saber onde parou. Em lotes, você sabe exatamente onde parou e pode continuar de onde estava.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na reforma da loja</th><th>Na migração</th></tr>
+<tr><td>A placa indicando o setor já reformado</td><td>O campo <code>versao</code></td></tr>
+<tr><td>Reformar um setor por noite</td><td>Migrar um lote de documentos por vez</td></tr>
+<tr><td>O piso antigo ainda atende quem está no setor vizinho</td><td>O código lê os dois formatos durante a transição</td></tr>
+<tr><td>A planta guardada na gaveta</td><td>O backup feito antes de começar</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O plano em cinco passos</h2>
+
+<p>Toda migração deste guia segue a mesma ordem. Pular um passo costuma custar mais tempo do que fazer.</p>
+
+<ol>
+  <li><strong>Descreva o formato novo</strong> no papel (ou numa <code>div.note</code> do projeto): quais campos entram, quais saem, quais mudam de tipo.</li>
+  <li><strong>Faça backup</strong> e teste o script numa cópia do banco.</li>
+  <li><strong>Marque a versão</strong> nos documentos que ainda não têm, para saber quem já foi migrado.</li>
+  <li><strong>Migre em lotes</strong>, com um filtro que sempre selecione o que falta.</li>
+  <li><strong>Limpe</strong> o que sobrou (campos antigos, índices antigos, código que lia o formato velho).</li>
+</ol>
+
+<p>O passo 3 é o mais subestimado. Sem uma marca, cada execução do script mexe nos mesmos documentos ou, pior, converte duas vezes (um número que vira texto e depois tenta virar texto de novo). Com a marca, o script pode ser repetido à vontade: ele só pega o que falta.</p>
+
+<pre class="file" data-file="marca.js">db.usuarios.countDocuments({ versao: { $exists: false } })</pre>
+
+<dl class="anatomy">
+  <dt>countDocuments</dt><dd>conta os documentos que casam com o filtro, sem trazer os dados.</dd>
+  <dt>{ }</dt><dd>o filtro. Aqui não é vazio: tem uma condição.</dd>
+  <dt>versao</dt><dd>o campo que vai marcar o formato. Quem não tem o campo é "antigo".</dd>
+  <dt>$exists: false</dt><dd>o operador que casa quando o campo <strong>não</strong> existe. É diferente de "campo com valor nulo".</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.countDocuments({ versao: { $exists: false } })
+3</pre>
+
+<p>Três documentos sem a marca. Agora o <code>updateMany</code> que os marca, com o mesmo filtro:</p>
+
+<pre class="file" data-file="marca2.js">db.usuarios.updateMany(
+  { versao: { $exists: false } },
+  { $set: { versao: 1 } }
+)</pre>
+
+<pre class="term">loja> db.usuarios.updateMany({ versao: { $exists: false } }, { $set: { versao: 1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 3,
+  upsertedCount: 0
+}
+
+loja> db.usuarios.updateMany({ versao: { $exists: false } }, { $set: { versao: 1 } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 0,
+  modifiedCount: 0,
+  upsertedCount: 0
+}</pre>
+
+<p>A segunda execução casa zero documentos — e é exatamente isso que você quer ver. Um script de migração <strong>idempotente</strong> (pode rodar de novo sem estragar) sempre devolve <code>matchedCount: 0</code> quando não há mais nada para fazer.</p>
+
+<div class="trymongosh" data-goal="outre:matchedCount: 3 semerro">
+<p class="try-task"><strong>Missão:</strong> marque com <code>versao: 1</code> os usuários que <strong>ainda não têm</strong> o campo. O filtro inicial procura <code>versao: 1</code>, que ninguém tem, e casa zero documentos.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateMany({ versao: 1 }, { $set: { versao: 1 } })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateMany({ versao: { $exists: false } }, { $set: { versao: 1 } })</pre>
+</div>
+
+<hr>
+
+<h2>3. Renomear um campo: <code>$rename</code></h2>
+
+<p>Renomear é a mudança mais comum e a que mais quebra código: quem procurava <code>cidade</code> passa a não achar nada. O operador <code>$rename</code> move o valor de um campo para outro nome no mesmo documento, em todos os que casarem com o filtro.</p>
+
+<pre class="file" data-file="rename.js">db.usuarios.updateMany({}, { $rename: { cidade: "municipio" } })</pre>
+
+<dl class="anatomy">
+  <dt>updateMany</dt><dd>altera todos os documentos que casam com o filtro. O filtro <code>{}</code> é "todos" — use com consciência.</dd>
+  <dt>$rename</dt><dd>o operador que move o valor de um campo para outro nome.</dd>
+  <dt>cidade</dt><dd>o nome <strong>antigo</strong>, a origem. Se ele não existir, o documento não é alterado.</dd>
+  <dt>"municipio"</dt><dd>o nome <strong>novo</strong>, o destino. Se já existir um campo com esse nome, ele é substituído.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.updateMany({}, { $rename: { cidade: "municipio" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 3,
+  upsertedCount: 0
+}
+
+loja> db.usuarios.find({}, { nome: 1, municipio: 1, _id: 0 })
+[
+  { nome: 'Ana', municipio: 'São Paulo' },
+  { nome: 'Bruno', municipio: 'Rio de Janeiro' },
+  { nome: 'Carla', municipio: 'São Paulo' }
+]</pre>
+
+<p>O <code>modifiedCount: 3</code> confirma que os três documentos mudaram. Se algum não tivesse o campo <code>cidade</code>, ele continuaria contando em <code>matchedCount</code> mas não em <code>modifiedCount</code> — a diferença entre "casou" e "mudou" é a primeira coisa a olhar quando um script de migração "não faz nada".</p>
+
+<p>O destino pode ser um caminho aninhado. Aqui o campo sai do nível de cima e entra dentro de <code>endereco</code>:</p>
+
+<pre class="file" data-file="aninha.js">db.usuarios.updateMany({}, { $rename: { cidade: "endereco.cidade" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateMany({}, { $rename: { cidade: "endereco.cidade" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 3,
+  upsertedCount: 0
+}
+
+loja> db.usuarios.findOne({ _id: 1 })
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  tags: [ 'dev', 'leitura' ],
+  vip: true,
+  endereco: { cidade: 'São Paulo' }
+}</pre>
+
+<p>Se <code>endereco</code> não existisse, o MongoDB criaria o documento aninhado. As consultas passam a usar o caminho com ponto: <code>db.usuarios.find({ "endereco.cidade": "São Paulo" })</code> devolve a Ana e a Carla. Índices antigos em <code>cidade</code> deixam de servir — e o índice novo em <code>endereco.cidade</code> precisa ser criado.</p>
+
+<div class="trymongosh" data-goal="outre:municipio: 'São Paulo' semerro">
+<p class="try-task"><strong>Missão:</strong> renomeie o campo <code>cidade</code> para <code>municipio</code> em todos os usuários e mostre a Ana. O comando inicial tenta renomear <code>cidade</code> para ela mesma, e nada muda.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateMany({}, { $rename: { cidade: "cidade" } });
+db.usuarios.findOne({ _id: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateMany({}, { $rename: { cidade: "municipio" } });
+db.usuarios.findOne({ _id: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>4. Mudar o tipo: pipeline de atualização</h2>
+
+<p>Renomear é fácil; mudar o tipo é onde a migração ganha corpo. O objeto de atualização comum só sabe definir valores fixos. Para converter o valor que já está no documento, é preciso o <strong>update em formato de pipeline</strong>: um array de estágios, igual ao da agregação, que enxerga o documento atual.</p>
+
+<pre class="file" data-file="converte.js">db.usuarios.updateMany({}, [
+  { $set: { idade: { $toString: "$idade" } } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>updateMany</dt><dd>percorre os documentos que casam com <code>{}</code> — todos.</dd>
+  <dt>[ … ]</dt><dd>o update como <strong>array</strong>. O MongoDB entende que é pipeline e avalia os estágios em ordem.</dd>
+  <dt>$set</dt><dd>o estágio que substitui o campo. No pipeline, aceita expressões.</dd>
+  <dt>$toString: "$idade"</dt><dd>lê o valor atual de <code>idade</code> e devolve o texto equivalente. <code>"$idade"</code> com cifrão significa "o valor deste campo".</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.updateMany({}, [{ $set: { idade: { $toString: "$idade" } } }])
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 3,
+  upsertedCount: 0
+}
+
+loja> db.usuarios.find({}, { nome: 1, idade: 1, _id: 0 })
+[
+  { nome: 'Ana', idade: '28' },
+  { nome: 'Bruno', idade: '34' },
+  { nome: 'Carla', idade: '25' }
+]</pre>
+
+<p>Repare nas aspas: <code>'28'</code> é texto agora. O caminho de volta é <code>$toInt</code> ou <code>$toDouble</code>, dependendo do tipo desejado. Também existem <code>$toDate</code> e <code>$toObjectId</code>, úteis quando a data ou o identificador foram gravados como texto no passado.</p>
+
+<p>O custo: o pipeline avalia expressão por documento, então é mais lento que um <code>$set</code> fixo. Em 2 milhões de documentos, essa diferença é a razão de migrar em lotes e fora do horário de pico.</p>
+
+<div class="trymongosh" data-goal="outre:idade: 25, semerro">
+<p class="try-task"><strong>Missão:</strong> a idade da Carla foi gravada como texto. Grave como <strong>número</strong> e mostre a ficha dela. O código inicial grava <code>"25"</code>, com aspas.</p>
+<pre class="script" data-file="mongosh">db.usuarios.updateOne({ _id: 3 }, { $set: { idade: "25" } });
+db.usuarios.findOne({ _id: 3 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.updateOne({ _id: 3 }, { $set: { idade: 25 } });
+db.usuarios.findOne({ _id: 3 })</pre>
+</div>
+
+<hr>
+
+<h2>5. Remover o que sobrou: <code>$unset</code></h2>
+
+<p>Campo que não é mais usado é peso: ocupa espaço, aparece na tela e confunde quem lê o documento. Depois que o código novo está no ar e ninguém mais lê o campo antigo, ele sai. O operador é <code>$unset</code>, e o valor não importa (a convenção é <code>""</code>).</p>
+
+<pre class="file" data-file="unset.js">db.usuarios.updateMany({}, { $unset: { vip: "" } })</pre>
+
+<pre class="term">loja> db.usuarios.updateMany({}, { $unset: { vip: "" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 3,
+  modifiedCount: 1,
+  upsertedCount: 0
+}</pre>
+
+<p><code>matchedCount: 3</code> e <code>modifiedCount: 1</code>: os três documentos casaram com o filtro, mas só um tinha o campo <code>vip</code> (a Ana). Nos outros dois, o <code>$unset</code> não tinha o que remover. Se o seu número de <code>modifiedCount</code> for menor do que o esperado, é sinal de que o campo não existe em todos os documentos — o que pode ser um problema de migração anterior.</p>
+
+<p>Uma armadilha: remover campo que a aplicação antiga ainda lê. Se dois servidores rodam versões diferentes do código, o antigo passa a receber documentos sem o campo e mostra "undefined". Por isso a ordem é sempre: <strong>código novo primeiro, remoção por último</strong>.</p>
+
+<hr>
+
+<h2>6. Migrar em lotes: o laço que dá para repetir</h2>
+
+<p>Em coleções grandes, um <code>updateMany({})</code> segura o servidor por muito tempo e enche o log de operações. O jeito profissional é processar em lotes com um laço que sempre busca o que falta, usando o último <code>_id</code> visto como ponto de partida.</p>
+
+<pre class="file" data-file="lotes.js">let processados = 0;
+let ultimo = null;
+
+while (true) {
+  const filtro = { versao: { $exists: false } };
+  if (ultimo !== null) filtro._id = { $gt: ultimo };
+
+  const lote = db.usuarios.find(filtro).sort({ _id: 1 }).limit(2).toArray();
+  if (!lote.length) break;
+
+  db.usuarios.updateMany(
+    { _id: { $in: lote.map(d => d._id) } },
+    { $set: { versao: 1 } }
+  );
+
+  processados += lote.length;
+  ultimo = lote[lote.length - 1]._id;
+  print("lote de " + lote.length + " documento(s); total " + processados);
+}
+print("fim: " + processados + " documentos migrados");</pre>
+
+<dl class="anatomy">
+  <dt>let ultimo</dt><dd>o marcador de onde o lote anterior parou. Começa nulo e passa a ser o último <code>_id</code> lido.</dd>
+  <dt>filtro._id = { $gt: ultimo }</dt><dd>a condição "só os documentos depois do último que eu vi". Evita reler o mesmo lote para sempre.</dd>
+  <dt>.sort({ _id: 1 }).limit(2)</dt><dd>ordem crescente e no máximo dois documentos por volta. O limite é o tamanho do lote — 2 aqui para o exemplo caber na tela; em produção, 500 ou 1.000.</dd>
+  <dt>lote.map(d => d._id)</dt><dd>extrai só os identificadores para o <code>$in</code>, sem reenviar os documentos inteiros.</dd>
+  <dt>print(…)</dt><dd>mostra o progresso. Em produção, isso vira log.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja lotes.js
+lote de 2 documento(s); total 2
+lote de 1 documento(s); total 3
+fim: 3 documentos migrados</pre>
+
+<p>O laço termina quando o <code>find</code> devolve uma lista vazia. Se o script cair no meio, rodar de novo continua de onde parou — porque o filtro <code>{ versao: { $exists: false } }</code> só pega o que falta. Essa é a propriedade mais importante de um script de migração: <strong>poder ser interrompido e retomado</strong>.</p>
+
+<div class="note">
+<strong>O <code>skip</code> não é a ferramenta certa aqui</strong>
+<p>Muita gente escreve o laço com <code>.skip(n).limit(500)</code>. Funciona em coleções pequenas, mas fica lento quando <code>n</code> cresce (o servidor precisa percorrer e descartar os primeiros documentos) e pode pular documentos se algum for removido no meio. O marcador por <code>_id</code> não tem nenhum dos dois problemas.</p>
+</div>
+
+<hr>
+
+<h2>7. A ordem que evita retrabalho</h2>
+
+<p>Migração bem-sucedida é uma questão de sequência. A tabela abaixo é a ordem usada em sistemas que não podem parar.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Passo</th><th>O que fazer</th><th>Como saber que terminou</th></tr>
+<tr><td>1</td><td>Publicar o código que lê os dois formatos</td><td>aplicação no ar, sem erro nos logs</td></tr>
+<tr><td>2</td><td>Marcar os documentos com <code>versao</code></td><td><code>countDocuments({ versao: { $exists: false } })</code> igual a 0</td></tr>
+<tr><td>3</td><td>Renomear e converter campos, em lotes</td><td><code>matchedCount: 0</code> na nova execução</td></tr>
+<tr><td>4</td><td>Criar os índices do formato novo</td><td><code>getIndexes()</code> mostra o índice</td></tr>
+<tr><td>5</td><td>Remover campos e índices antigos</td><td><code>modifiedCount</code> estável e código antigo desligado</td></tr>
+<tr><td>6</td><td>Remover do código a leitura do formato antigo</td><td>testes passando com um só formato</td></tr>
+</table>
+</div>
+
+<p>O passo 1 é o que permite os outros: enquanto o código novo não está no ar, migrar dados quebra a aplicação. O passo 5 é o último porque remover campo é a única operação sem volta barata — e a que mais dói se você descobrir tarde que alguém ainda usava.</p>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>Os três casos abaixo foram reproduzidos no laboratório. Todos são erros de comando — e todos têm mensagem clara se você souber ler.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$rename</code> dentro de um array</strong>
+<p>Renomear o campo de todos os itens de um pedido, de uma vez:</p>
+<pre class="file" data-file="errado1.js">db.pedidos.updateMany({}, { $rename: { "itens.produto": "itens.nome" } })</pre>
+<pre class="out">MongoServerError: cannot use the part (itens of itens.produto) to traverse the element ({itens: [ { produto: "Camiseta", qtd: 1, preco: 49.9 } ]})</pre>
+<p>Traduzindo: o <code>$rename</code> não atravessa arrays. Ele precisa de um caminho direto até um campo de documento. Para renomear dentro de um array, é preciso um pipeline com <code>$map</code>, ou migrar item por item com o operador posicional. Se a estrutura tem array no caminho, o <code>$rename</code> não serve.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — misturar operador com campo comum</strong>
+<p>O objeto de atualização tem de ser <em>todo</em> de operadores (<code>$set</code>, <code>$unset</code>, …) ou <em>todo</em> pipeline (array). Misturar os dois não é aceito:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.updateOne({ _id: 1 }, { $set: { vivacidade: 1 }, "nome": "Ana" })</pre>
+<pre class="out">MongoServerError: Unknown modifier: nome. Expected a valid update modifier or pipeline-style update specified as an array</pre>
+<p>A mensagem chama <code>nome</code> de "modificador desconhecido" porque todo campo no primeiro nível do objeto de update precisa começar com <code>$</code>. A correção é colocar <code>nome</code> dentro do <code>$set</code>: <code>{ $set: { vivacidade: 1, nome: "Ana" } }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$rename</code> para o mesmo nome</strong>
+<p>Um erro de digitação no destino, igual ao nome de origem:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.updateMany({}, { $rename: { nome: "nome" } })</pre>
+<pre class="out">MongoServerError: The source and target field for $rename must differ: nome: "nome"</pre>
+<p><em>"The source and target field for $rename must differ"</em> quer dizer que origem e destino têm de ser diferentes. Parece óbvio, mas acontece quando o nome do campo novo é montado por uma variável que saiu vazia. Vale conferir a variável antes de rodar em produção.</p>
+</div>
+
+<hr>
+
+<h2>9. O que fazer com os documentos que já estão errados</h2>
+
+<p>Migração também serve para consertar dados que entraram errados. O caminho é o mesmo: achar, corrigir em lote e — desta vez — criar a validação para não repetir. Uma consulta com <code>$type</code> encontra os campos com o tipo errado; <code>$exists: false</code> encontra os que faltam.</p>
+
+<pre class="file" data-file="conserto.js">db.usuarios.find({ idade: { $type: "string" } })
+
+db.usuarios.find({ versao: { $exists: false } })</pre>
+
+<p>A primeira lista mostra quem tem a idade como texto; a segunda, quem ficou para trás na migração. Rode as duas depois de cada lote: o resultado deve encolher até ficar vazio. É a mesma lógica de uma reforma em que o mestre de obras confere o setor antes de passar para o próximo.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sintoma</th><th>Consulta de diagnóstico</th></tr>
+<tr><td>documentos não migrados</td><td><code>countDocuments({ versao: { $exists: false } })</code></td></tr>
+<tr><td>campo com tipo errado</td><td><code>find({ campo: { $type: "string" } })</code></td></tr>
+<tr><td>campo que devia existir e não existe</td><td><code>countDocuments({ campo: { $exists: false } })</code></td></tr>
+<tr><td>campo antigo ainda presente</td><td><code>find({ campoAntigo: { $exists: true } })</code></td></tr>
+<tr><td>índice antigo ainda ativo</td><td><code>getIndexes()</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida da migração</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th><th>Cuidado</th></tr>
+<tr><td><code>{ $set: { campo: valor } }</code></td><td>define um valor fixo</td><td>sobrescreve o que existia</td></tr>
+<tr><td><code>{ $rename: { antigo: "novo" } }</code></td><td>move o valor para outro nome</td><td>não atravessa arrays</td></tr>
+<tr><td><code>{ $unset: { campo: "" } }</code></td><td>remove o campo</td><td>irreversível sem backup</td></tr>
+<tr><td><code>[ { $set: { campo: { $toString: "$campo" } } } ]</code></td><td>converte usando o valor atual</td><td>mais lento que o <code>$set</code> fixo</td></tr>
+<tr><td><code>{ $exists: false }</code></td><td>acha quem não tem o campo</td><td>diferente de valor nulo</td></tr>
+<tr><td><code>{ $type: "string" }</code></td><td>acha pelo tipo do valor</td><td>use o nome BSON, não o nome em português</td></tr>
+<tr><td><code>matchedCount</code></td><td>quantos casaram com o filtro</td><td>não quer dizer que mudaram</td></tr>
+<tr><td><code>modifiedCount</code></td><td>quantos realmente mudaram</td><td>é o número que importa</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Como achar os documentos que ainda não foram migrados, marcados com o campo <code>versao</code>?</p><label><input type="radio" name="q1"> <code>find({ versao: null })</code></label><label><input type="radio" name="q1"> <code>find({ versao: { $exists: false } })</code></label><label><input type="radio" name="q1"> <code>find({ versao: 0 })</code></label><label><input type="radio" name="q1"> <code>find({ $migrado: true })</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O que <code>$rename</code> <strong>não</strong> faz?</p><label><input type="radio" name="q2"> renomear um campo no nível de cima do documento</label><label><input type="radio" name="q2"> mover um campo para dentro de um documento aninhado</label><label><input type="radio" name="q2"> atravessar um array no caminho</label><label><input type="radio" name="q2"> alterar vários documentos de uma vez</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Por que migrar em lotes em vez de um <code>updateMany({})</code> só?</p><label><input type="radio" name="q3"> porque dá para interromper e retomar, e o servidor sofre menos</label><label><input type="radio" name="q3"> porque o <code>updateMany</code> não aceita filtro vazio</label><label><input type="radio" name="q3"> porque lote é sempre mais rápido que um comando só</label><label><input type="radio" name="q3"> porque o MongoDB limita a 100 documentos por comando</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.updateMany({}, { <input data-answer="$rename">: { cidade: "municipio" } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Migrar é mudar o formato dos documentos existentes sem parar o sistema; faça em passos, não de uma vez.</li>
+  <li>Marque os documentos com um campo <code>versao</code> e use <code>{ versao: { $exists: false } }</code> para achar o que falta.</li>
+  <li>Um script de migração precisa ser <strong>idempotente</strong>: rodar de novo deve devolver <code>matchedCount: 0</code>.</li>
+  <li><code>$rename</code> move o valor para outro nome, inclusive para caminho aninhado, mas não atravessa arrays.</li>
+  <li>Para converter tipo, use pipeline: <code>updateMany({}, [ { $set: { idade: { $toString: "$idade" } } } ])</code>.</li>
+  <li><code>$unset</code> remove o campo; <code>modifiedCount</code> menor que <code>matchedCount</code> quer dizer que o campo não existia em todos.</li>
+  <li>Lotes com marcador por <code>_id</code> (<code>$gt</code>) são retomáveis e mais leves que <code>skip</code>.</li>
+  <li>Ordem segura: código que lê os dois formatos → marcar → migrar → indexar → remover o antigo.</li>
+  <li>Erros reais: <code>cannot use the part (itens of itens.produto) to traverse the element</code>, <code>Unknown modifier: nome</code> e <code>The source and target field for $rename must differ</code>.</li>
+  <li>Backup antes, cópia de teste primeiro, produção depois — e nunca <code>updateMany({})</code> sem saber o que ele pega.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

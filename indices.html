@@ -511,11 +511,8 @@ db.usuarios.listIndexes()
 // 3) criar um índice simples
 db.usuarios.createIndex({ cidade: 1 })
 
-// 4) criar vários de uma vez, com opções
-db.usuarios.createIndexes([
-  { key: { cidade: 1 }, name: "cidade_1" },
-  { key: { nome: 1 }, name: "nome_1" }
-])</pre>
+// 4) criar vários de uma vez (uma lista de campos)
+db.usuarios.createIndexes([{ nome: 1 }, { vip: 1 }])</pre>
 
 <div class="table-wrap">
 <table class="ref">
