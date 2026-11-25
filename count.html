@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB countDocuments() — contando documentos | Guia MongoDB</title>
+<meta name="description" content="countDocuments() do MongoDB para quem nunca contou nada num banco: contar a coleção inteira, contar com filtro, a diferença para estimatedDocumentCount() e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">countDocuments()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> está fechando o mês da lojinha de camisetas e precisa de números, não de fichas. Quantos clientes ela tem? Quantos pedidos ainda estão pendentes? Quantos produtos de casa sobraram na prateleira? Se ela usar o <code>find()</code> para responder, a tela enche de documentos e ela tem de contar de cabeça — e, com trezentos clientes, é aí que a planilha trava de novo. O MongoDB tem uma pergunta própria para isso: <code>countDocuments()</code> (contar documentos), que devolve <strong>um número</strong> em vez de uma lista. Nesta aula você aprende a contar tudo, a contar só o que obedece a um filtro, e a escolher entre contar de verdade e ler a etiqueta da caixa.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que contar é diferente de buscar — e por que o número sai mais barato que a lista.</li>
+  <li>A anatomia de <code>db.usuarios.countDocuments()</code>, parte por parte.</li>
+  <li>Contar a coleção inteira e ler o resultado (um número, sem colchetes).</li>
+  <li>Contar só quem obedece a um filtro, reaproveitando o que você já sabe de <code>find()</code>.</li>
+  <li>A diferença entre <code>countDocuments()</code> e <code>estimatedDocumentCount()</code>: contar ficha por ficha × ler a etiqueta.</li>
+  <li>O segundo objeto de opções, com <code>limit</code> e <code>skip</code> — e o estrago de um nome escrito errado.</li>
+  <li>Como transformar uma contagem no número de páginas de uma lista.</li>
+  <li>Contar campo que não existe, coleção que não existe e o que isso devolve.</li>
+  <li>Os três tropeços reais: filtro que não é objeto, operador inventado e opção com nome errado.</li>
+  <li>Quando usar <code>count()</code> (quase nunca), <code>countDocuments()</code> e a agregação com <code>$count</code>.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). O banco tem três usuários, três produtos e dois pedidos — os mesmos de todas as aulas do nível 1. As caixas "Experimente" rodam no seu navegador, sempre a partir desse banco padrão.</p>
+
+<hr>
+
+<h2>1. A ideia: a lista de presença e a pergunta "quantos?"</h2>
+
+<p>Numa sala de aula, o professor tem duas tarefas diferentes no começo da manhã. A primeira é <strong>ler a lista</strong>, nome por nome, para saber quem veio — isso é o <code>find()</code>. A segunda é, no fim da chamada, <strong>contar os risquinhos</strong> e escrever "vieram 27" no diário — isso é o <code>countDocuments()</code>. As duas tarefas olham as mesmas pessoas, mas o produto é outro: uma devolve nomes; a outra, um número.</p>
+
+<p>A diferença parece boba e não é. Quando a Ana pede ao banco "me traz todos os pedidos pendentes", o servidor precisa <em>enviar</em> cada documento pela rede até o <code>mongosh</code>, e o shell precisa <em>desenhar</em> cada um na tela. Com dois pedidos, nem se nota; com duzentos mil, é a diferença entre uma resposta instantânea e uma tela travada. Quando ela pede "quantos pedidos pendentes existem", o servidor faz a contagem <strong>lá dentro</strong> e manda um único número. Mesmo trabalho de leitura no disco, uma fração do trabalho de rede.</p>
+
+<p>É por isso que contar tem comando próprio, e não é preguiça de quem fez o MongoDB: é uma operação com outro custo e outro resultado. Guarde a regra prática: se você só precisa do <strong>tamanho</strong>, conte; se precisa do <strong>conteúdo</strong>, busque.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na sala de aula</th><th>No MongoDB</th></tr>
+<tr><td>Ler a lista de presença, nome por nome</td><td><code>db.usuarios.find()</code></td></tr>
+<tr><td>Contar os risquinhos e escrever "27"</td><td><code>db.usuarios.countDocuments()</code></td></tr>
+<tr><td>"Conta só os que chegaram antes das sete"</td><td><code>db.usuarios.countDocuments({ chegou: "cedo" })</code></td></tr>
+<tr><td>O número anotado no diário</td><td>A saída: um número, sem colchetes</td></tr>
+<tr><td>O caderno com os nomes, que fica na sala</td><td>A coleção, que a contagem não altera</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Contar também é ler</strong>
+<p><code>countDocuments()</code> não apaga, não altera e não move nada. Você pode contar mil vezes que os documentos continuam iguais. Quem escreve é <code>insertOne()</code> (aula <a href="insertOne.html">insertOne()</a>), <code>updateOne()</code> e <code>deleteOne()</code>.</p>
+</div>
+
+<hr>
+
+<h2>2. O <code>countDocuments()</code> mais simples: a gaveta inteira</h2>
+
+<p>Sem nada dentro dos parênteses, a pergunta é "quantos documentos existem nesta coleção?". O nome do método é comprido de propósito: existem outros jeitos de contar no MongoDB, e o nome diz exatamente qual deles você está usando — <em>count documents</em>, contar documentos.</p>
+
+<pre class="file" data-file="contar-tudo.js">db.usuarios.countDocuments()</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco atual</strong>, o <code>loja</code> que está aberto na sessão do <code>mongosh</code>. É o mesmo objeto de sempre; o nome dele aparece no prompt.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) que vai ser contada. O ponto significa "dentro de". Se o nome estiver errado, a resposta é <code>0</code> — sem erro (seção 8).</dd>
+  <dt>.countDocuments</dt><dd>o <strong>método de contagem</strong>. Ele existe em toda coleção, como o <code>find</code>, e devolve um número. Note o "D" maiúsculo no meio: <code>countDocuments</code>, não <code>countdocuments</code> — o MongoDB diferencia maiúsculas de minúsculas.</dd>
+  <dt>()</dt><dd>os parênteses <strong>chamam</strong> o método. Vazios, significam "sem filtro", ou seja, "conte todos". É o que separa "a função de contar" de "conte agora".</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.countDocuments()
+3
+loja></pre>
+
+<p>Um número, sozinho, sem colchetes e sem chaves. Essa é a marca da contagem: o resultado é um <strong>número inteiro</strong>, não um documento. Compare com o que o <code>find()</code> devolve para a mesma gaveta — a lista inteira, com os três documentos por extenso (aula <a href="find.html">find()</a>). É o mesmo dado, embalado de outro jeito.</p>
+
+<p>Repare também no que <strong>não</strong> apareceu: nenhum <code>_id</code>, nenhum nome, nenhuma tag. A contagem não traz nada de dentro dos documentos — ela só responde "quantos". Se você quiser o número <em>e</em> o conteúdo, são duas perguntas, e a segunda é um <code>find()</code>.</p>
+
+<div class="trymongosh" data-goal="outre:^\s*3\s*$">
+<p class="try-task"><strong>Missão:</strong> o comando abaixo lista os três usuários. Troque-o por uma <strong>contagem</strong> e clique em Rodar: a tela deve mostrar só o número <code>3</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>3. Com filtro: quantos obedecem à condição</h2>
+
+<p>O primeiro argumento do <code>countDocuments()</code> é um <strong>filtro</strong>, exatamente igual ao do <code>find()</code>: um objeto com pares <code>campo: valor</code>. Tudo o que você aprendeu sobre filtro vale aqui — dois-pontos no lugar do sinal de igual, aspas nos textos, e a comparação é exata.</p>
+
+<pre class="file" data-file="contar-sp.js">db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+
+<pre class="term">loja> db.usuarios.countDocuments({ cidade: "São Paulo" })
+2
+loja> db.usuarios.countDocuments({ cidade: "Campinas" })
+0
+loja></pre>
+
+<p>Dois paulistas (Ana e Carla) e nenhum campineiro. O <code>0</code> é a resposta mais importante da dupla: <strong>zero não é erro nem "não achei o campo"</strong> — é a contagem honesta de uma condição que ninguém satisfaz. Um sistema bem-feito usa esse zero para dizer "nenhum pedido pendente" na tela, em vez de mostrar uma área vazia sem explicação.</p>
+
+<p>E se o filtro tiver dois campos? Vale a mesma regra do <code>find()</code>: os dois precisam ser verdadeiros ao mesmo tempo (o "E" lógico). <code>db.usuarios.countDocuments({ cidade: "São Paulo", vip: true })</code> contaria só a Ana, porque a Carla é de São Paulo mas não tem o campo <code>vip</code>. Os operadores (<code>$gt</code>, <code>$in</code>, <code>$or</code>…) também funcionam dentro da contagem, e têm aulas próprias a partir de <a href="op-igual.html">$eq e $ne</a>.</p>
+
+<div class="trymongosh" data-goal="outre:^\s*2\s*$ cmd:cidade">
+<p class="try-task"><strong>Missão:</strong> conte <strong>só os usuários de São Paulo</strong>. A resposta certa é <code>2</code>. Escreva o filtro dentro dos parênteses e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+</div>
+
+<hr>
+
+<h2>4. Por que não contar com o <code>find()</code></h2>
+
+<p>Uma dúvida legítima: se o <code>find()</code> já traz tudo, por que não contar o resultado? Dá para fazer — e é o que a Ana fazia na planilha, rolando até o fim e olhando o número de linhas. Funciona com três documentos e falha com trezentos mil, por três motivos concretos:</p>
+
+<ul>
+  <li><strong>Rede:</strong> os documentos viajam do servidor até você. Trezentos mil fichas ocupam muito mais banda que o número <code>300000</code>.</li>
+  <li><strong>Memória:</strong> o <code>mongosh</code> (ou o seu programa) precisa guardar o que recebeu para contar. Um número não ocupa quase nada.</li>
+  <li><strong>Tela:</strong> o shell tenta <em>imprimir</em> o que recebeu. Imprimir trezentos mil documentos é o mesmo que a planilha que travou.</li>
+</ul>
+
+<p>Além disso, contar no servidor é <strong>uma</strong> operação: ele percorre o índice ou a coleção e incrementa um contador. Contar do lado de fora é "traga tudo e depois some", que é justamente o que um banco de dados existe para evitar.</p>
+
+<pre class="term">loja> db.usuarios.find()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja> db.usuarios.countDocuments()
+3
+loja></pre>
+
+<p>Mesma resposta, custos diferentes. Em uma coleção pequena, os dois jeitos são instantâneos; a diferença aparece quando a coleção cresce. Escrever <code>countDocuments()</code> desde o começo é o hábito que evita o problema antes dele existir.</p>
+
+<div class="warning">
+<strong>Não use <code>find().toArray().length</code> em produção</strong>
+<p>É o jeito mais comum de "contar" sem saber que existe <code>countDocuments()</code>: buscar tudo, virar array e medir o tamanho. Funciona em teste e derruba o servidor em produção, porque o array inteiro fica na memória do programa. Aula <a href="count.html">countDocuments()</a> existe exatamente para isso.</p>
+</div>
+
+<hr>
+
+<h2>5. <code>countDocuments()</code> × <code>estimatedDocumentCount()</code></h2>
+
+<p>Existe um segundo contador no MongoDB, e a diferença entre os dois é a diferença entre <strong>contar</strong> e <strong>confiar na etiqueta</strong>. Imagine a caixa de camisetas no estoque da Ana: uma coisa é abrir a caixa e contar peça por peça; outra é ler o papel colado na tampa, escrito "100 unidades" na última conferência. O papel é instantâneo e quase sempre está certo — mas, se alguém tirou uma camiseta e esqueceu de anotar, ele mente.</p>
+
+<p>O <code>countDocuments()</code> abre a caixa: ele examina os documentos que casam com o filtro e devolve a contagem exata. O <code>estimatedDocumentCount()</code> lê a etiqueta: pega o número que o próprio MongoDB mantém nos <strong>metadados</strong> da coleção, sem olhar documento nenhum. Por isso ele é praticamente instantâneo mesmo com milhões de documentos — e por isso ele <strong>não aceita filtro</strong>.</p>
+
+<pre class="term">loja> db.usuarios.countDocuments()
+3
+loja> db.usuarios.estimatedDocumentCount()
+3
+loja></pre>
+
+<p>Nesta coleção os dois concordam, como era de se esperar. Eles podem divergir depois de uma queda feia do servidor (o MongoDB restaura a contagem a partir dos dados, e ela pode ficar aproximada) ou em coleções <em>capped</em>, que reciclam espaço. Guarde a regra: se o número vai aparecer para o cliente ou entrar numa conta, use <code>countDocuments()</code>; se é só para uma estimativa de tela ("cerca de 2 milhões de registros"), o estimado serve e é muito mais barato.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>countDocuments()</code></th><th><code>estimatedDocumentCount()</code></th></tr>
+<tr><td>O que faz</td><td>conta os documentos que casam com o filtro</td><td>lê o número guardado nos metadados</td></tr>
+<tr><td>Aceita filtro</td><td>sim</td><td><strong>não</strong></td></tr>
+<tr><td>Precisão</td><td>exata</td><td>aproximada (quase sempre certa)</td></tr>
+<tr><td>Custo</td><td>percorre a coleção ou um índice</td><td>praticamente zero</td></tr>
+<tr><td>Use quando</td><td>o número importa de verdade</td><td>é só uma estimativa para a tela</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. O segundo objeto: contar com <code>limit</code> e <code>skip</code></h2>
+
+<p>O <code>countDocuments()</code> aceita um <strong>segundo argumento</strong>: um objeto de opções. As duas mais úteis são <code>limit</code> (contar no máximo tantos) e <code>skip</code> (não contar os primeiros tantos) — as mesmas ideias da aula <a href="limit-skip.html">limit() e skip()</a>, agora aplicadas à contagem.</p>
+
+<pre class="file" data-file="contar-com-opcoes.js">db.usuarios.countDocuments({}, { limit: 2 })</pre>
+
+<dl class="anatomy">
+  <dt>{}</dt><dd>o <strong>filtro</strong>, vazio: "todos os documentos". Quando você quer passar opções mas não quer filtrar nada, precisa deste objeto vazio no primeiro lugar — não dá para "pular" um argumento e ir direto para o segundo.</dd>
+  <dt>,</dt><dd>a <strong>vírgula</strong> que separa o filtro das opções. Esquecê-la é erro de sintaxe na hora.</dd>
+  <dt>{ limit: 2 }</dt><dd>o <strong>objeto de opções</strong>. <code>limit: 2</code> manda parar de contar em 2 — o resultado é <code>2</code> mesmo que existam três documentos.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.countDocuments({}, { limit: 2 })
+2
+loja> db.usuarios.countDocuments({}, { skip: 1 })
+2
+loja></pre>
+
+<p>O <code>skip: 1</code> deu <code>2</code> porque a coleção tem três e ele descartou um. Essas opções existem para casos específicos (aplicar o mesmo recorte da tela na contagem), e a maioria das consultas do dia a dia não precisa delas. O que <strong>precisa</strong> ficar gravado é o perigo da seção 9: um nome de opção escrito errado não dá erro, e você recebe um número errado achando que está certo.</p>
+
+<hr>
+
+<h2>7. A conta que todo site faz: o total de páginas</h2>
+
+<p>O uso mais comum de uma contagem na vida real não é mostrar o número — é decidir quantas páginas desenhar. Se a lojinha mostra 10 produtos por tela e tem 47 produtos, quantas páginas ela tem? A conta é <code>Math.ceil(47 / 10)</code>, que dá <code>5</code>: quatro páginas cheias e uma com sete. Note que <strong>dividir e arredondar para baixo</strong> daria 4, e a última página sumiria — o tipo de erro que faz o cliente ligar reclamando de um produto que ele viu ontem.</p>
+
+<p>No código do site, a sequência é sempre a mesma: uma contagem para saber o total, uma divisão para saber as páginas e um <code>skip()</code>/<code>limit()</code> para buscar a página pedida. A contagem vem <strong>primeiro</strong>, porque sem ela o site não sabe se deve mostrar o botão "próxima".</p>
+
+<pre class="term">loja> db.produtos.countDocuments()
+3
+loja> Math.ceil(db.produtos.countDocuments() / 10)
+1
+loja> db.produtos.countDocuments({ categoria: "casa" })
+2
+loja></pre>
+
+<p>Três produtos, uma página de dez. Se a Ana cadastrar mais quarenta, a mesma conta passa a dar <code>5</code> e o site ganha botões de página sozinho — não há número escrito à mão em lugar nenhum. É esse tipo de conta que separa um sistema que envelhece bem de uma tela que quebra quando o dado cresce.</p>
+
+<hr>
+
+<h2>8. Contar o que não existe</h2>
+
+<p>Dois casos em que a contagem devolve <code>0</code> e vale entender por quê.</p>
+
+<p>O primeiro é o <strong>campo que ninguém tem</strong>. Só a Ana tem o campo <code>vip</code>; o Bruno e a Carla não têm. Contar <code>{ vip: true }</code> dá <code>1</code>, e contar <code>{ vip: false }</code> dá <strong><code>0</code></strong> — não <code>2</code>. Parece injusto, mas é coerente com o <code>find()</code>: campo ausente não casa com nenhum valor, nem com <code>false</code>. Para "quem não é vip" você precisa de <code>$ne</code> (aula <a href="op-igual.html">$eq e $ne</a>) ou <code>$exists</code> (aula <a href="op-exists.html">$exists</a>).</p>
+
+<pre class="term">loja> db.usuarios.countDocuments({ vip: true })
+1
+loja> db.usuarios.countDocuments({ vip: false })
+0
+loja> db.usuarios.countDocuments({ telefone: { $exists: true } })
+0
+loja></pre>
+
+<p>O segundo caso é a <strong>coleção que não existe</strong>. Se você errar o nome — <code>usuario</code> no singular, por exemplo — a contagem devolve <code>0</code> sem nenhuma reclamação. É o mesmo comportamento silencioso do <code>find()</code>, e é a razão pela qual "zero" nunca deve ser lido como "a coleção está vazia" antes de um <code>show collections</code> (aula <a href="show-dbs.html">show dbs e show collections</a>) confirmar o nome.</p>
+
+<pre class="term">loja> db.fantasma.countDocuments()
+0
+loja></pre>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala. A tradução e a causa vêm em seguida.</p>
+
+<div class="cenario">
+<strong>Erro 1 — passar o valor solto em vez do objeto</strong>
+<p>A Ana quis contar os paulistas e escreveu só o texto dentro dos parênteses, esquecendo de dizer <em>em qual campo</em> procurar:</p>
+<pre class="file" data-file="errado.js">db.usuarios.countDocuments("São Paulo")</pre>
+<pre class="out">MongoServerError: the match filter must be an expression in an object</pre>
+<p>"O filtro de casamento precisa ser uma expressão dentro de um objeto." Em português claro: o primeiro argumento tem de ser um objeto com chaves <code>{ }</code>, e você mandou um texto. O servidor não tem como adivinhar se "São Paulo" é cidade, bairro ou sobrenome. <strong>Como consertar:</strong> diga o campo — <code>countDocuments({ cidade: "São Paulo" })</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — operador inventado (ou com maiúscula)</strong>
+<p>Quem vem de SQL escreve <code>$GT</code> ou <code>$maior</code> achando que o MongoDB adivinha:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.countDocuments({ idade: { $foo: 1 } })</pre>
+<pre class="out">MongoServerError[BadValue]: unknown operator: $foo</pre>
+<p>"Operador desconhecido: <code>$foo</code>." O servidor lista os operadores que conhece e não achou esse. O mesmo acontece com <code>$GT</code> (maiúsculas) e com <code>$Maior</code>: os nomes dos operadores são <strong>minúsculos</strong> e têm uma lista fechada. <strong>Como consertar:</strong> use o operador certo — para "maior que", <code>$gt</code> (aula <a href="op-numeros.html">$gt, $gte, $lt e $lte</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a opção com nome errado não dá erro</strong>
+<p>Este é o pior dos três, porque a tela não acusa nada. A Ana quis contar no máximo 2 e escreveu <code>limite</code>, em português:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.countDocuments({ cidade: "São Paulo" }, { limite: 2 })</pre>
+<pre class="out">2</pre>
+<p>O resultado é <code>2</code> — mas por coincidência: são dois paulistas na coleção. Se fossem vinte, o resultado seria <code>20</code>, e a opção <code>limite</code> teria sido <strong>ignorada em silêncio</strong>. O MongoDB só olha as opções que conhece; as outras passam batido. <strong>Como consertar:</strong> use o nome exato, em inglês — <code>{ limit: 2 }</code>. Sempre que um número sair diferente do esperado, desconfie do nome da opção antes de desconfiar do dado.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de contar</h2>
+
+<p>Existem quatro jeitos de contar em MongoDB, e você vai encontrar todos em código por aí. Só dois são recomendados hoje.</p>
+
+<pre class="file" data-file="formas.js">// 1) o recomendado: conta de verdade, aceita filtro
+db.usuarios.countDocuments({ cidade: "São Paulo" })
+
+// 2) o recomendado quando não precisa de filtro: lê a etiqueta
+db.usuarios.estimatedDocumentCount()
+
+// 3) antigo: ainda funciona, mas avisa que está obsoleto
+db.usuarios.count()
+
+// 4) na agregação, quando você já está num pipeline
+db.usuarios.aggregate([ { $match: { cidade: "São Paulo" } }, { $count: "total" } ])</pre>
+
+<pre class="term">loja> db.usuarios.count()
+DeprecationWarning: Collection.count() is deprecated. Use countDocuments or estimatedDocumentCount.
+3
+loja> db.usuarios.find().count()
+3
+loja></pre>
+
+<p>O <code>count()</code> avisa em letras claras: <em>"Collection.count() is deprecated. Use countDocuments or estimatedDocumentCount"</em> — "está obsoleto; use countDocuments ou estimatedDocumentCount". Ele continua funcionando para não quebrar código antigo, mas não conte com ele em código novo. O <code>find().count()</code> não imprime aviso, o que é ainda mais traiçoeiro: é o mesmo método obsoleto, escondido atrás do cursor.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Devolve</th><th>Quando usar</th></tr>
+<tr><td><code>countDocuments(filtro)</code></td><td>número exato</td><td>sempre que precisar do número certo</td></tr>
+<tr><td><code>estimatedDocumentCount()</code></td><td>número aproximado</td><td>estimativa rápida, sem filtro</td></tr>
+<tr><td><code>count()</code> / <code>find().count()</code></td><td>número</td><td><strong>não use</strong>: obsoleto</td></tr>
+<tr><td><code>aggregate([{ $count: "total" }])</code></td><td>documento <code>{ total: 3 }</code></td><td>quando já está num pipeline de agregação</td></tr>
+</table>
+</div>
+
+<p>O <code>$count</code> da agregação merece uma nota: ele devolve um <strong>documento</strong> com o número dentro, não o número solto. A saída é <code>[ { total: 2 } ]</code>, e não <code>2</code>. É a diferença de formato entre os dois mundos — <code>find()</code> e companhia devolvem valores diretos; a agregação sempre devolve documentos.</p>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que faz</th></tr>
+<tr><td><code>db.col.countDocuments()</code></td><td>quantos documentos existem na coleção</td></tr>
+<tr><td><code>db.col.countDocuments({})</code></td><td>igual ao anterior — filtro vazio</td></tr>
+<tr><td><code>db.col.countDocuments({ campo: valor })</code></td><td>quantos têm o campo igual ao valor</td></tr>
+<tr><td><code>db.col.countDocuments({ a: 1, b: 2 })</code></td><td>quantos têm <strong>a E b</strong></td></tr>
+<tr><td><code>db.col.countDocuments({}, { limit: 2 })</code></td><td>conta no máximo 2</td></tr>
+<tr><td><code>db.col.countDocuments({}, { skip: 1 })</code></td><td>não conta o primeiro</td></tr>
+<tr><td><code>db.col.estimatedDocumentCount()</code></td><td>estimativa a partir dos metadados (sem filtro)</td></tr>
+<tr><td><code>db.colecao_errada.countDocuments()</code></td><td><code>0</code>, sem erro: confira o nome</td></tr>
+<tr><td><code>db.col.aggregate([{ $count: "total" }])</code></td><td><code>[ { total: n } ]</code> — número dentro de um documento</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem</th><th>Causa provável</th></tr>
+<tr><td><code>MongoServerError: the match filter must be an expression in an object</code></td><td>Primeiro argumento não é objeto: escreva <code>{ campo: valor }</code></td></tr>
+<tr><td><code>MongoServerError[BadValue]: unknown operator: $foo</code></td><td>Operador inexistente, ou escrito com maiúscula</td></tr>
+<tr><td><code>DeprecationWarning: Collection.count() is deprecated…</code></td><td>Você usou <code>count()</code>; troque por <code>countDocuments()</code></td></tr>
+<tr><td>Número maior que o esperado, sem aviso</td><td>Nome de opção errado (<code>limite</code> em vez de <code>limit</code>) foi ignorado</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>db.usuarios.countDocuments()</code> devolve?</p><label><input type="radio" name="q1"> a lista com todos os documentos</label><label><input type="radio" name="q1"> um número: quantos documentos existem na coleção</label><label><input type="radio" name="q1"> o primeiro documento, com um contador dentro</label><label><input type="radio" name="q1"> um cursor, igual ao <code>find()</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual a diferença entre <code>countDocuments()</code> e <code>estimatedDocumentCount()</code>?</p><label><input type="radio" name="q2"> nenhuma: os dois são o mesmo método com outro nome</label><label><input type="radio" name="q2"> o segundo é mais lento porque conta documento por documento</label><label><input type="radio" name="q2"> o segundo lê um número estimado dos metadados e não aceita filtro</label><label><input type="radio" name="q2"> o primeiro só funciona com coleções vazias</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Você escreveu <code>countDocuments({ cidade: "São Paulo" }, { limite: 2 })</code>. O que acontece?</p><label><input type="radio" name="q3"> roda normal e a opção é ignorada em silêncio</label><label><input type="radio" name="q3"> dá erro de opção desconhecida</label><label><input type="radio" name="q3"> conta no máximo 2</label><label><input type="radio" name="q3"> conta só os dois primeiros paulistas em ordem alfabética</label></div>
+
+<div class="exercise"><h3>Complete o comando</h3><p>Conte quantos produtos existem na categoria <code>casa</code>:</p><div class="ex-code">db.produtos.<input data-answer="countDocuments" aria-label="método de contagem">({ categoria: "casa" })</div></div>
+
+<div class="trymongosh" data-goal="outre:^\s*1\s*$ cmd:status">
+<p class="try-task"><strong>Missão final:</strong> a loja tem dois pedidos, um entregue e um pendente. Conte <strong>só os pendentes</strong> (o campo se chama <code>status</code>) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.countDocuments({ status: "pendente" })</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>countDocuments()</code> conta e devolve <strong>um número</strong> — sem colchetes, sem documentos.</li>
+  <li>O primeiro argumento é o mesmo filtro do <code>find()</code>: <code>{ campo: valor }</code>, com dois-pontos.</li>
+  <li>Contar no servidor custa muito menos que trazer tudo e medir o tamanho: menos rede, menos memória, menos tela.</li>
+  <li><code>estimatedDocumentCount()</code> lê os metadados: rapidíssimo, aproximado e <strong>sem filtro</strong>.</li>
+  <li>O segundo argumento aceita opções como <code>limit</code> e <code>skip</code> — e nome errado de opção é <strong>ignorado em silêncio</strong>.</li>
+  <li>Campo ausente não conta nem em <code>{ vip: false }</code>: esse tipo de pergunta pede <code>$ne</code> ou <code>$exists</code>.</li>
+  <li>Coleção com nome errado devolve <code>0</code> sem avisar — confirme com <code>show collections</code>.</li>
+  <li><code>count()</code> e <code>find().count()</code> estão obsoletos: use <code>countDocuments()</code> (ou <code>estimatedDocumentCount()</code>).</li>
+  <li>Na agregação, <code>$count</code> devolve <code>[ { total: n } ]</code>: um documento, não um número solto.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

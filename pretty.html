@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB pretty() e o Cursor — como o find() entrega os documentos | Guia MongoDB</title>
+<meta name="description" content="O cursor do find() explicado do zero: o que o MongoDB devolve antes de imprimir, para que serve pretty() hoje, toArray(), forEach, next, o lote de 20 com it e printjson().">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">pretty() e o Cursor</span></h1>
+
+<p class="intro">A <strong>Ana</strong> aprendeu o <code>find()</code> e agora repara numa coisa estranha. Quando ela digita <code>db.usuarios.find()</code>, a tela mostra os documentos formatados, um campo por linha, tudo bonito. Mas os tutoriais que ela achou na internet sempre escrevem <code>db.usuarios.find().pretty()</code>, como se sem o <code>pretty()</code> a saída viesse feia. Quem está certo? Nesta aula você vai entender o que o <code>find()</code> devolve <em>antes</em> de imprimir — o <strong>cursor</strong>, esse objeto que a Ana nunca viu mas usa em toda consulta —, para que serve o <code>pretty()</code> hoje, como transformar o cursor numa lista de verdade com <code>toArray()</code> e o que fazer quando a tela para em vinte documentos e escreve <code>Type "it" for more</code>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um <strong>cursor</strong>, com a analogia do clipe no maço de fichas.</li>
+  <li>Por que <code>typeof db.usuarios.find()</code> responde <code>object</code> e não uma lista de documentos.</li>
+  <li>O que o <code>pretty()</code> fazia no shell antigo e por que hoje ele não muda nada.</li>
+  <li>A anatomia de <code>find().pretty()</code> e de <code>find().toArray()[0]</code>.</li>
+  <li>Como virar o cursor numa lista com <code>toArray()</code> e medir com <code>.length</code>.</li>
+  <li>Como percorrer os documentos com <code>forEach()</code>, <code>map()</code> e <code>next()</code>.</li>
+  <li>Por que a tela para em 20 documentos e o que o <code>it</code> faz.</li>
+  <li>A diferença de formato entre a saída normal e o <code>printjson()</code>.</li>
+  <li>Os três erros reais: <code>pretty()</code> no <code>findOne()</code>, <code>pretty()</code> na coleção e o esquecimento dos parênteses.</li>
+  <li>Quando usar cada forma de ver o resultado.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). Uma das seções usa uma coleção de teste com 25 documentos, criada e apagada na hora — o banco <code>loja</code> fica como estava. As caixas "Experimente" rodam no seu navegador a partir do banco padrão do guia.</p>
+
+<hr>
+
+<h2>1. A ideia: o clipe no maço de fichas</h2>
+
+<p>Volte ao fichário da Ana por um instante. Ela pede ao balcão "as fichas dos clientes de São Paulo" e o atendente não entrega um maço amarrado: entrega um <strong>clipe</strong> preso na primeira ficha que interessa, e vai soltando uma por vez, conforme ela pede. O clipe não é a ficha; é o que sabe <em>onde</em> a próxima está. Se ela parar no meio, as outras continuam no fichário, intocadas.</p>
+
+<p>Esse clipe é o <strong>cursor</strong>. Quando você escreve <code>db.usuarios.find()</code>, o MongoDB não devolve três documentos: devolve um objeto que sabe onde estão os resultados e os entrega um de cada vez. É por isso que o <code>find()</code> consegue lidar com um milhão de documentos sem estourar a memória — ele nunca carrega um milhão de uma vez, só o lote que você pediu.</p>
+
+<p>O <code>mongosh</code> faz uma gentileza: quando percebe que o resultado é um cursor, ele <strong>percorre tudo sozinho</strong> e imprime os documentos. Você vê a lista e nem imagina o clipe. Mas o clipe está lá — e é nele que vivem o <code>limit()</code>, o <code>skip()</code>, o <code>sort()</code> e o <code>pretty()</code> que você vem usando. Entender isso resolve metade dos erros de quem começa.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>O clipe preso na primeira ficha</td><td>O cursor devolvido por <code>find()</code></td></tr>
+<tr><td>Soltar a próxima ficha</td><td><code>cursor.next()</code></td></tr>
+<tr><td>Passar por todas, uma a uma</td><td><code>cursor.forEach()</code></td></tr>
+<tr><td>Tirar todas as fichas e pôr na mesa</td><td><code>cursor.toArray()</code></td></tr>
+<tr><td>Reescrever a ficha em letra grande</td><td><code>pretty()</code> — só muda a aparência</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Um cursor se gasta</strong>
+<p>Um cursor entrega cada documento <strong>uma vez</strong>. Depois que você percorreu tudo, ele está vazio: chamar <code>next()</code> de novo devolve <code>null</code>. Para ler outra vez, faça outro <code>find()</code> — ou guarde o resultado com <code>toArray()</code> (seção 4).</p>
+</div>
+
+<hr>
+
+<h2>2. O que o <code>find()</code> devolve de verdade</h2>
+
+<p>Dá para provar o que o <code>find()</code> devolve sem imprimir nada: basta perguntar o <strong>tipo</strong> do resultado ao próprio <code>mongosh</code>.</p>
+
+<pre class="file" data-file="tipo.js">typeof db.usuarios.find()</pre>
+
+<pre class="term">loja> typeof db.usuarios.find()
+object
+loja></pre>
+
+<p><code>object</code> — um objeto, não um array. Se fosse uma lista de verdade, o JavaScript responderia <code>object</code> também (arrays são objetos), então esse teste sozinho não prova muito. O que prova é o comportamento: um array teria a propriedade <code>length</code>, e o cursor não tem:</p>
+
+<pre class="term">loja> db.usuarios.find().length
+
+loja></pre>
+
+<p>Uma linha em branco. Nem um número, nem um erro: a propriedade não existe, o valor é <code>undefined</code>, e o <code>mongosh</code> não gasta tinta imprimindo <code>undefined</code>. Já o cursor tem métodos que um array não tem: <code>next()</code>, <code>hasNext()</code>, <code>forEach()</code>, <code>limit()</code>, <code>skip()</code>, <code>sort()</code>, <code>pretty()</code>. É essa coleção de métodos que caracteriza o cursor.</p>
+
+<pre class="term">loja> db.usuarios.find().hasNext()
+true
+loja></pre>
+
+<p><code>hasNext()</code> responde "tem mais documento para entregar?". <code>true</code> quer dizer que sim — o cursor está parado antes do primeiro, pronto para começar. Se você já tivesse percorrido tudo, seria <code>false</code>.</p>
+
+<hr>
+
+<h2>3. <code>pretty()</code>: o formatador que virou desnecessário</h2>
+
+<p>Agora a pergunta que trouxe a Ana até aqui. O <code>pretty()</code> (em inglês, "bonitinho") era um método do shell <strong>antigo</strong> do MongoDB, o <code>mongo</code>. Naquele shell, o resultado de um <code>find()</code> saía espremido numa linha só, do tipo <code>{ "_id" : 1, "nome" : "Ana", "idade" : 28 }</code>, e o <code>pretty()</code> mandava o shell <strong>quebrar linhas e indentar</strong> para ficar legível. Era um formatador de verdade.</p>
+
+<p>O <code>mongosh</code> — o shell atual, o que você está usando desde a aula <a href="mongosh.html">Abrindo o mongosh</a> — já imprime tudo indentado, com cores e aspas simples. Então o <code>pretty()</code> deixou de ter trabalho a fazer: ele continua existindo para não quebrar os milhões de exemplos escritos com ele, mas devolve o mesmo cursor, sem mexer em nada. Veja a prova, com as duas chamadas seguidas:</p>
+
+<pre class="term">loja> db.usuarios.find()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja> db.usuarios.find().pretty()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Idênticos, byte por byte. A conclusão prática: <strong>você pode esquecer o <code>pretty()</code></strong>. Não é errado usá-lo — só é ruído, uma palavra a mais para o leitor processar. Neste guia, nenhum exemplo usa <code>pretty()</code>, e quando você vir um tutorial com ele, saberá que o autor aprendeu no shell antigo.</p>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco atual</strong> (<code>loja</code>). Começa tudo.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) onde a busca acontece.</dd>
+  <dt>.find()</dt><dd>a <strong>busca</strong>. Devolve um cursor, com todos os documentos que casam com o filtro (aqui, nenhum filtro: todos).</dd>
+  <dt>.pretty</dt><dd>o <strong>formatador herdado</strong>. Chama-se no cursor e devolve o mesmo cursor. Sem efeito no <code>mongosh</code> atual.</dd>
+  <dt>()</dt><dd>os parênteses que <strong>chamam</strong> o método. Sem eles você não recebe o resultado — recebe a função (seção 8, Erro 3).</dd>
+</dl>
+
+<div class="trymongosh" data-goal="cmd:\.pretty\(\s*\) semerro">
+<p class="try-task"><strong>Missão:</strong> o comando abaixo já imprime formatado no <code>mongosh</code> de hoje. Acrescente <code>.pretty()</code> no fim, rode e confira que a saída não muda.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find().pretty()</pre>
+</div>
+
+<hr>
+
+<h2>4. <code>toArray()</code>: virando uma lista de verdade</h2>
+
+<p>Se você precisa do resultado como <strong>array</strong> — para medir o tamanho, pegar o primeiro item, passar para outra função —, o cursor tem o método certo: <code>toArray()</code> ("para array"). Ele percorre o cursor inteiro e devolve um array JavaScript comum, com todos os documentos dentro.</p>
+
+<pre class="file" data-file="array.js">db.usuarios.find().toArray()</pre>
+
+<pre class="term">loja> db.usuarios.find().toArray()
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>A saída parece igual à do <code>find()</code> — e é, porque o <code>mongosh</code> desenha array e cursor do mesmo jeito. A diferença está no que você pode fazer <em>depois</em>:</p>
+
+<pre class="term">loja> db.usuarios.find().toArray().length
+3
+loja> db.usuarios.find().toArray()[0]
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ],
+  vip: true
+}
+loja></pre>
+
+<p>O <code>.length</code> agora responde <code>3</code>, porque um array tem tamanho. E o <code>[0]</code> pega o <strong>primeiro item</strong> do array — repare que a saída não tem colchetes: é um documento, não uma lista. É o mesmo efeito do <code>findOne()</code>, mas com uma diferença de custo importante: o <code>findOne()</code> pede <em>um</em> documento ao servidor; <code>toArray()[0]</code> traz <strong>todos</strong> para a memória e joga fora os outros. Com três documentos, tanto faz; com trezentos mil, é a diferença entre instantâneo e travado.</p>
+
+<dl class="anatomy">
+  <dt>.toArray</dt><dd>o método que <strong>esvazia o cursor</strong> num array. Depois dele, o cursor está gasto: pedir <code>next()</code> devolve <code>null</code>.</dd>
+  <dt>()</dt><dd>chama o método. Não recebe argumento nenhum — os parênteses ficam vazios.</dd>
+  <dt>[0]</dt><dd>o <strong>índice</strong> do array. Em JavaScript, a contagem começa em <strong>zero</strong>: <code>[0]</code> é o primeiro, <code>[1]</code> o segundo, <code>[2]</code> o terceiro. Pedir um índice que não existe devolve <code>undefined</code>, sem erro.</dd>
+</dl>
+
+<hr>
+
+<h2>5. Percorrer o cursor: <code>forEach()</code>, <code>map()</code> e <code>next()</code></h2>
+
+<p>Além de <code>toArray()</code>, o cursor sabe entregar os documentos <strong>um por um</strong>. São os métodos que economizam memória: você trata cada documento e o descarta, em vez de guardar todos.</p>
+
+<pre class="file" data-file="percorrer.js">// faz alguma coisa com cada documento, sem guardar nenhum
+db.usuarios.find().forEach(d =&gt; print(d.nome + " — " + d.cidade))
+
+// transforma cada documento em outra coisa e devolve a lista
+db.usuarios.find().map(d =&gt; d.nome)
+
+// pega só o próximo documento do cursor
+db.usuarios.find().next()</pre>
+
+<pre class="term">loja> db.usuarios.find().forEach(d =&gt; print(d.nome + " — " + d.cidade))
+Ana — São Paulo
+Bruno — Rio de Janeiro
+Carla — São Paulo
+loja> db.usuarios.find().map(d => d.nome)
+[ 'Ana', 'Bruno', 'Carla' ]
+loja> db.usuarios.find().next()
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [ 'dev', 'leitura' ],
+  vip: true
+}
+loja></pre>
+
+<p>Três jeitos de andar pelo mesmo clipe. O <code>forEach()</code> recebe uma <strong>função</strong> e a executa para cada documento — no exemplo, a função se chama <code>d</code> e imprime nome e cidade. O <code>map()</code> também recebe uma função, mas <em>devolve</em> um array com o que cada chamada retornou: aqui, só os nomes. O <code>next()</code> não recebe nada e devolve o próximo documento, ou <code>null</code> se acabou.</p>
+
+<p>Essa sintaxe <code>d =&gt; d.nome</code> é uma <strong>função seta</strong> (arrow function) do JavaScript: "para cada <code>d</code>, devolva <code>d.nome</code>". Se ela parece grego, não se preocupe: você vai reencontrá-la com calma nas aulas de JavaScript deste guia. Por enquanto, leia como uma receita — "pegue o documento, use o campo depois do ponto".</p>
+
+<div class="trymongosh" data-goal="cmd:toArray\(\s*\)\.length outre:^\s*3\s*$">
+<p class="try-task"><strong>Missão:</strong> abaixo vem a lista inteira. Transforme o cursor num array e mostre <strong>quantos</strong> documentos vieram, para a tela imprimir só <code>3</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find().toArray().length</pre>
+</div>
+
+<hr>
+
+<h2>6. O lote de 20 e o comando <code>it</code></h2>
+
+<p>Agora o comportamento que mais assusta quem começa. Se a coleção tiver mais de <strong>20</strong> documentos, o <code>mongosh</code> imprime os vinte primeiros, fecha o colchete e escreve <code>Type "it" for more</code> — "digite <code>it</code> para mais". Não é erro, não é truncamento de tela e não é o <code>limit()</code> agindo: é o shell economizando. Ele sabe que imprimir mil documentos de uma vez travaria o terminal.</p>
+
+<p>Para ver isso acontecer, criei uma coleção de teste com 25 documentos, na hora, com um <code>for</code> — e apaguei depois:</p>
+
+<pre class="term">loja> for (let i = 1; i &lt;= 25; i++) db.teste.insertOne({ _id: i, linha: "documento " + i })
+{ acknowledged: true, insertedId: 25 }
+loja> db.teste.find()
+[
+  { _id: 1, linha: 'documento 1' },
+  { _id: 2, linha: 'documento 2' },
+  …
+  { _id: 20, linha: 'documento 20' }
+]
+Type "it" for more
+loja> it
+[
+  { _id: 21, linha: 'documento 21' },
+  { _id: 22, linha: 'documento 22' },
+  { _id: 23, linha: 'documento 23' },
+  { _id: 24, linha: 'documento 24' },
+  { _id: 25, linha: 'documento 25' }
+]
+loja></pre>
+
+<p>O <code>it</code> vem de <em>iterate</em>, "iterar": peça o próximo lote ao <strong>mesmo</strong> cursor. Repare que ele continua de onde parou (do 21 em diante) e não repete nada — é o clipe andando pelo maço. O lote tem 20 documentos por padrão; se você quiser lotes maiores, existe <code>batchSize()</code>, mas isso é afinação fina, não aula de começo.</p>
+
+<div class="note">
+<strong>Quando o cursor é pequeno, nada disso aparece</strong>
+<p>Com três documentos, o <code>mongosh</code> imprime tudo e nunca mostra <code>Type "it" for more</code>. O aviso só existe quando sobra documento para depois do primeiro lote. E note: o <code>it</code> é um comando do <strong>shell interativo</strong> — dentro de um script (<code>mongosh arquivo.js</code>) ele não funciona, porque não há ninguém para digitar.</p>
+</div>
+
+<hr>
+
+<h2>7. <code>printjson()</code>: o outro formatador</h2>
+
+<p>Existe ainda uma terceira forma de ver o resultado, e ela produz um formato <strong>diferente</strong>: o <code>printjson()</code> ("imprimir como JSON"). Ele recebe qualquer valor e o despeja em JSON, com quatro níveis de recuo. Em arrays aninhados, a diferença salta aos olhos:</p>
+
+<pre class="file" data-file="printjson.js">printjson(db.usuarios.findOne())</pre>
+
+<pre class="term">loja> printjson(db.usuarios.findOne())
+{
+  _id: 1,
+  nome: 'Ana',
+  idade: 28,
+  cidade: 'São Paulo',
+  tags: [
+    'dev',
+    'leitura'
+  ],
+  vip: true
+}
+loja></pre>
+
+<p>Compare com a saída normal do mesmo documento: lá, o array <code>tags</code> aparecia numa linha só — <code>tags: [ 'dev', 'leitura' ]</code>. Aqui, cada item ganhou a sua linha. O conteúdo é idêntico; só a diagramação muda. O <code>printjson()</code> é útil quando você quer uma saída <strong>estável</strong>, sem as cores e os atalhos do shell — por exemplo, para copiar e colar num arquivo ou comparar com a saída de outro programa.</p>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>As três mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala. Todas têm a mesma raiz: alguém chamou um método no objeto errado.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>pretty()</code> no resultado do <code>findOne()</code></strong>
+<p>O <code>findOne()</code> devolve um <strong>documento</strong>, não um cursor. Documento não tem <code>pretty()</code>:</p>
+<pre class="file" data-file="errado.js">db.usuarios.findOne().pretty()</pre>
+<pre class="out">TypeError: db.usuarios.findOne().pretty is not a function</pre>
+<p>"<code>db.usuarios.findOne().pretty</code> não é uma função". O JavaScript avaliou <code>findOne()</code> primeiro (devolveu o documento da Ana), tentou pegar a propriedade <code>.pretty</code> desse documento e não achou. <strong>Como consertar:</strong> tire o <code>pretty()</code>. No <code>mongosh</code> atual ele não faz falta em nenhum dos dois casos — e se você realmente quisesse formatar, o documento já vem formatado.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>pretty()</code> na coleção</strong>
+<p>Mesmo tropeço do <code>limit()</code> na aula anterior: faltou o <code>find()</code> no meio do caminho.</p>
+<pre class="file" data-file="errado2.js">db.usuarios.pretty()</pre>
+<pre class="out">TypeError: db.usuarios.pretty is not a function</pre>
+<p><code>db.usuarios</code> é a <strong>coleção</strong>; ela tem <code>find</code>, <code>findOne</code>, <code>insertOne</code>, <code>countDocuments</code>… mas não <code>pretty</code>. Quem tem <code>pretty</code> é o cursor que a busca devolve. <strong>Como consertar:</strong> <code>db.usuarios.find().pretty()</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — esquecer os parênteses</strong>
+<p>Este não dá erro, e é o mais confuso dos três: sem os parênteses, você não chama o método, apenas <em>mostra</em> o método.</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find().pretty</pre>
+<pre class="out">[Function: pretty] {
+  returnType: 'this',
+  serverVersions: [ '0.0.0', '999.999.999' ],
+  apiVersions: [ 0, Infinity ],
+  topologies: [ 'ReplSet', 'Sharded', 'LoadBalanced', 'Standalone' ],
+  returnsPromise: false,
+  deprecated: false,
+  platforms: [ 'Compass', 'Browser', 'CLI' ],
+  isDirectShellCommand: false,
+  acceptsRawInput: false,
+  shellCommandCompleter: undefined,
+  newShellCommandCompleter: undefined,
+  help: [Function (anonymous)] Help
+}</pre>
+<p>O que apareceu foi a <strong>função em si</strong>, com as opções internas dela — não o resultado da busca. É como pedir "a receita do bolo" e receber o caderno de receitas em vez do bolo. A regra vale para todo método: <strong>sem <code>()</code>, você está falando do método; com <code>()</code>, você está mandando executá-lo</strong>. <strong>Como consertar:</strong> <code>db.usuarios.find().pretty()</code> — e, de novo, nem precisa.</p>
+</div>
+
+<hr>
+
+<h2>9. Formas diferentes de ver o resultado</h2>
+
+<p>Quatro jeitos de olhar os mesmos documentos, cada um com um uso:</p>
+
+<pre class="file" data-file="formas.js">// 1) o padrão: o mongosh percorre o cursor e imprime
+db.usuarios.find()
+
+// 2) herdado do shell antigo: hoje não muda nada
+db.usuarios.find().pretty()
+
+// 3) como array de verdade: dá para medir e indexar
+db.usuarios.find().toArray()
+
+// 4) em JSON estável, com arrays quebrados linha por linha
+printjson(db.usuarios.find().toArray())</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Resultado</th><th>Quando usar</th></tr>
+<tr><td><code>find()</code></td><td>cursor impresso pelo shell</td><td>o dia a dia; é o que este guia usa</td></tr>
+<tr><td><code>find().pretty()</code></td><td>o mesmo cursor</td><td>nunca é necessário no <code>mongosh</code> atual</td></tr>
+<tr><td><code>find().toArray()</code></td><td>array JavaScript</td><td>quando você precisa de <code>.length</code> ou de um índice</td></tr>
+<tr><td><code>find().forEach()</code></td><td>nada (efeito colateral)</td><td>coleção grande: tratar um por um sem guardar</td></tr>
+<tr><td><code>printjson()</code></td><td>texto JSON indentado</td><td>saída estável, para copiar ou comparar</td></tr>
+</table>
+</div>
+
+<p>Uma última comparação que evita confusão: <code>find().toArray()</code> <strong>traz todos</strong> os documentos para a memória; <code>forEach()</code> <strong>não</strong> — ele processa cada um e o descarta. Em coleção pequena dá no mesmo; em coleção grande, o primeiro estoura a memória e o segundo não. Se o seu objetivo é só "passar por todos e fazer alguma coisa", prefira <code>forEach()</code>. Se o objetivo é <strong>contar</strong>, nenhum dos dois: use <code>countDocuments()</code> (aula <a href="count.html">countDocuments()</a>).</p>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que devolve</th></tr>
+<tr><td><code>db.col.find()</code></td><td>um cursor (o shell imprime os documentos)</td></tr>
+<tr><td><code>typeof db.col.find()</code></td><td><code>'object'</code></td></tr>
+<tr><td><code>db.col.find().length</code></td><td><code>undefined</code> — cursor não tem tamanho</td></tr>
+<tr><td><code>db.col.find().pretty()</code></td><td>o mesmo cursor; sem efeito no <code>mongosh</code></td></tr>
+<tr><td><code>db.col.find().toArray()</code></td><td>array com todos os documentos</td></tr>
+<tr><td><code>db.col.find().toArray().length</code></td><td>quantos documentos vieram</td></tr>
+<tr><td><code>db.col.find().toArray()[0]</code></td><td>o primeiro documento (um objeto)</td></tr>
+<tr><td><code>db.col.find().next()</code></td><td>o próximo documento, ou <code>null</code></td></tr>
+<tr><td><code>db.col.find().hasNext()</code></td><td><code>true</code>/<code>false</code>: ainda tem documento?</td></tr>
+<tr><td><code>db.col.find().forEach(f)</code></td><td>nada; executa <code>f</code> para cada documento</td></tr>
+<tr><td><code>db.col.find().map(f)</code></td><td>array com o retorno de <code>f</code> para cada documento</td></tr>
+<tr><td><code>printjson(valor)</code></td><td>o valor em JSON indentado</td></tr>
+<tr><td><code>it</code></td><td>o próximo lote de 20, quando o shell pede</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem</th><th>Causa provável</th></tr>
+<tr><td><code>TypeError: db.usuarios.findOne().pretty is not a function</code></td><td><code>findOne()</code> devolve documento, não cursor</td></tr>
+<tr><td><code>TypeError: db.usuarios.pretty is not a function</code></td><td>Faltou o <code>find()</code> antes do <code>pretty()</code></td></tr>
+<tr><td><code>[Function: pretty] { … }</code> em vez de documentos</td><td>Faltaram os parênteses: <code>pretty</code> × <code>pretty()</code></td></tr>
+<tr><td><code>Type "it" for more</code></td><td>Não é erro: há mais de 20 documentos; digite <code>it</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>db.usuarios.find()</code> devolve antes de o shell imprimir?</p><label><input type="radio" name="q1"> um array com todos os documentos</label><label><input type="radio" name="q1"> um cursor: um objeto que entrega os documentos um a um</label><label><input type="radio" name="q1"> uma string com o JSON dos documentos</label><label><input type="radio" name="q1"> o primeiro documento da coleção</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Para que serve o <code>pretty()</code> no <code>mongosh</code> de hoje?</p><label><input type="radio" name="q2"> para ordenar os documentos por tamanho</label><label><input type="radio" name="q2"> para esconder os campos vazios</label><label><input type="radio" name="q2"> para nada: o shell já imprime formatado, e ele devolve o mesmo cursor</label><label><input type="radio" name="q2"> para converter o cursor em array</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. O que acontece com <code>db.usuarios.find().toArray().length</code>?</p><label><input type="radio" name="q3"> dá erro, porque cursor não tem <code>toArray</code></label><label><input type="radio" name="q3"> devolve <code>undefined</code></label><label><input type="radio" name="q3"> devolve os documentos em ordem alfabética</label><label><input type="radio" name="q3"> devolve <code>3</code>: o array tem três documentos</label></div>
+
+<div class="exercise"><h3>Complete o comando</h3><p>Transforme o cursor num array de verdade:</p><div class="ex-code">db.usuarios.find().<input data-answer="toArray()" aria-label="método que vira array"> </div></div>
+
+<div class="trymongosh" data-goal="outre:^\s*\{\s*_id: 2,\s*nome: 'Bruno'">
+<p class="try-task"><strong>Missão final:</strong> abaixo vem a lista dos três. Faça aparecer <strong>só o documento do Bruno</strong>, como um objeto solto (começando com <code>{</code>, sem colchetes), e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ nome: "Bruno" }).next()</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O <code>find()</code> devolve um <strong>cursor</strong>, não um array: um objeto que entrega os documentos um de cada vez.</li>
+  <li>O <code>mongosh</code> percorre o cursor sozinho e imprime; por isso a saída parece uma lista.</li>
+  <li><code>pretty()</code> é herança do shell antigo. No <code>mongosh</code> atual devolve o mesmo cursor e não muda a saída.</li>
+  <li><code>toArray()</code> esvazia o cursor num array: aí valem <code>.length</code> e <code>[0]</code>.</li>
+  <li><code>forEach()</code> trata um documento por vez sem guardar nada; <code>map()</code> devolve um array com o resultado.</li>
+  <li><code>next()</code> entrega o próximo documento, ou <code>null</code> quando o cursor acabou.</li>
+  <li>Depois de 20 documentos o shell escreve <code>Type "it" for more</code>; o <code>it</code> pede o próximo lote ao mesmo cursor.</li>
+  <li><code>printjson()</code> imprime em JSON indentado: mesmo conteúdo, diagramação diferente.</li>
+  <li>Sem os parênteses você vê a <strong>função</strong>, não o resultado; <code>pretty()</code> no <code>findOne()</code> ou na coleção dá <code>TypeError</code>.</li>
+  <li>Para contar documentos, não use <code>toArray().length</code> em produção: use <code>countDocuments()</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

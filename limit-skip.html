@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB limit() e skip() — cortar a lista e pular fichas | Guia MongoDB</title>
+<meta name="description" content="limit() e skip() do MongoDB explicados do zero: pegar só os primeiros documentos, pular fichas, montar páginas de resultado, a ordem do sort() e os erros reais do mongosh.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">limit() e skip()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já sabe buscar as fichas: o <code>find()</code> devolve quem ela pede. O problema agora é o <strong>tamanho</strong> da resposta. A gaveta <code>usuarios</code> da lojinha de camisetas cresceu, e quando ela digita <code>db.usuarios.find()</code> a tela cospe ficha atrás de ficha, rolando para fora do terminal. Ela não quer todas: quer <em>"me mostra só os dez primeiros"</em> — e, no dia seguinte, <em>"agora me mostra os dez seguintes, sem repetir os que eu já vi"</em>. Para essas duas perguntas existem dois comandos colados no <code>find()</code>: o <code>limit()</code> (limitar o tamanho) e o <code>skip()</code> (pular os primeiros). Nesta aula você aprende os dois, vê a saída exata do <code>mongosh</code> em cada caso e entende por que, sem <code>sort()</code>, a palavra "primeiro" não significa nada.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A ideia de <strong>cortar</strong> uma lista e de <strong>pular</strong> o começo dela, com a analogia da fila do pão.</li>
+  <li>A anatomia completa de <code>db.usuarios.find().limit(2)</code>: o que cada ponto, parêntese e número faz.</li>
+  <li>Como o <code>limit()</code> corta a lista e por que ele não altera nenhum documento.</li>
+  <li>Como o <code>skip()</code> descarta as primeiras fichas e o que acontece quando ele passa do fim.</li>
+  <li>Os dois juntos: a conta da <strong>paginação</strong> (página 1, página 2, página 3).</li>
+  <li>Por que a ordem em que você escreve <code>.limit().skip()</code> ou <code>.skip().limit()</code> não muda o resultado.</li>
+  <li>Por que sem <code>sort()</code> não existe "primeiro documento" — e como o <code>sort()</code> resolve isso.</li>
+  <li>O que fazem <code>limit(0)</code>, <code>limit(-1)</code> e <code>limit(2.5)</code>: os números que ninguém explica.</li>
+  <li>Os três erros reais desta aula: texto no lugar do número, <code>skip()</code> negativo e <code>limit()</code> chamado na coleção.</li>
+  <li>Como escolher entre <code>limit()</code> no cursor e <code>$limit</code> na agregação.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e o shell <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>). As caixas "Experimente" rodam um simulador do <code>mongosh</code> no seu navegador e começam sempre do banco padrão do guia — os três usuários Ana, Bruno e Carla.</p>
+
+<hr>
+
+<h2>1. A ideia: a fila do pão e o "só os cinco primeiros"</h2>
+
+<p>Pense na fila da padaria às sete da manhã. O atendente não precisa saber quem são <em>todos</em> os clientes do bairro: ele olha os <strong>cinco primeiros</strong> da fila e chama esses. Se a fila tem quarenta pessoas, as trinta e cinco do fim continuam lá, esperando a próxima leva. O <code>limit()</code> é esse gesto de apontar para a fila e dizer "só os cinco primeiros" — ninguém sai da fila, ninguém é atendido antes da hora; você só <em>olha</em> um pedaço.</p>
+
+<p>O <code>skip()</code> é o gesto seguinte, o do caixa que já chamou todo mundo: "pule os cinco que já foram, me traga os cinco seguintes". Ele <strong>descarta</strong> o começo da fila e entrega o resto. Numa lista de resultados, isso é exatamente o que você faz ao clicar em "próxima página": a página 2 não é uma lista nova, é a mesma lista com os primeiros itens pulados.</p>
+
+<p>Junte os dois e você tem a <strong>paginação</strong>, o mecanismo que faz o site da lojinha mostrar dez produtos por tela em vez de quinhentos de uma vez. É por isso que essas duas funções, que parecem detalhe, aparecem em praticamente todo sistema que lê dado de um banco: sem elas, o servidor mandaria a gaveta inteira pela rede e o navegador do cliente travaria — a mesma planilha que travou na mão da Ana, só que do outro lado.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na fila da padaria</th><th>No MongoDB</th></tr>
+<tr><td>"Só os cinco primeiros"</td><td><code>.limit(5)</code></td></tr>
+<tr><td>"Pule os cinco que já foram"</td><td><code>.skip(5)</code></td></tr>
+<tr><td>"Pule dez e me dê os dez seguintes" (a 2ª página)</td><td><code>.skip(10).limit(10)</code></td></tr>
+<tr><td>"Em ordem de chegada"</td><td><code>.sort({ _id: 1 })</code></td></tr>
+<tr><td>A fila em si, que ninguém altera</td><td>A coleção, que o <code>limit()</code> não modifica</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Ler não é escrever</strong>
+<p>O <code>limit()</code> e o <code>skip()</code> são operações de <strong>leitura</strong>. Eles decidem o que sai na tela, e nada mais. Rodar <code>db.usuarios.find().limit(1)</code> mil vezes deixa os três documentos exatamente onde estavam — diferente de <code>deleteOne()</code> (aula <a href="deleteOne.html">deleteOne()</a>), que apaga de verdade.</p>
+</div>
+
+<hr>
+
+<h2>2. O <code>limit()</code>: o tamanho da lista</h2>
+
+<p>O <code>limit()</code> (em inglês, "limitar") é chamado <strong>depois</strong> do <code>find()</code>, com um número dentro dos parênteses. Esse número é o tamanho máximo da lista que você quer receber. Se houver menos documentos do que você pediu, tudo bem: vêm os que existem. Se houver mais, os que sobram ficam de fora — sem aviso, sem erro.</p>
+
+<pre class="file" data-file="dois-primeiros.js">db.usuarios.find().limit(2)</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco de dados atual</strong>, o que está aberto na sessão do <code>mongosh</code>. Aqui, o banco <code>loja</code>. O shell já entrega esse objeto pronto; o nome dele aparece no começo do prompt.</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta) onde estão as fichas dos clientes. O ponto quer dizer "dentro de": dentro do banco <code>loja</code>, pegue a gaveta <code>usuarios</code>. Se o nome estiver errado, vem lista vazia, não erro (aula <a href="find.html">find()</a>, seção 7).</dd>
+  <dt>.find()</dt><dd>o <strong>método de busca</strong>. Sem filtro dentro dos parênteses, ele significa "todas as fichas". Ele devolve um <strong>cursor</strong> (aula <a href="pretty.html">pretty() e o Cursor</a>): um objeto que sabe onde estão os resultados e os entrega um de cada vez.</dd>
+  <dt>.limit</dt><dd>o <strong>método que corta</strong> o cursor. Ele não busca nada de novo: ele diz ao cursor "pare depois de N". É isso que separa o <code>find()</code> sozinho do <code>find()</code> controlado.</dd>
+  <dt>(2)</dt><dd>o <strong>tamanho máximo</strong> da lista, em número inteiro e <strong>sem aspas</strong>. Aspas transformariam o número em texto e o comando falharia (seção 9, Erro 1). Trocar o <code>2</code> por <code>1</code> traz só a Ana; por <code>5</code>, traz os três que existem.</dd>
+</dl>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.usuarios.find().limit(2)
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja></pre>
+
+<p>Três documentos na gaveta, dois na tela. A Carla, que é a terceira, <strong>não</strong> foi apagada nem alterada: ela simplesmente não entrou na resposta. Repare também que a saída continua começando com <code>[</code> e terminando com <code>]</code> — o resultado do <code>find()</code> é sempre uma lista, mesmo quando tem um documento só (aula <a href="find.html">find()</a>, seção 5).</p>
+
+<p>Uma pergunta justa: por que a Ana e o Bruno, e não a Carla e o Bruno? Porque, <strong>sem <code>sort()</code></strong>, o MongoDB devolve os documentos na chamada <em>ordem natural</em> — grosseiramente, a ordem em que foram gravados. É o assunto da seção 5, e é a maior fonte de confusão de quem começa. Por enquanto, aceite: os "dois primeiros" são os dois primeiros <em>naquela</em> ordem.</p>
+
+<div class="trymongosh" data-goal="cmd:\.limit\(\s*2\s*\) semerro">
+<p class="try-task"><strong>Missão:</strong> o comando abaixo traz os três usuários. Complete com <code>limit()</code> para trazer só os <strong>dois primeiros</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find().limit(2)</pre>
+</div>
+
+<hr>
+
+<h2>3. O <code>skip()</code>: pular as primeiras fichas</h2>
+
+<p>O <code>skip()</code> (em inglês, "pular") faz o contrário do <code>limit()</code> por baixo: em vez de dizer onde a lista <strong>termina</strong>, ele diz onde ela <strong>começa</strong>. <code>skip(2)</code> quer dizer "descarte os dois primeiros e me entregue do terceiro em diante". O número conta documentos, não páginas: <code>skip(20)</code> pula vinte fichas, uma a uma.</p>
+
+<pre class="file" data-file="pula-dois.js">db.usuarios.find().skip(2)</pre>
+
+<dl class="anatomy">
+  <dt>.skip</dt><dd>o <strong>método que pula</strong>. Como o <code>limit</code>, ele é chamado no cursor que o <code>find()</code> devolveu — primeiro vem a busca, depois o ajuste.</dd>
+  <dt>(2)</dt><dd><strong>quantos documentos descartar</strong> do começo da lista. Também é número inteiro e sem aspas. Com <code>0</code>, nada é pulado (é o padrão); com <code>1</code>, a lista começa no segundo documento.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find().skip(2)
+[
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Sobrou uma ficha: a terceira. O <code>skip()</code> não "escolhe a Carla" — ele apenas jogou fora as duas primeiras e entregou o resto. Se a gaveta tivesse cem documentos, viriam noventa e oito. E, se você pedir para pular mais do que existe, o resultado é uma lista vazia, sem erro nenhum — o <code>mongosh</code> imprime só uma linha em branco:</p>
+
+<pre class="term">loja> db.usuarios.find().skip(10)
+
+loja></pre>
+
+<p>Esse comportamento é importante na vida real. Quando o site da Ana pede a "página 7" de uma lista que só tem três páginas, o banco não reclama: devolve nada, e o site mostra "nenhum resultado". Quem tem de explicar isso ao cliente é a tela, não o banco.</p>
+
+<hr>
+
+<h2>4. Os dois juntos: a página do caderno</h2>
+
+<p>Agora o uso que justifica a aula. A Ana quer mostrar os clientes <strong>de dois em dois</strong>, como as páginas de um caderno: a primeira página com os dois primeiros, a segunda com os dois seguintes. A receita é sempre a mesma:</p>
+
+<pre class="file" data-file="paginacao.js">// página 1 (os dois primeiros)
+db.usuarios.find().limit(2)
+
+// página 2 (pula os dois da página 1 e pega mais dois)
+db.usuarios.find().skip(2).limit(2)
+
+// página 3 (pula os quatro primeiros)
+db.usuarios.find().skip(4).limit(2)</pre>
+
+<dl class="anatomy">
+  <dt>.skip(2)</dt><dd><strong>quantos já foram vistos</strong>: o total de documentos das páginas anteriores. Na página 1 esse número é <code>0</code>; na 2, <code>2</code>; na 3, <code>4</code>. A conta é <code>(página − 1) × itens por página</code>.</dd>
+  <dt>.limit(2)</dt><dd><strong>o tamanho da página</strong>: quantos documentos aparecem por tela. É o mesmo número em todas as páginas; o que muda é só o <code>skip()</code>.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find().skip(2).limit(2)
+[
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Só a Carla, porque depois dela não há mais ninguém: o <code>limit(2)</code> pediu dois, mas o cursor só tinha um para entregar. Isso <strong>não é erro</strong> — é a última página de uma lista curta. Em uma gaveta maior, viriam dois.</p>
+
+<p>E a ordem de escrita? A Ana escreveu <code>.skip(2).limit(2)</code>, mas poderia ter escrito <code>.limit(2).skip(2)</code>. Os dois jeitos dão o mesmo resultado, porque o MongoDB monta a consulta e aplica <strong>primeiro o skip, depois o limit</strong>, independentemente da ordem em que você encadeou as chamadas. A saída real, lado a lado, é idêntica:</p>
+
+<pre class="term">loja> db.usuarios.find().limit(2).skip(1)
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja> db.usuarios.find().skip(1).limit(2)
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Mesmo resultado, mas o hábito certo é escrever na ordem em que você pensa: <strong>pular</strong> o que já viu e <strong>limitar</strong> o que quer ver. Quem lê o código depois entende <code>.skip(20).limit(10)</code> de imediato; <code>.limit(10).skip(20)</code> obriga o leitor a parar e pensar. Código se escreve para pessoas.</p>
+
+<div class="trymongosh" data-goal="cmd:\.skip\(\s*1\s*\) outre:^\[\s*\{\s*_id: 2, semerro">
+<p class="try-task"><strong>Missão:</strong> abaixo vem a lista inteira. Use <code>skip()</code> e <code>limit()</code> para trazer <strong>só a segunda ficha</strong> (o Bruno), sem a Ana e sem a Carla, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find().skip(1).limit(1)</pre>
+</div>
+
+<hr>
+
+<h2>5. Sem <code>sort()</code>, "primeiro" não quer dizer nada</h2>
+
+<p>Aqui está a parte que separa quem usa <code>limit()</code> de quem usa <code>limit()</code> <em>direito</em>. O MongoDB <strong>não promete</strong> ordem nenhuma quando você não pede. Ele devolve os documentos na chamada ordem natural, que costuma ser a ordem de gravação — mas não é garantia: depois de muitas inserções, atualizações e remoções, o servidor pode reaproveitar espaço e mudar essa ordem. O resultado é que a "página 1" de hoje pode não ser a "página 1" de amanhã.</p>
+
+<p>Pense na planilha da Ana. Se ela ordena a coluna "nome" e depois olha as dez primeiras linhas, tudo bem. Mas se ela não ordena e simplesmente rola até o topo, o que aparece depende de como as linhas foram digitadas — e, se ela inserir uma linha no meio, o topo muda. Ordenar é o que transforma "primeiras dez linhas" em uma pergunta com resposta fixa.</p>
+
+<p>No MongoDB, quem ordena é o <code>sort()</code> (aula <a href="sort.html">sort()</a>), chamado no cursor, com <code>1</code> para crescente e <code>-1</code> para decrescente:</p>
+
+<pre class="file" data-file="ordenado.js">// ordem alfabética de nome, do A para o Z
+db.usuarios.find().sort({ nome: 1 }).limit(2)
+
+// do mais velho para o mais novo
+db.usuarios.find().sort({ idade: -1 }).limit(1)</pre>
+
+<pre class="term">loja> db.usuarios.find().sort({ nome: 1 }).limit(2)
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja> db.usuarios.find().sort({ idade: -1 }).limit(1)
+[
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja></pre>
+
+<p>Com <code>sort({ nome: 1 })</code>, a "primeira ficha" é a da Ana porque A vem antes de B. Com <code>sort({ idade: -1 })</code>, a primeira é a do Bruno, o mais velho. Note que a <strong>posição</strong> de cada documento na saída mudou, mas o conteúdo é o mesmo de sempre: ordenar e cortar não alteram nada no disco.</p>
+
+<div class="warning">
+<strong>O custo do sort</strong>
+<p>Sem índice, o <code>sort()</code> obriga o servidor a <strong>ordenar em memória</strong> antes de entregar a lista. Em uma coleção de três documentos isso é instantâneo; em uma de um milhão, é trabalho de verdade — e o MongoDB aborta a consulta se ela passar de <strong>32 MB</strong> de ordenação. O ideal é ter um índice no campo que você ordena (aula <a href="createIndex.html">createIndex()</a>). Guarde a regra: <code>limit()</code> sem <code>sort()</code> é barato e imprevisível; com <code>sort()</code> é previsível e, sem índice, mais caro.</p>
+</div>
+
+<hr>
+
+<h2>6. A conta da paginação, com os números na mão</h2>
+
+<p>Quem faz tela de lista acaba decorando uma continha. Se cada página mostra <code>N</code> itens, a página <code>P</code> começa no item <code>(P − 1) × N</code>. A receita no código é <code>skip((P - 1) * N).limit(N)</code>. Com dois por página, a conta fica assim:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Página</th><th>Conta do skip</th><th>Comando</th><th>Quem aparece</th></tr>
+<tr><td>1ª</td><td>(1 − 1) × 2 = 0</td><td><code>find().skip(0).limit(2)</code></td><td>Ana, Bruno</td></tr>
+<tr><td>2ª</td><td>(2 − 1) × 2 = 2</td><td><code>find().skip(2).limit(2)</code></td><td>Carla</td></tr>
+<tr><td>3ª</td><td>(3 − 1) × 2 = 4</td><td><code>find().skip(4).limit(2)</code></td><td>ninguém (lista vazia)</td></tr>
+</table>
+</div>
+
+<p>Repare que a primeira página pode ser escrita de dois jeitos: <code>find().skip(0).limit(2)</code> ou simplesmente <code>find().limit(2)</code>. O <code>skip(0)</code> é inofensivo, mas é ruído: pular zero documentos é o mesmo que não pular. Na prática, quase todo código trata a primeira página como caso especial e só acrescenta o <code>skip()</code> quando o número da página é maior que 1.</p>
+
+<p>Uma consequência que pega todo mundo: <strong>pular é caro</strong>. O servidor não tem como "teleportar" para o documento número 5000 — ele precisa <em>andar</em> pelos 5000 primeiros e jogá-los fora. Numa coleção grande, <code>skip(100000)</code> fica lento de um jeito perceptível, e a página 2 de um site pode demorar mais que a página 1. A saída profissional é paginar por um valor ("os pedidos com <code>_id</code> maior que o último que eu vi"), o que tem aula própria em <a href="sort.html">sort()</a> e nos índices. Para o tamanho da lojinha da Ana, <code>skip()</code> é perfeitamente adequado.</p>
+
+<hr>
+
+<h2>7. Quando não sobra nada: <code>skip()</code> além do fim e <code>limit(0)</code></h2>
+
+<p>Dois casos de borda que valem a pena ver com os próprios olhos. O primeiro é o <code>skip()</code> maior que a coleção: não é erro, é lista vazia. O segundo é o <code>limit(0)</code>, que parece "traga zero documentos" e faz o contrário: <strong>zero significa "sem limite"</strong>.</p>
+
+<pre class="term">loja> db.usuarios.find().limit(0)
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  {
+    _id: 3,
+    nome: 'Carla',
+    idade: 25,
+    cidade: 'São Paulo',
+    tags: [ 'design' ]
+  }
+]
+loja></pre>
+
+<p>Os três documentos, como se você não tivesse chamado <code>limit()</code> nenhum. Guarde isso: <code>limit(0)</code> é o valor padrão do servidor e quer dizer "todos". Quem quer "nenhum" não usa <code>limit(0)</code> — não faz a busca.</p>
+
+<hr>
+
+<h2>8. Números esquisitos: negativo, decimal, texto</h2>
+
+<p>O <code>limit()</code> e o <code>skip()</code> aceitam números, mas não qualquer número. O MongoDB tem regras próprias para os casos estranhos, e é melhor conhecê-las do que descobri-las em produção:</p>
+
+<pre class="term">loja> db.usuarios.find().limit(-1)
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  }
+]
+loja> db.usuarios.find().limit(2.5)
+[
+  {
+    _id: 1,
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    _id: 2,
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  }
+]
+loja></pre>
+
+<ul>
+  <li><strong><code>limit(-1)</code></strong> devolveu <strong>um</strong> documento. O sinal negativo tem um significado especial no protocolo: "me dê no máximo este tanto e feche o cursor já", sem esperar mais lotes. O número usado é o valor absoluto, então <code>-1</code> vale <code>1</code>. Não use isso sem motivo; é detalhe de quem escreve driver, não de quem consulta.</li>
+  <li><strong><code>limit(2.5)</code></strong> devolveu <strong>dois</strong> documentos: o servidor corta a parte decimal. Funciona, mas é sinal de conta errada em algum lugar — se o seu código chegou a <code>2.5</code>, provavelmente ele deveria ter arredondado antes.</li>
+  <li><strong><code>skip(-1)</code></strong> é diferente: ele <strong>dá erro</strong>. Pular uma quantidade negativa não faz sentido, e o servidor recusa (seção 9, Erro 2).</li>
+</ul>
+
+<div class="note">
+<strong>O <code>limit()</code> vale para o cursor, não para a coleção</strong>
+<p>O <code>db.usuarios</code> é a gaveta; o <code>db.usuarios.find()</code> é a busca. Quem tem <code>.limit()</code> é a busca. Escrever <code>db.usuarios.limit(2)</code> dá <code>TypeError</code> (seção 9, Erro 3) porque a gaveta não sabe cortar nada.</p>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>As três mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0 — em inglês, como o MongoDB fala. A explicação é nossa.</p>
+
+<div class="cenario">
+<strong>Erro 1 — o número entre aspas</strong>
+<p>A Ana quis limitar a dois e escreveu o número como texto, do jeito que se escreve um nome:</p>
+<pre class="file" data-file="errado.js">db.usuarios.find().limit("dois")</pre>
+<pre class="out">MongoInvalidArgumentError: Operation "limit" requires an integer</pre>
+<p>"A operação <code>limit</code> exige um inteiro." O <code>mongosh</code> nem chega a perguntar ao servidor: quem valida o argumento é o próprio shell, que olha o tipo do valor. <code>"dois"</code> é texto, e texto não é inteiro. O mesmo erro aparece com <code>limit()</code> vazio, sem argumento nenhum:</p>
+<pre class="out">MongoInvalidArgumentError: Operation "limit" requires an integer</pre>
+<p><strong>Como consertar:</strong> tire as aspas — <code>.limit(2)</code>. E note que o problema não é a palavra "dois" ser inválida: <code>limit("2")</code>, com o texto <code>"2"</code>, dá o mesmo erro. O tipo é que manda, não o conteúdo.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>skip()</code> com número negativo</strong>
+<p>Diferente do <code>limit()</code>, o <code>skip()</code> não aceita negativo: quem valida é o servidor, e ele recusa a consulta inteira.</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find().skip(-1)</pre>
+<pre class="out">MongoServerError: BSON field 'skip' value must be &gt;= 0, actual value '-1'</pre>
+<p>Leia por partes: <code>BSON field 'skip'</code> é "o campo <code>skip</code> da consulta"; <code>value must be &gt;= 0</code> é "o valor tem de ser maior ou igual a zero"; e <code>actual value '-1'</code> é "o valor que veio foi -1". O servidor está dizendo, com todas as letras, qual regra foi quebrada e qual foi o valor culpado. <strong>Como consertar:</strong> use <code>skip(0)</code> quando não quiser pular nada. Se o número negativo veio de uma conta, corrija a conta — um <code>skip</code> negativo quase sempre é sinal de "página 0" ou de subtração invertida.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>limit()</code> chamado na coleção</strong>
+<p>Este é o mais comum de todos, porque o comando "parece" certo: falta o <code>find()</code> no meio.</p>
+<pre class="file" data-file="errado3.js">db.usuarios.limit(2)</pre>
+<pre class="out">TypeError: db.usuarios.limit is not a function</pre>
+<p>"<code>db.usuarios.limit</code> não é uma função". O <code>db.usuarios</code> é um objeto que representa a <strong>coleção</strong>; ele oferece <code>find</code>, <code>findOne</code>, <code>insertOne</code>, <code>countDocuments</code> e outros métodos, mas não <code>limit</code>. Quem tem <code>limit</code> é o <strong>cursor</strong> que o <code>find()</code> devolve. <strong>Como consertar:</strong> ponha a busca no meio — <code>db.usuarios.find().limit(2)</code>. O mesmo vale para <code>skip()</code> e <code>sort()</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de cortar a mesma lista</h2>
+
+<p>Existe mais de um jeito de chegar a "os dois primeiros documentos", e você vai esbarrar em todos lendo código dos outros. Os três principais:</p>
+
+<pre class="file" data-file="formas.js">// 1) no cursor, do jeito desta aula (o mais comum no mongosh)
+db.usuarios.find().limit(2)
+
+// 2) com filtro vazio explícito: o mesmo pedido, escrito por extenso
+db.usuarios.find({}).limit(2)
+
+// 3) na agregação, com o estágio $limit (aula aggregate())
+db.usuarios.aggregate([ { $limit: 2 } ])</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Quando usar</th></tr>
+<tr><td><code>find().limit(2)</code></td><td>O dia a dia. Simples, curto e devolve um cursor que você pode continuar ajustando com <code>sort()</code> e <code>skip()</code>.</td></tr>
+<tr><td><code>find({}).limit(2)</code></td><td>Idêntico ao anterior. O <code>{}</code> só deixa claro para o leitor que não há filtro. Use quando o filtro for montado por uma variável que pode vir vazia.</td></tr>
+<tr><td><code>aggregate([{ $limit: 2 }])</code></td><td>Quando você <em>já</em> está numa agregação (com <code>$group</code>, <code>$lookup</code>, cálculos). Misturar <code>find()</code> e agregação não dá: escolha um dos dois caminhos.</td></tr>
+<tr><td><code>find().limit(2).skip(1)</code></td><td>Funciona, mas escreva na ordem <code>skip</code> e depois <code>limit</code>: é como se lê.</td></tr>
+</table>
+</div>
+
+<p>Uma diferença que vale registrar: no <code>find()</code>, o <code>limit()</code> é um método do cursor e pode ser chamado depois de <code>sort()</code> e <code>skip()</code>, em qualquer ordem. Na agregação, cada estágio é um <strong>degrau</strong> e a ordem <em>importa</em>: <code>[{ $limit: 2 }, { $sort: { idade: -1 } }]</code> primeiro corta dois e depois ordena esses dois — resultado diferente de <code>[{ $sort: { idade: -1 } }, { $limit: 2 }]</code>, que ordena tudo e só então corta. No cursor, o MongoDB aplica sempre sort, depois skip, depois limit; na agregação, você é quem decide.</p>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que faz</th></tr>
+<tr><td><code>find().limit(2)</code></td><td>no máximo 2 documentos</td></tr>
+<tr><td><code>find().limit(1)</code></td><td>no máximo 1 documento (o "primeiro" da ordem atual)</td></tr>
+<tr><td><code>find().limit(0)</code></td><td><strong>todos</strong> — zero significa "sem limite"</td></tr>
+<tr><td><code>find().limit(-1)</code></td><td>1 documento, em lote único (o sinal é detalhe de protocolo)</td></tr>
+<tr><td><code>find().skip(2)</code></td><td>descarta os 2 primeiros e entrega o resto</td></tr>
+<tr><td><code>find().skip(0)</code></td><td>não descarta nada (é o padrão)</td></tr>
+<tr><td><code>find().skip(2).limit(2)</code></td><td>a página 2 de uma lista de 2 por página</td></tr>
+<tr><td><code>find().skip(1000).limit(10)</code></td><td>a página 101 — funciona, mas fica lento em coleção grande</td></tr>
+<tr><td><code>find().sort({ idade: -1 }).limit(1)</code></td><td>o documento de maior idade (ordenar antes de cortar)</td></tr>
+<tr><td><code>find().skip(10)</code> com 3 documentos</td><td>lista vazia, sem erro</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem</th><th>Causa provável</th></tr>
+<tr><td><code>MongoInvalidArgumentError: Operation "limit" requires an integer</code></td><td>Texto (ou nada) dentro do <code>limit()</code>: tire as aspas</td></tr>
+<tr><td><code>MongoServerError: BSON field 'skip' value must be &gt;= 0, actual value '-1'</code></td><td><code>skip()</code> com número negativo</td></tr>
+<tr><td><code>TypeError: db.usuarios.limit is not a function</code></td><td>Faltou o <code>find()</code>: <code>limit()</code> é do cursor</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>db.usuarios.find().limit(1)</code> devolve?</p><label><input type="radio" name="q1"> o primeiro documento da coleção, apagando os outros</label><label><input type="radio" name="q1"> uma lista com no máximo um documento</label><label><input type="radio" name="q1"> um documento solto, sem colchetes</label><label><input type="radio" name="q1"> os campos do primeiro documento, sem o <code>_id</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Você quer a <strong>segunda</strong> página de uma lista de 10 por página. Qual comando?</p><label><input type="radio" name="q2"> <code>find().limit(10).skip(10)</code></label><label><input type="radio" name="q2"> <code>find().limit(2)</code></label><label><input type="radio" name="q2"> <code>find().skip(10).limit(10)</code></label><label><input type="radio" name="q2"> <code>find().skip(2).limit(10)</code></label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Por que <code>db.usuarios.limit(2)</code>, sem o <code>find()</code>, dá erro?</p><label><input type="radio" name="q3"> porque 2 é um número inválido</label><label><input type="radio" name="q3"> porque faltou o <code>sort()</code> antes</label><label><input type="radio" name="q3"> porque a coleção está vazia</label><label><input type="radio" name="q3"> porque <code>limit()</code> é método do cursor, não da coleção</label></div>
+
+<div class="exercise"><h3>Complete o comando</h3><p>Mostre os três primeiros documentos, em ordem crescente de idade:</p><div class="ex-code">db.usuarios.find().sort({ idade: 1 }).<input data-answer="limit(3)" aria-label="método que corta a lista"> </div></div>
+
+<div class="trymongosh" data-goal="outre:^\[\s*\{\s*_id: 2,[\s\S]*_id: 1,[\s\S]*_id: 3,\s*nome: 'Carla'[\s\S]*\]\s*$">
+<p class="try-task"><strong>Missão final:</strong> monte a lista dos clientes <strong>do mais velho para o mais novo</strong> (idade decrescente). A saída deve começar pelo Bruno e terminar pela Carla. Use <code>sort()</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find().sort({ idade: -1 })</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>.limit(n)</code> corta o cursor e entrega no máximo <code>n</code> documentos; não altera nada na coleção.</li>
+  <li><code>.skip(n)</code> descarta os <code>n</code> primeiros e entrega o resto. Passar do fim devolve lista vazia, sem erro.</li>
+  <li>Os dois juntos fazem a paginação: <code>skip((página − 1) × itens).limit(itens)</code>.</li>
+  <li>A ordem de escrita (<code>.limit().skip()</code> ou <code>.skip().limit()</code>) não muda o resultado: o servidor aplica skip e depois limit.</li>
+  <li>Sem <code>sort()</code> não existe "primeiro documento": a ordem natural não é garantida. <code>sort({ campo: 1 })</code> é crescente, <code>-1</code> é decrescente.</li>
+  <li><code>limit(0)</code> quer dizer <strong>todos</strong>; <code>limit(-1)</code> traz um documento em lote único; <code>limit(2.5)</code> é cortado para 2.</li>
+  <li><code>skip()</code> negativo é recusado pelo servidor; <code>limit()</code> com texto é recusado pelo shell.</li>
+  <li><code>db.usuarios.limit(2)</code> é erro: <code>limit()</code>, <code>skip()</code> e <code>sort()</code> pertencem ao cursor que o <code>find()</code> devolve.</li>
+  <li><code>skip()</code> grande fica lento: o servidor anda pelos documentos descartados um a um.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
