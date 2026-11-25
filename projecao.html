@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB projeção — mostrar só alguns campos | Guia MongoDB</title>
+<meta name="description" content="A projeção do MongoDB para quem nunca usou banco: o segundo argumento do find(), 1 para incluir e 0 para excluir, o _id que sempre vem, o erro de misturar e o corte de listas.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">projeção</span></h1>
+
+<p class="intro">A <strong>Ana</strong> imprimiu a lista de clientes e gastou três folhas: cada ficha trouxe nome, idade, cidade, etiquetas, CEP e o identificador interno, quando ela só precisava de <strong>nome e cidade</strong> para a etiqueta de envio. No MongoDB, o segundo argumento do <code>find()</code> resolve isso: a <strong>projeção</strong> (<em>projection</em>, "o que projetar na tela") escolhe quais campos vêm no resultado. O documento continua inteiro no banco; só a resposta fica enxuta. Nesta aula você aprende as duas direções — dizer o que quer e dizer o que não quer —, o motivo de não poder misturar as duas e o que fazer com listas.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é projeção e onde ela fica na chamada do <code>find()</code>.</li>
+  <li>Projeção de <strong>inclusão</strong>: <code>{ nome: 1, cidade: 1 }</code>.</li>
+  <li>Por que o <code>_id</code> aparece sempre e como escondê-lo com <code>_id: 0</code>.</li>
+  <li>Projeção de <strong>exclusão</strong>: <code>{ tags: 0 }</code>.</li>
+  <li>Por que misturar <code>1</code> e <code>0</code> no mesmo objeto dá erro.</li>
+  <li>O que acontece ao projetar um campo que não existe.</li>
+  <li>Projetar um pedaço de documento aninhado com caminho e ponto.</li>
+  <li>Cortar listas com <code>$slice</code>, <code>$elemMatch</code> e o operador <code>$</code>.</li>
+  <li>O custo: menos dados na rede, mas projeção não substitui índice.</li>
+  <li>Os erros reais: misturar direções, passar texto no lugar do objeto e usar a projeção como filtro.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), no banco <code>loja</code> com o shell <code>mongosh</code>. A coleção <code>usuarios</code> tem três fichas: Ana, Bruno e Carla.</p>
+
+<hr>
+
+<h2>1. A ideia: a fotocópia de duas colunas</h2>
+
+<p>Imagine a planilha de clientes com quarenta colunas. Para colar a etiqueta no pacote, a Ana não precisa da planilha inteira: precisa de duas colunas. Se ela fotocopiar só essas duas, o pacote vai certo e o papel é menor. A planilha original continua com quarenta colunas — a fotocópia é que é parcial.</p>
+
+<p>A projeção é essa fotocópia. O documento guardado no banco não muda: a projeção só decide o que vai na <strong>resposta</strong>. Isso tem duas consequências. A primeira é que projetar não é editar: se você esconde um campo, ele continua lá, e um <code>find()</code> sem projeção o traz de volta. A segunda é que a projeção economiza <strong>tráfego</strong>: menos bytes atravessam a rede e menos dados o programa precisa guardar na memória.</p>
+
+<p>Uma analogia ruim, que vale desfazer: projeção <strong>não</strong> é "esconder dado sensível". Quem tem acesso à coleção pode rodar um <code>find()</code> sem projeção e ver tudo. Para proteger dado de verdade, o caminho é permissão de usuário (aula <a href="usuarios-roles.html">Usuários e papéis</a>). A projeção é conveniência e desempenho, não segurança.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na planilha</th><th>No MongoDB</th></tr>
+<tr><td>Fotocopiar só as colunas nome e cidade</td><td><code>find({}, { nome: 1, cidade: 1 })</code></td></tr>
+<tr><td>Fotocopiar tudo menos a coluna de anotações</td><td><code>find({}, { anotacoes: 0 })</code></td></tr>
+<tr><td>O número da linha, que vem sempre</td><td>O <code>_id</code>, que vem sempre (salvo <code>_id: 0</code>)</td></tr>
+<tr><td>Fotocopiar duas colunas e depois tentar somar uma terceira</td><td>Projetar sem um campo e depois acessá-lo: vem <code>undefined</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>A pergunta que decide a direção</strong>
+<p>Se você precisa da <strong>minoria</strong> dos campos, liste os que quer (inclusão). Se precisa da <strong>maioria</strong> e quer tirar um ou dois, liste os que não quer (exclusão). Misturar as duas listas no mesmo objeto não é permitido — e a seção 6 mostra a mensagem.</p>
+</div>
+
+<hr>
+
+<h2>2. Onde fica a projeção</h2>
+
+<p>O <code>find()</code> aceita dois argumentos: o filtro e a projeção. A vírgula entre eles é o que separa "quem eu quero" de "o que eu quero ver".</p>
+
+<pre class="file" data-file="projecao.js">db.usuarios.find({}, { nome: 1, cidade: 1 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, cidade: 1 })
+[
+  { _id: 1, nome: 'Ana', cidade: 'São Paulo' },
+  { _id: 2, nome: 'Bruno', cidade: 'Rio de Janeiro' },
+  { _id: 3, nome: 'Carla', cidade: 'São Paulo' }
+]</pre>
+
+<dl class="anatomy">
+  <dt>find(</dt><dd>o método de busca. O primeiro argumento é o <strong>filtro</strong>; aqui, <code>{}</code>, que quer dizer "todos".</dd>
+  <dt>,</dt><dd>a <strong>vírgula</strong> separa o filtro da projeção. Se ela faltar, os dois objetos viram um só e o MongoDB entende tudo como filtro (seção 11).</dd>
+  <dt>{ nome: 1, cidade: 1 }</dt><dd>a <strong>projeção de inclusão</strong>: cada campo com <code>1</code> significa "quero este". Campo não citado fica de fora.</dd>
+  <dt>1</dt><dd>o valor <code>1</code> (ou <code>true</code>) quer dizer <strong>incluir</strong>. <code>0</code> (ou <code>false</code>) quer dizer excluir — a direção oposta, na seção 5.</dd>
+  <dt>)</dt><dd>fecha a chamada. O resultado é uma lista de documentos enxutos, com o <code>_id</code> que você não pediu.</dd>
+</dl>
+
+<p>Repare: os três documentos vieram com <code>_id</code>, <code>nome</code> e <code>cidade</code>, e nada mais. <code>idade</code>, <code>tags</code> e <code>vip</code> ficaram de fora da resposta. Se você acessar <code>resultado[0].idade</code>, o valor será <code>undefined</code> — o campo não está ali, mesmo existindo no banco.</p>
+
+<hr>
+
+<h2>3. O <code>_id</code> vem sempre: como esconder</h2>
+
+<p>O <code>_id</code> é a única exceção à regra da inclusão: ele entra no resultado mesmo sem ser citado. Para tirá-lo, peça <code>_id: 0</code>:</p>
+
+<pre class="file" data-file="sem-id.js">db.usuarios.find({}, { nome: 1, cidade: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, cidade: 1, _id: 0 })
+[
+  { nome: 'Ana', cidade: 'São Paulo' },
+  { nome: 'Bruno', cidade: 'Rio de Janeiro' },
+  { nome: 'Carla', cidade: 'São Paulo' }
+]</pre>
+
+<p>Agora sim, só o que a Ana pediu. Essa linha é a que você vai escrever mil vezes: <code>_id: 0</code> é o que transforma um resultado "de banco de dados" num resultado "de tela". Sem ele, o identificador aparece em toda linha e costuma sobrar.</p>
+
+<p>E se você quiser <strong>só</strong> o <code>_id</code>? Peça <code>{ _id: 1 }</code>. E se quiser todos os campos menos o <code>_id</code>? Use <code>{ _id: 0 }</code> sozinho, que é exclusão:</p>
+
+<pre class="file" data-file="so-id.js">db.usuarios.find({}, { _id: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { _id: 0 })
+[
+  {
+    nome: 'Ana',
+    idade: 28,
+    cidade: 'São Paulo',
+    tags: [ 'dev', 'leitura' ],
+    vip: true
+  },
+  {
+    nome: 'Bruno',
+    idade: 34,
+    cidade: 'Rio de Janeiro',
+    tags: [ 'dev', 'musica' ]
+  },
+  { nome: 'Carla', idade: 25, cidade: 'São Paulo', tags: [ 'design' ] }
+]</pre>
+
+<hr>
+
+<h2>4. Inclusão: dizer o que quer</h2>
+
+<p>Na inclusão, cada campo citado com <code>1</code> entra; todo o resto sai. A ordem dos campos na resposta segue a ordem em que foram gravados, não a ordem em que você os listou — se a Ana pedir <code>{ cidade: 1, nome: 1 }</code>, a resposta ainda vem com <code>nome</code> antes de <code>cidade</code>.</p>
+
+<pre class="file" data-file="com-filtro.js">db.usuarios.find({ cidade: "São Paulo" }, { nome: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "São Paulo" }, { nome: 1, _id: 0 })
+[ { nome: 'Ana' }, { nome: 'Carla' } ]</pre>
+
+<p>Filtro e projeção trabalham juntos e não se confundem: o filtro escolhe <strong>quais documentos</strong>; a projeção escolhe <strong>quais campos</strong>. Aqui, dois documentos (Ana e Carla, as paulistas) e um campo (nome).</p>
+
+<p>Uma forma alternativa que você vai encontrar em código antigo é passar a projeção como <strong>lista de nomes</strong>:</p>
+
+<pre class="file" data-file="lista.js">db.usuarios.find({}, ["nome", "idade"])</pre>
+
+<pre class="term">loja> db.usuarios.find({}, ["nome", "idade"])
+[
+  { _id: 1, nome: 'Ana', idade: 28 },
+  { _id: 2, nome: 'Bruno', idade: 34 },
+  { _id: 3, nome: 'Carla', idade: 25 }
+]</pre>
+
+<p>Funciona e é mais curto, mas o guia usa a forma com objeto: ela aceita <code>_id: 0</code>, aceita <code>$slice</code> e deixa claro o que é inclusão. A lista é útil quando os campos vêm de uma variável do seu programa.</p>
+
+<hr>
+
+<h2>5. Exclusão: dizer o que não quer</h2>
+
+<p>Na exclusão, cada campo citado com <code>0</code> sai; todo o resto fica. É o caminho quando o documento tem muitos campos e você quer tirar poucos:</p>
+
+<pre class="file" data-file="exclusao.js">db.usuarios.find({}, { tags: 0, vip: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { tags: 0, vip: 0 })
+[
+  { _id: 1, nome: 'Ana', idade: 28, cidade: 'São Paulo' },
+  { _id: 2, nome: 'Bruno', idade: 34, cidade: 'Rio de Janeiro' },
+  { _id: 3, nome: 'Carla', idade: 25, cidade: 'São Paulo' }
+]</pre>
+
+<p>As listas de etiquetas e o campo <code>vip</code> saíram; o resto ficou. Note que o Bruno e a Carla nem tinham <code>vip</code> — excluir um campo que não existe em todos os documentos é permitido e não gera erro.</p>
+
+<p>A exclusão tem uma vantagem prática: ela continua funcionando quando o documento ganha campos novos. Se amanhã a Ana acrescentar <code>telefone</code> em todas as fichas, a projeção de exclusão passa a mostrá-lo automaticamente, enquanto a inclusão precisaria ser atualizada. Em compensação, a inclusão é mais previsível: você sabe exatamente o que vai receber.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Inclusão</th><th>Exclusão</th></tr>
+<tr><td>Como se escreve</td><td><code>{ nome: 1, cidade: 1 }</code></td><td><code>{ tags: 0 }</code></td></tr>
+<tr><td>Campo não citado</td><td>fica <strong>fora</strong></td><td><strong>entra</strong></td></tr>
+<tr><td>Campo novo no documento</td><td>fica fora até você pedir</td><td>entra sozinho</td></tr>
+<tr><td>Bom para</td><td>poucos campos desejados</td><td>tirar poucos campos</td></tr>
+<tr><td><code>_id</code></td><td>entra, salvo <code>_id: 0</code></td><td>entra, salvo <code>_id: 0</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. Não misture as duas direções</h2>
+
+<p>O MongoDB não aceita um objeto que inclui uns campos e exclui outros ao mesmo tempo — com uma única exceção: o <code>_id</code>. Misturar dá erro na hora:</p>
+
+<pre class="file" data-file="misturado.js">db.usuarios.find({}, { nome: 1, tags: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, tags: 0 })
+MongoServerError: Cannot do exclusion on field tags in inclusion projection</pre>
+
+<p>A mensagem, traduzida: "não é possível excluir o campo <code>tags</code> numa projeção de inclusão". Repare que o servidor nem discute qual seria o resultado: ele recusa, porque as duas regras juntas dariam respostas contraditórias para o resto dos campos. Se você inclui <code>nome</code> e exclui <code>tags</code>, o que acontece com <code>idade</code>? Inclusão diz "fora"; exclusão diria "dentro". O MongoDB escolhe não adivinhar.</p>
+
+<p>A exceção é o <code>_id</code>, que pode aparecer com <code>0</code> numa projeção de inclusão — foi o que você viu na seção 3. Ele é tratado à parte justamente porque vem sempre.</p>
+
+<hr>
+
+<h2>7. Campo que não existe: sai da resposta, sem erro</h2>
+
+<p>Projetar um campo que nenhum documento tem não causa erro: o campo simplesmente não aparece. Se a projeção for só ele, o resultado são documentos com o <code>_id</code> e mais nada:</p>
+
+<pre class="file" data-file="inexistente.js">db.usuarios.find({}, { linha: 1 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { linha: 1 })
+[ { _id: 1 }, { _id: 2 }, { _id: 3 } ]</pre>
+
+<p>Três documentos vazios, um por ficha. Isso é um sinal de alerta: quando o resultado vem assim, o nome do campo está errado (ou o campo não foi gravado). O <code>mongosh</code> não avisa, porque projetar um campo ausente é uma operação legítima — só não havia nada para mostrar.</p>
+
+<p>O mesmo vale para inclusão e exclusão: <code>{ altura: 0 }</code> não dá erro, apenas não muda nada. É por isso que conferir o resultado com os olhos, e não só "se rodou", faz parte do trabalho.</p>
+
+<hr>
+
+<h2>8. Projetar dentro de um grupo</h2>
+
+<p>Quando o campo é um documento aninhado, a projeção aceita o caminho com ponto. Você escolhe entre o grupo inteiro e um pedaço dele:</p>
+
+<pre class="file" data-file="grupo.js">db.clientes.find({}, { endereco: 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.clientes.find({}, { endereco: 1, _id: 0 })
+[
+  {
+    endereco: {
+      rua: 'das Acácias',
+      numero: 12,
+      cidade: 'São Paulo',
+      cep: '01234-000'
+    }
+  },
+  {
+    endereco: {
+      rua: 'das Palmeiras',
+      numero: 340,
+      cidade: 'Rio de Janeiro',
+      cep: '20000-000'
+    }
+  },
+  {
+    endereco: { rua: 'do Sol', numero: 8, cidade: 'São Paulo', cep: '04567-000' }
+  }
+]</pre>
+
+<p>Agora só a cidade, com o nome do cliente:</p>
+
+<pre class="file" data-file="pedaco.js">db.clientes.find({}, { nome: 1, "endereco.cidade": 1, _id: 0 })</pre>
+
+<pre class="term">loja> db.clientes.find({}, { nome: 1, "endereco.cidade": 1, _id: 0 })
+[
+  { nome: 'Ana', endereco: { cidade: 'São Paulo' } },
+  { nome: 'Bruno', endereco: { cidade: 'Rio de Janeiro' } },
+  { nome: 'Carla', endereco: { cidade: 'São Paulo' } }
+]</pre>
+
+<p>O resultado mantém a <strong>estrutura</strong>: não sai <code>cidade</code> no topo, sai <code>endereco: { cidade: … }</code>. Isso é bom, porque o caminho continua visível no dado. Se você precisa do valor achatado, a agregação com <code>$project</code> resolve (aula <a href="agg-project.html">agg-project</a>). O assunto de aninhamento está em <a href="campos-aninhados.html">Documentos Aninhados</a>.</p>
+
+<div class="trymongosh" data-goal="cmd:&quot;endereco\.cidade&quot;: 1 out:endereco: { cidade: 'São Paulo' } semerro">
+<p class="try-task"><strong>Missão:</strong> a coleção <code>clientes</code> é criada abaixo com um grupo <code>endereco</code> em cada ficha. Projete <strong>só o nome e a cidade de dentro do endereço</strong>, sem o <code>_id</code>, para a saída trazer <code>endereco: { cidade: … }</code>.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertMany([
+  { _id: 1, nome: "Ana", endereco: { rua: "das Acácias", cidade: "São Paulo" } },
+  { _id: 2, nome: "Bruno", endereco: { rua: "das Palmeiras", cidade: "Rio de Janeiro" } }
+])
+db.clientes.find({}, { nome: 1, endereco: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertMany([
+  { _id: 1, nome: "Ana", endereco: { rua: "das Acácias", cidade: "São Paulo" } },
+  { _id: 2, nome: "Bruno", endereco: { rua: "das Palmeiras", cidade: "Rio de Janeiro" } }
+])
+db.clientes.find({}, { nome: 1, "endereco.cidade": 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>9. Projetar listas: <code>$slice</code> e <code>$elemMatch</code></h2>
+
+<p>Projetar uma lista inteira é só citar o campo. Mas e quando a lista tem 200 itens e você quer os 3 primeiros? Aí entram os operadores de projeção. O mais simples é <code>$slice</code> ("fatia"):</p>
+
+<pre class="file" data-file="slice.js">db.usuarios.find({}, { nome: 1, tags: { $slice: -1 }, _id: 0 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, tags: { $slice: -1 }, _id: 0 })
+[
+  { nome: 'Ana', tags: [ 'leitura' ] },
+  { nome: 'Bruno', tags: [ 'musica' ] },
+  { nome: 'Carla', tags: [ 'design' ] }
+]</pre>
+
+<p><code>$slice: -1</code> traz o último item (o sinal negativo conta do fim). <code>$slice: 1</code> traria o primeiro; <code>$slice: [2, 3]</code> traria três itens a partir da posição 2. O corte vale para todos os documentos: <code>$slice</code> não escolhe documentos, só recorta a lista de cada um.</p>
+
+<pre class="file" data-file="itens.js">db.pedidos.find({}, { cliente: 1, itens: { $elemMatch: { qtd: 1 } }, _id: 0 })</pre>
+
+<pre class="term">loja> db.pedidos.find({}, { cliente: 1, itens: { $elemMatch: { qtd: 1 } }, _id: 0 })
+[
+  {
+    cliente: 'Ana',
+    itens: [ { produto: 'Camiseta', qtd: 1, preco: 49.9 } ]
+  },
+  { cliente: 'Bruno' }
+]</pre>
+
+<p><code>$elemMatch</code> na projeção devolve só o <strong>primeiro item que casa</strong>. O pedido do Bruno não tem nenhum item com <code>qtd: 1</code>, então a lista dele saiu vazia — e o <code>mongosh</code> nem mostra o campo quando a lista fica vazia. Se você quer o item que casou com o <em>filtro</em> (e não com uma condição própria), use o operador posicional <code>$</code>, como em <code>{ "itens.$": 1 }</code>.</p>
+
+<div class="warning">
+<strong>Cortar lista não é filtrar documento</strong>
+<p><code>$slice</code> e <code>$elemMatch</code> mudam o que aparece, não quem aparece. Se você quer só os pedidos que têm um item com <code>qtd: 1</code>, isso é filtro — <code>find({ "itens.qtd": 1 })</code> — e não projeção. Confundir os dois é o erro da seção 11.</p>
+</div>
+
+<div class="trymongosh" data-goal="cmd:_id: 0 cmd:nome: 1 semerro outre:^(?![\s\S]*'tags')[\s\S]*nome: 'Ana'">
+<p class="try-task"><strong>Missão:</strong> mostre <strong>só o nome</strong> dos usuários, sem o <code>_id</code> e sem nenhum outro campo. A saída não pode conter <code>tags</code> nem <code>idade</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({})</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}, { nome: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>10. O que a projeção economiza — e o que ela não resolve</h2>
+
+<p>A projeção reduz o tamanho de cada documento que sai do servidor. Numa lista de 1.000 clientes com 40 campos, trazer 2 campos em vez de 40 pode significar 95% menos bytes na rede — e menos memória no programa que recebe. Em conexão lenta (celular, link internacional), isso é a diferença entre uma tela que abre e uma que trava.</p>
+
+<p>O que a projeção <strong>não</strong> faz: diminuir o trabalho de <em>encontrar</em> os documentos. Se o filtro não tem índice, o servidor varre a coleção inteira do mesmo jeito, com ou sem projeção. E há um caso em que projetar demais até atrapalha: quando todos os campos pedidos estão no índice, o MongoDB responde só com o índice (consulta coberta); se você pedir um campo que não está nele, o servidor precisa ir ao documento. Ou seja: projeção e índice são assuntos que se conversam (aulas <a href="indices.html">Índices</a> e <a href="explain.html">explain()</a>).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>O que você quer</th><th>A projeção resolve?</th></tr>
+<tr><td>Trazer menos dados para a tela</td><td>sim</td></tr>
+<tr><td>Economizar rede e memória</td><td>sim</td></tr>
+<tr><td>Deixar a busca mais rápida</td><td>não: para isso existe índice</td></tr>
+<tr><td>Esconder dado de quem não pode ver</td><td>não: use permissões</td></tr>
+<tr><td>Mudar o documento no banco</td><td>não: projeção não grava nada</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Quatro cenários reais. O primeiro e o segundo dão erro; o terceiro e o quarto devolvem algo silenciosamente errado — e são os mais perigosos.</p>
+
+<div class="cenario">
+<strong>Erro 1 — misturar inclusão e exclusão</strong>
+<p>Pedir um campo e esconder outro no mesmo objeto:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.find({}, { nome: 1, tags: 0 })</pre>
+<pre class="out">MongoServerError: Cannot do exclusion on field tags in inclusion projection</pre>
+<p>O servidor recusa porque as duas regras se contradizem para os campos não citados. <strong>Como consertar:</strong> escolha uma direção — <code>{ nome: 1 }</code> ou <code>{ tags: 0 }</code>. O <code>_id</code> é a única exceção: <code>{ nome: 1, _id: 0 }</code> é válido.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — passar texto em vez do objeto de projeção</strong>
+<p>Escrever o nome do campo solto, entre aspas:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.find({}, "nome")</pre>
+<pre class="out">MongoServerError: Expected field projectionto be of type object</pre>
+<p>"Esperava que a projeção de campos fosse do tipo objeto". A mensagem tem até um erro de digitação do próprio MongoDB (<code>projectionto</code>), que você pode ignorar. <strong>Como consertar:</strong> use objeto — <code>{ nome: 1 }</code> — ou a lista de nomes, <code>["nome"]</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — usar a projeção como filtro</strong>
+<p>Esquecer a vírgula e escrever tudo num objeto só:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.find({ nome: 1, cidade: 1 })</pre>
+<pre class="out">(nenhuma saída)</pre>
+<p>Nada volta, e não há erro: o MongoDB entendeu "procure documentos em que <code>nome</code> é o número 1 e <code>cidade</code> é o número 1". Nenhum documento tem isso. <strong>Como consertar:</strong> separe os dois objetos com uma vírgula — <code>find({}, { nome: 1, cidade: 1 })</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — usar texto onde o MongoDB espera 1 ou 0</strong>
+<p>Ao projetar com um texto, o MongoDB trata o valor como <em>expressão</em>, não como "incluir":</p>
+<pre class="file" data-file="errado4.js">db.usuarios.find({}, { nome: "1" })</pre>
+<pre class="out">[ { _id: 1, nome: '1' }, { _id: 2, nome: '1' }, { _id: 3, nome: '1' } ]</pre>
+<p>O campo <code>nome</code> virou o texto <code>"1"</code> em todos os documentos, porque <code>"1"</code> é uma expressão que devolve o texto. <strong>Como consertar:</strong> use número <code>1</code>, sem aspas. Se você viu um <code>nome: '1'</code> na saída, o problema foi esse.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>O que vem no resultado</th></tr>
+<tr><td><code>find({}, { nome: 1, cidade: 1 })</code></td><td><code>_id</code>, <code>nome</code> e <code>cidade</code></td></tr>
+<tr><td><code>find({}, { nome: 1, _id: 0 })</code></td><td>só <code>nome</code></td></tr>
+<tr><td><code>find({}, { tags: 0 })</code></td><td>todos os campos menos <code>tags</code></td></tr>
+<tr><td><code>find({}, { _id: 0 })</code></td><td>todos os campos menos o <code>_id</code></td></tr>
+<tr><td><code>find({}, ["nome", "idade"])</code></td><td>lista de nomes: <code>_id</code>, <code>nome</code> e <code>idade</code></td></tr>
+<tr><td><code>find({}, { "endereco.cidade": 1 })</code></td><td><code>endereco: { cidade: … }</code>, mantendo o grupo</td></tr>
+<tr><td><code>find({}, { tags: { $slice: 1 } })</code></td><td>o primeiro item da lista</td></tr>
+<tr><td><code>find({}, { itens: { $elemMatch: { qtd: 1 } } })</code></td><td>o primeiro item que casa com a condição</td></tr>
+<tr><td><code>find({}, { "itens.$": 1 })</code></td><td>o item que casou com o filtro</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem / sintoma</th><th>Causa provável</th><th>Como resolver</th></tr>
+<tr><td><code>Cannot do exclusion on field … in inclusion projection</code></td><td>misturou <code>1</code> e <code>0</code></td><td>escolha uma direção (só o <code>_id</code> é exceção)</td></tr>
+<tr><td><code>Expected field projectionto be of type object</code></td><td>projeção como texto</td><td><code>{ campo: 1 }</code> ou <code>["campo"]</code></td></tr>
+<tr><td>Resultado vazio ao "projetar"</td><td>os dois objetos viraram um filtro só</td><td>separe com vírgula: <code>find({}, { … })</code></td></tr>
+<tr><td>Campo virou o texto <code>'1'</code></td><td><code>1</code> entre aspas</td><td>use o número <code>1</code></td></tr>
+<tr><td>Só <code>{ _id: … }</code> na resposta</td><td>campo projetado não existe</td><td>confira o nome no documento com <code>findOne()</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que <code>find({}, { nome: 1, _id: 0 })</code> devolve?</p><label><input type="radio" name="q1"> todos os campos menos <code>nome</code></label><label><input type="radio" name="q1"> <code>nome</code> e <code>_id</code></label><label><input type="radio" name="q1"> só o campo <code>nome</code></label><label><input type="radio" name="q1"> erro, porque mistura 1 e 0</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">2. Qual é a direção de <code>{ tags: 0, vip: 0 }</code>?</p><label><input type="radio" name="q2"> exclusão: mostra tudo menos esses campos</label><label><input type="radio" name="q2"> inclusão: mostra só esses campos</label><label><input type="radio" name="q2"> filtro: procura tags e vip iguais a zero</label><label><input type="radio" name="q2"> erro, porque zero não existe em projeção</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. Por que <code>{ nome: 1, tags: 0 }</code> não é aceito?</p><label><input type="radio" name="q3"> porque <code>tags</code> é uma lista</label><label><input type="radio" name="q3"> porque não se pode misturar inclusão e exclusão no mesmo objeto</label><label><input type="radio" name="q3"> porque falta o <code>_id: 0</code></label><label><input type="radio" name="q3"> porque o campo precisa de índice</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.find({}, { nome: 1, cidade: 1, <input data-answer="_id">: 0 })</div></div>
+
+<h3>Missão final: esconder as etiquetas</h3>
+
+<div class="trymongosh" data-goal="cmd:tags: 0 semerro outre:^(?![\s\S]*tags)[\s\S]*nome: 'Carla'">
+<p class="try-task"><strong>Missão:</strong> a projeção abaixo mistura direções e o servidor recusa. Esconda <strong>só o campo <code>tags</code></strong> de todos os documentos, mantendo o resto — a saída não pode conter <code>tags</code> e tem de mostrar a Carla.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({}, { nome: 1, tags: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}, { tags: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>A projeção é o <strong>segundo argumento</strong> do <code>find()</code> e escolhe os campos da resposta; o documento no banco não muda.</li>
+  <li><code>1</code> inclui, <code>0</code> exclui. Não misture as duas direções — só o <code>_id</code> pode aparecer com <code>0</code> numa inclusão.</li>
+  <li>O <code>_id</code> vem sempre; <code>_id: 0</code> é o que deixa o resultado "de tela".</li>
+  <li>Inclusão é previsível e precisa ser atualizada quando entram campos novos; exclusão acompanha os campos novos sozinha.</li>
+  <li>Campo projetado que não existe não dá erro: só não aparece (e o resultado pode ser só <code>{ _id: … }</code>).</li>
+  <li>Caminho com ponto projeta dentro de grupo e mantém a estrutura: <code>{ "endereco.cidade": 1 }</code>.</li>
+  <li><code>$slice</code> corta a lista; <code>$elemMatch</code> e <code>$</code> escolhem um item. Nada disso filtra documentos.</li>
+  <li>Projeção economiza rede e memória; não substitui índice nem serve para esconder dado de quem não pode ver.</li>
+  <li>Erros comuns: misturar 1 e 0, passar texto no lugar do objeto e esquecer a vírgula entre filtro e projeção.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB sort() — ordenar os resultados | Guia MongoDB</title>
+<meta name="description" content="O sort() do MongoDB para quem nunca usou banco: 1 crescente e -1 decrescente, dois campos como desempate, campo ausente, número gravado como texto e a ordem das operações.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">sort()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abriu a lista de clientes e viu a Ana, o Bruno e a Carla — nessa ordem, porque foi assim que ela cadastrou. Mas a pergunta dela era outra: "quem é o mais velho?" e "qual produto custa mais?". Guardar dado sem conseguir <strong>ordenar</strong> é como ter um fichário fora de ordem: as fichas estão todas lá, e você não acha nada. No MongoDB, ordenar é trabalho do <code>sort()</code> ("sortear" não: <em>sort</em> é ordenar), que recebe um objeto dizendo por qual campo e em que direção. Nesta aula você aprende as duas direções, o desempate entre iguais, o que acontece com campo ausente e por que número gravado como texto ordena errado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>sort()</code> faz e onde ele fica na consulta.</li>
+  <li>As duas direções: <code>1</code> crescente e <code>-1</code> decrescente.</li>
+  <li>Como ordenar texto e por que acento e maiúscula mudam a ordem.</li>
+  <li>Dois campos no <code>sort()</code>: o desempate entre valores iguais.</li>
+  <li>Onde vão parar os documentos que não têm o campo.</li>
+  <li>Números gravados como texto: <code>"10"</code> antes de <code>"9"</code>.</li>
+  <li>A ordem em que o servidor aplica filtro, ordenação e limite.</li>
+  <li>A ordem dos tipos quando o campo mistura número, texto e booleano.</li>
+  <li>Como ordenar pela data de criação usando o <code>_id</code>.</li>
+  <li>O custo de ordenar: memória, disco e índice.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas no <strong>MongoDB 8.0</strong> de verdade, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), no banco <code>loja</code> com o shell <code>mongosh</code>. Os exemplos usam <code>usuarios</code> (Ana 28, Bruno 34, Carla 25) e <code>produtos</code> (Camiseta 49,90; Caneca 29,90; Adesivo 5,00).</p>
+
+<hr>
+
+<h2>1. A ideia: o fichário em ordem</h2>
+
+<p>Um fichário de biblioteca tem uma ordem — geralmente alfabética por sobrenome do autor. Sem ela, o atendente teria de ler ficha por ficha para achar um livro. A ordem não muda o conteúdo das fichas: muda o <strong>caminho</strong> até a que você quer, e permite responder perguntas como "qual é o primeiro?" sem ler tudo.</p>
+
+<p>O MongoDB guarda documentos sem ordem garantida. A ordem em que eles aparecem num <code>find()</code> sem <code>sort()</code> é chamada de <strong>ordem natural</strong> ("natural order") e costuma coincidir com a ordem de inserção — mas não é uma promessa. Quando um documento é atualizado e cresce, o motor pode movê-lo; quando um é removido, o buraco fica. Confiar na ordem natural é como confiar que a pilha de papéis na mesa continua na mesma ordem depois do fim de semana.</p>
+
+<p>O <code>sort()</code> troca "espero que esteja em ordem" por "está em ordem". Você diz o campo e a direção, e o servidor ordena antes de devolver. É uma operação de <strong>leitura</strong>: não altera documento nenhum, só a resposta.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>Gaveta em ordem alfabética</td><td><code>sort({ nome: 1 })</code></td></tr>
+<tr><td>Gaveta do mais novo para o mais antigo</td><td><code>sort({ idade: -1 })</code></td></tr>
+<tr><td>"Mesmo sobrenome? então pelo nome"</td><td><code>sort({ cidade: 1, idade: -1 })</code></td></tr>
+<tr><td>Ficha sem a etiqueta vai para o fim da pilha</td><td>Campo ausente conta como <code>null</code> e vai para o começo no crescente</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Ordenar não é filtrar</strong>
+<p><code>sort()</code> muda a ordem de <em>todos</em> os resultados; não escolhe quais vêm. Para escolher, use o filtro do <code>find()</code>; para cortar a quantidade, use <code>limit()</code> (aula <a href="limit-skip.html">limit() e skip()</a>). As três coisas juntas são a base de qualquer listagem.</p>
+</div>
+
+<hr>
+
+<h2>2. O <code>sort()</code> na consulta</h2>
+
+<p>O <code>sort()</code> é um método do <strong>cursor</strong>: você chama depois do <code>find()</code> e antes de o resultado ser consumido. Ele recebe um objeto com o campo e a direção:</p>
+
+<pre class="file" data-file="ordenar.js">db.usuarios.find({}, { nome: 1, idade: 1, _id: 0 }).sort({ idade: 1 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, idade: 1, _id: 0 }).sort({ idade: 1 })
+[
+  { nome: 'Carla', idade: 25 },
+  { nome: 'Ana', idade: 28 },
+  { nome: 'Bruno', idade: 34 }
+]</pre>
+
+<dl class="anatomy">
+  <dt>db.usuarios</dt><dd>a coleção onde procurar.</dd>
+  <dt>.find({}, { nome: 1, idade: 1, _id: 0 })</dt><dd>a busca: filtro vazio (todos) e projeção com dois campos. O <code>sort()</code> vem <strong>depois</strong> do <code>find()</code>, porque ele é um ajuste no cursor que o <code>find()</code> devolveu.</dd>
+  <dt>.sort(</dt><dd>o método de ordenação. Sem argumento, ele não faz nada: a lista volta na ordem natural.</dd>
+  <dt>{ idade: 1 }</dt><dd>o <strong>critério</strong>: ordenar pelo campo <code>idade</code>. O <code>1</code> significa crescente, do menor para o maior.</dd>
+  <dt>)</dt><dd>fecha a chamada. O resultado é a mesma lista de antes, em outra ordem.</dd>
+</dl>
+
+<p>Três detalhes de forma. Primeiro, o <code>sort()</code> devolve o próprio cursor, então dá para encadear mais ajustes: <code>.sort(…).limit(3)</code>. Segundo, a projeção não precisa incluir o campo da ordenação — <code>.sort({ idade: 1 })</code> funciona mesmo que você projete só <code>nome</code>. Terceiro, o objeto do <code>sort()</code> aceita <strong>vários campos</strong>, e a ordem deles importa (seção 5).</p>
+
+<hr>
+
+<h2>3. As duas direções: <code>1</code> e <code>-1</code></h2>
+
+<p>Crescente (<code>1</code>) vai do menor para o maior; decrescente (<code>-1</code>), do maior para o menor. Só esses dois valores são aceitos — e <code>0</code> ou <code>2</code> dão erro (seção 11).</p>
+
+<pre class="file" data-file="decrescente.js">db.usuarios.find({}, { nome: 1, idade: 1, _id: 0 }).sort({ idade: -1 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, idade: 1, _id: 0 }).sort({ idade: -1 })
+[
+  { nome: 'Bruno', idade: 34 },
+  { nome: 'Ana', idade: 28 },
+  { nome: 'Carla', idade: 25 }
+]</pre>
+
+<p>Com preço acontece o mesmo, e é o que a Ana usa para montar a vitrine "do mais caro para o mais barato":</p>
+
+<pre class="file" data-file="precos.js">db.produtos.find({}, { nome: 1, preco: 1, _id: 0 }).sort({ preco: -1 })</pre>
+
+<pre class="term">loja> db.produtos.find({}, { nome: 1, preco: 1, _id: 0 }).sort({ preco: -1 })
+[
+  { nome: 'Camiseta', preco: 49.9 },
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Adesivo', preco: 5 }
+]</pre>
+
+<p>Repare que o Adesivo saiu como <code>5</code>, e não <code>5.0</code>, porque foi gravado como inteiro (aula <a href="tipos-bson.html">Tipos de Dados</a>). A ordenação não liga para isso: números de tipos diferentes são comparados pelo valor, então 5, 29.9 e 49.9 entram na ordem certa.</p>
+
+<div class="trymongosh" data-goal="cmd:sort\(\{\s*idade: 1 outre:^\[\s*\{\s*nome: 'Carla', idade: 25 semerro">
+<p class="try-task"><strong>Missão:</strong> ordene do <strong>mais novo para o mais velho</strong>, pela idade em ordem crescente. A saída tem de começar pela Carla (25).</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({}, { nome: 1, idade: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}, { nome: 1, idade: 1, _id: 0 }).sort({ idade: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>4. Ordenar texto: a ordem é a dos bytes</h2>
+
+<p>Texto não tem "ordem alfabética de dicionário" no MongoDB: ele compara o valor dos bytes. Isso significa que <strong>maiúsculas vêm antes das minúsculas</strong> e que <strong>letras acentuadas vêm depois de Z</strong>, porque na tabela de caracteres o "Á" tem código maior que o "Z".</p>
+
+<pre class="file" data-file="nomes.js">db.nomes.find({}, { _id: 0 }).sort({ nome: 1 })</pre>
+
+<pre class="term">loja> db.nomes.find({}, { _id: 0 }).sort({ nome: 1 })
+[
+  { nome: 'Ana' },
+  { nome: 'Ivone' },
+  { nome: 'Zeca' },
+  { nome: 'Ágata' },
+  { nome: 'Ângela' }
+]</pre>
+
+<p>Para quem espera "Ágata, Ana, Ângela, Ivone, Zeca", a saída parece errada — e é, do ponto de vista de um dicionário de português. O MongoDB está sendo consistente com o byte. Existe uma solução: <em>collation</em>, que aplica as regras de um idioma à comparação e à ordenação:</p>
+
+<pre class="file" data-file="collation.js">db.nomes.find({}, { _id: 0 }).collation({ locale: "pt", strength: 1 }).sort({ nome: 1 })</pre>
+
+<pre class="term">loja> db.nomes.find({}, { _id: 0 }).collation({ locale: "pt", strength: 1 }).sort({ nome: 1 })
+[
+  { nome: 'Ágata' },
+  { nome: 'Ana' },
+  { nome: 'Ângela' },
+  { nome: 'Ivone' },
+  { nome: 'Zeca' }
+]</pre>
+
+<p>O <code>strength: 1</code> quer dizer "compare ignorando acento e maiúscula" — é o nível mais tolerante. Na prática: use collation quando a ordenação é para olhos humanos (lista de clientes, catálogo); use a ordem binária quando o texto é código (SKU, e-mail, id externo). E atenção ao custo: uma ordenação com collation não usa o índice comum, então em coleção grande ela fica mais lenta.</p>
+
+<hr>
+
+<h2>5. Dois campos: o desempate</h2>
+
+<p>Quando dois documentos têm o mesmo valor no primeiro campo, o <code>sort()</code> precisa de um critério de desempate. Você o escreve como um segundo par, e a <strong>ordem dos pares no objeto</strong> é a prioridade: o primeiro manda, o segundo só decide os empates.</p>
+
+<pre class="file" data-file="dois-campos.js">db.usuarios.find({}, { nome: 1, cidade: 1, idade: 1, _id: 0 }).sort({ cidade: 1, idade: -1 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, cidade: 1, idade: 1, _id: 0 }).sort({ cidade: 1, idade: -1 })
+[
+  { nome: 'Bruno', idade: 34, cidade: 'Rio de Janeiro' },
+  { nome: 'Ana', idade: 28, cidade: 'São Paulo' },
+  { nome: 'Carla', idade: 25, cidade: 'São Paulo' }
+]</pre>
+
+<p>Primeiro por cidade, crescente: Rio de Janeiro antes de São Paulo. Depois, dentro de São Paulo, por idade decrescente: Ana (28) antes de Carla (25). Se você invertesse para <code>{ idade: -1, cidade: 1 }</code>, a prioridade mudaria: todos os mais velhos primeiro, e a cidade só desempataria quem tivesse a mesma idade.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Critério</th><th>Leitura</th></tr>
+<tr><td><code>.sort({ cidade: 1, idade: -1 })</code></td><td>por cidade; empate, o mais velho primeiro</td></tr>
+<tr><td><code>.sort({ idade: -1, cidade: 1 })</code></td><td>por idade; empate, cidade em ordem alfabética</td></tr>
+<tr><td><code>.sort({ preco: 1, nome: 1 })</code></td><td>do mais barato; empate, nome em ordem alfabética</td></tr>
+<tr><td><code>.sort({ status: 1, _id: -1 })</code></td><td>por status; empate, o mais recente primeiro</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. Campo ausente: o vazio vem primeiro</h2>
+
+<p>O que acontece com documentos que não têm o campo da ordenação? O MongoDB trata a ausência como <code>null</code>, e <code>null</code> é o menor valor na ordem dos tipos. No crescente, eles vêm <strong>primeiro</strong>; no decrescente, por último.</p>
+
+<pre class="file" data-file="ausente.js">db.usuarios.find({}, { nome: 1, vip: 1, _id: 0 }).sort({ vip: 1 })</pre>
+
+<pre class="term">loja> db.usuarios.find({}, { nome: 1, vip: 1, _id: 0 }).sort({ vip: 1 })
+[ { nome: 'Bruno' }, { nome: 'Carla' }, { nome: 'Ana', vip: true } ]</pre>
+
+<p>Bruno e Carla não têm <code>vip</code> e vieram antes da Ana, que tem <code>true</code>. Se a Ana quer a lista "dos vips primeiro", ela ordena por <code>-1</code>: o <code>true</code> vem antes e os ausentes vão para o fim. Esse é o truque para "quem tem, primeiro" sem precisar de campo extra.</p>
+
+<p>Uma consequência: ordenar por um campo que só alguns documentos têm produz uma lista em que a "ordem" começa com os que não têm valor. Isso costuma ser aceitável em relatório, mas é estranho numa tela. Se a ordem é importante, decida o que fazer com os ausentes — filtrar com <code>$exists</code> antes de ordenar, ou garantir que todo documento tenha o campo desde a criação.</p>
+
+<hr>
+
+<h2>7. Número gravado como texto ordena como texto</h2>
+
+<p>Este é o erro que não dá erro. Se o campo é texto, a ordenação é alfabética: <code>"10"</code> vem antes de <code>"9"</code>, porque o primeiro caractere é <code>1</code>, menor que <code>9</code>. Veja o que acontece numa coleção com valores dos dois tipos:</p>
+
+<pre class="file" data-file="notas.js">db.notas.find({}, { titulo: 1, valor: 1, _id: 0 }).sort({ valor: 1 })</pre>
+
+<pre class="term">loja> db.notas.find({}, { titulo: 1, valor: 1, _id: 0 }).sort({ valor: 1 })
+[
+  { titulo: 'D', valor: 9 },
+  { titulo: 'C', valor: 10 },
+  { titulo: 'A', valor: '10' },
+  { titulo: 'B', valor: '9' }
+]</pre>
+
+<p>Primeiro os números (9 e 10, na ordem certa), depois os textos (<code>"10"</code> e <code>"9"</code>, na ordem alfabética errada). Se a coleção tivesse só textos, a lista seria <code>"10"</code>, <code>"9"</code> — e o relatório de vendas ficaria absurdo. A correção é de <strong>tipo</strong>, não de <code>sort()</code>: grave número como número (aula <a href="tipos-bson.html">Tipos de Dados</a>) e corrija os documentos antigos com <code>updateMany()</code>.</p>
+
+<p>Há também o caso do número que é texto de propósito — CEP, telefone, CPF. Esses ordenam alfabeticamente e está tudo bem, desde que você saiba. O que não pode é misturar os dois tipos no mesmo campo: o resultado é uma lista em que os números vêm antes dos textos, sem relação com o valor.</p>
+
+<hr>
+
+<h2>8. Filtro, ordenação e limite: quem vem primeiro</h2>
+
+<p>Quando você encadeia <code>find()</code>, <code>sort()</code> e <code>limit()</code>, a ordem em que escreve <strong>não</strong> muda o resultado: o servidor sempre aplica filtro, depois ordenação, depois limite. Então <code>.limit(2).sort({ preco: -1 })</code> traz os dois mais caros, não "os dois primeiros, ordenados".</p>
+
+<pre class="file" data-file="limit-sort.js">db.produtos.find({}, { nome: 1, preco: 1, _id: 0 }).limit(2).sort({ preco: -1 })</pre>
+
+<pre class="term">loja> db.produtos.find({}, { nome: 1, preco: 1, _id: 0 }).limit(2).sort({ preco: -1 })
+[ { nome: 'Camiseta', preco: 49.9 }, { nome: 'Caneca', preco: 29.9 } ]</pre>
+
+<p>Camiseta e Caneca: os dois mais caros. Se o <code>limit()</code> fosse aplicado antes da ordenação, viriam o Adesivo e a Caneca — os dois primeiros da ordem natural. O servidor não faz isso, e é uma boa notícia: você pode escrever na ordem que fizer mais sentido para quem lê o código.</p>
+
+<p>Mesmo assim, o guia recomenda escrever na ordem lógica — <code>find().sort().limit()</code> —, porque o cérebro de quem lê acompanha melhor. E há um motivo de desempenho: com <code>limit()</code> pequeno e um índice no campo de ordenação, o servidor consegue parar de ler assim que junta os primeiros resultados; sem índice, ele ordena tudo para depois cortar.</p>
+
+<hr>
+
+<h2>9. Campo com tipos misturados: a ordem dos tipos</h2>
+
+<p>Se o mesmo campo guarda número, texto e booleano, o MongoDB ordena primeiro por <strong>tipo</strong> e só depois por valor. A ordem é fixa: <code>null</code> (e ausente), números, textos, objetos, listas, booleanos e datas, nessa sequência. Foi o que você viu na seção 7: números antes de textos.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Ordem</th><th>Tipo</th><th>Exemplo</th></tr>
+<tr><td>1º</td><td><code>null</code> e campo ausente</td><td><code>null</code></td></tr>
+<tr><td>2º</td><td>números</td><td><code>5</code>, <code>29.9</code></td></tr>
+<tr><td>3º</td><td>textos</td><td><code>"10"</code>, <code>"9"</code></td></tr>
+<tr><td>4º</td><td>objetos (documentos)</td><td><code>{ a: 1 }</code></td></tr>
+<tr><td>5º</td><td>listas</td><td><code>[ 1, 2 ]</code></td></tr>
+<tr><td>6º</td><td>booleanos</td><td><code>false</code>, <code>true</code></td></tr>
+<tr><td>7º</td><td>datas</td><td><code>ISODate(…)</code></td></tr>
+</table>
+</div>
+
+<p>Dentro do mesmo tipo, a comparação é pelo valor (números por grandeza, textos por byte, datas por instante). Isso vale também quando o campo é uma <strong>lista</strong>: o MongoDB ordena pelo menor item da lista no crescente e pelo maior no decrescente (aula <a href="arrays-campos.html">Arrays Dentro do Documento</a>).</p>
+
+<hr>
+
+<h2>10. Ordenar pela data de criação com o <code>_id</code></h2>
+
+<p>Quem não guarda um campo de data pode usar o <code>_id</code> como relógio: nos <code>ObjectId</code>, os primeiros 4 bytes são a hora da criação. Ordenar por <code>_id</code> é ordenar por "quando nasceu".</p>
+
+<pre class="file" data-file="lancamentos.js">db.lancamentos.find({}, { descricao: 1 }).sort({ _id: 1 })</pre>
+
+<pre class="term">loja> db.lancamentos.find({}, { descricao: 1 }).sort({ _id: 1 })
+[
+  { _id: ObjectId('65f43840b3ac4138d189b03d'), descricao: 'Caneca' },
+  { _id: ObjectId('65f55f90b3ac4138d189b03e'), descricao: 'Adesivo' },
+  { _id: ObjectId('65f736a8b3ac4138d189b03f'), descricao: 'Camiseta' }
+]</pre>
+
+<p>Caneca (15 de março), Adesivo (16) e Camiseta (17) — a ordem de criação, mesmo tendo sido inseridos fora de ordem cronológica. Com <code>-1</code>, você tem "os mais recentes primeiro", que é o que quase toda tela de histórico quer. A aula <a href="_id.html">O Campo _id</a> explica por que isso funciona e quando não funciona (com <code>_id</code> numérico escolhido à mão, o <code>_id</code> não é relógio).</p>
+
+<div class="warning">
+<strong>Ordenação custa memória</strong>
+<p>Sem índice no campo de ordenação, o servidor precisa carregar os documentos e ordenar na memória. O MongoDB usa disco quando passa do limite (100 MB) por padrão nas versões atuais, mas isso é lento. Em coleção grande, criar índice no campo que você ordena é o que separa uma listagem instantânea de uma que trava a tela. A aula <a href="indices.html">Índices</a> mostra como, e a <a href="explain.html">explain()</a> mostra se o índice foi usado.</p>
+</div>
+
+<div class="trymongosh" data-goal="cmd:sort\(\{\s*preco: -1 outre:nome: 'Camiseta', preco: 49\.9[\s\S]*nome: 'Adesivo' semerro">
+<p class="try-task"><strong>Missão:</strong> a vitrine está do mais barato para o mais caro. Inverta para <strong>do mais caro para o mais barato</strong>, pela ordem decrescente de <code>preco</code>: a Camiseta (49.9) tem de vir primeiro e o Adesivo (5), por último.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({}, { nome: 1, preco: 1, _id: 0 }).sort({ preco: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({}, { nome: 1, preco: 1, _id: 0 }).sort({ preco: -1 })</pre>
+</div>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Três cenários reais. O primeiro dá erro na hora; os outros dois devolvem uma lista com aparência normal e ordem errada.</p>
+
+<div class="cenario">
+<strong>Erro 1 — direção inválida</strong>
+<p>Usar um número que não é <code>1</code> nem <code>-1</code>, achando que <code>2</code> significa "decrescente":</p>
+<pre class="file" data-file="errado1.js">db.usuarios.find().sort({ idade: 2 })</pre>
+<pre class="out">MongoInvalidArgumentError: Invalid sort direction: 2</pre>
+<p>"Direção de ordenação inválida: 2". O <code>0</code> dá a mesma mensagem. <strong>Como consertar:</strong> use <code>1</code> para crescente e <code>-1</code> para decrescente — são os únicos valores aceitos.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — número gravado como texto</strong>
+<p>A lista de valores deveria começar pelo 9 e ir até o 10, mas começa pelo "10":</p>
+<pre class="file" data-file="errado2.js">db.notas.find({}, { titulo: 1, valor: 1, _id: 0 }).sort({ valor: 1 })</pre>
+<pre class="out">[ { titulo: 'A', valor: '10' }, { titulo: 'B', valor: '9' } ]</pre>
+<p>Sem erro e sem aviso: texto ordena alfabeticamente, e <code>"10"</code> vem antes de <code>"9"</code>. <strong>Como consertar:</strong> converta o campo para número (aula <a href="tipos-bson.html">Tipos de Dados</a>). Se a conversão for em massa, use <code>updateMany()</code> com <code>$set</code> e confira depois com <code>$type</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — acento e maiúscula no fim da lista</strong>
+<p>A lista de nomes sai com as acentuadas depois do Z:</p>
+<pre class="file" data-file="errado3.js">db.nomes.find({}, { _id: 0 }).sort({ nome: 1 })</pre>
+<pre class="out">[ { nome: 'Ana' }, { nome: 'Ivone' }, { nome: 'Zeca' }, { nome: 'Ágata' }, { nome: 'Ângela' } ]</pre>
+<p>A ordem é a dos bytes, não a do dicionário. <strong>Como consertar:</strong> aplique collation de português à consulta — <code>.collation({ locale: "pt", strength: 1 }).sort({ nome: 1 })</code> —, que devolve <code>Ágata</code>, <code>Ana</code>, <code>Ângela</code>, <code>Ivone</code>, <code>Zeca</code>. O custo é não usar índice comum nessa ordenação.</p>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você escreve</th><th>Resultado</th></tr>
+<tr><td><code>.sort({ idade: 1 })</code></td><td>do menor para o maior</td></tr>
+<tr><td><code>.sort({ idade: -1 })</code></td><td>do maior para o menor</td></tr>
+<tr><td><code>.sort({ cidade: 1, idade: -1 })</code></td><td>cidade crescente; empate, idade decrescente</td></tr>
+<tr><td><code>.sort({ vip: 1 })</code></td><td>sem o campo primeiro (ausente = <code>null</code>)</td></tr>
+<tr><td><code>.sort({ _id: -1 })</code></td><td>mais recentes primeiro (com <code>ObjectId</code>)</td></tr>
+<tr><td><code>.collation({ locale: "pt" }).sort({ nome: 1 })</code></td><td>ordem de dicionário, com acento no lugar certo</td></tr>
+<tr><td><code>.sort({ preco: -1 }).limit(2)</code></td><td>os dois mais caros</td></tr>
+<tr><td><code>.sort()</code></td><td>nada: a ordem natural da coleção</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem / sintoma</th><th>Causa provável</th><th>Como resolver</th></tr>
+<tr><td><code>Invalid sort direction: 2</code></td><td>direção diferente de <code>1</code>/<code>-1</code></td><td>use <code>1</code> ou <code>-1</code></td></tr>
+<tr><td>Lista começa pelos documentos sem o campo</td><td>ausente conta como <code>null</code></td><td>ordene por <code>-1</code> ou filtre com <code>$exists</code></td></tr>
+<tr><td><code>"10"</code> antes de <code>"9"</code></td><td>número gravado como texto</td><td>grave (ou converta) como número</td></tr>
+<tr><td>Acentuadas no fim da lista</td><td>ordem binária</td><td><code>collation({ locale: "pt" })</code></td></tr>
+<tr><td>Ordenação lenta em coleção grande</td><td>sem índice no campo de ordenação</td><td>crie índice (aula <a href="indices.html">Índices</a>)</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que <code>.sort({ preco: -1 })</code> faz?</p><label><input type="radio" name="q1"> filtra os produtos com preço negativo</label><label><input type="radio" name="q1"> ordena do mais barato para o mais caro</label><label><input type="radio" name="q1"> ordena do mais caro para o mais barato</label><label><input type="radio" name="q1"> remove um produto</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Em <code>.sort({ cidade: 1, idade: -1 })</code>, quando a idade decide?</p><label><input type="radio" name="q2"> sempre: a idade é o critério principal</label><label><input type="radio" name="q2"> só quando dois documentos têm a mesma cidade</label><label><input type="radio" name="q2"> nunca: o segundo campo é ignorado</label><label><input type="radio" name="q2"> só quando a cidade é nula</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. O que acontece com documentos que não têm o campo da ordenação, no crescente?</p><label><input type="radio" name="q3"> dão erro</label><label><input type="radio" name="q3"> são omitidos do resultado</label><label><input type="radio" name="q3"> vão para o fim da lista</label><label><input type="radio" name="q3"> vêm primeiro, como se o valor fosse <code>null</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.find().sort({ idade: <input data-answer="-1"> })</div></div>
+
+<h3>Missão final: cidade e idade</h3>
+
+<div class="trymongosh" data-goal="cmd:cidade: 1 cmd:idade: -1 outre:nome: 'Ana', cidade: 'São Paulo', idade: 28[\s\S]*nome: 'Carla' semerro">
+<p class="try-task"><strong>Missão:</strong> ordene por <strong>cidade crescente</strong> e, quando a cidade empatar, pela <strong>idade decrescente</strong>. Com os três usuários, a saída tem de ser Bruno (Rio), Ana (São Paulo, 28) e Carla (São Paulo, 25).</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({}, { nome: 1, cidade: 1, idade: 1, _id: 0 }).sort({ cidade: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({}, { nome: 1, cidade: 1, idade: 1, _id: 0 }).sort({ cidade: 1, idade: -1 })</pre>
+</div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>sort()</code> é um método do cursor: vem depois do <code>find()</code> e recebe <code>{ campo: 1 }</code> (crescente) ou <code>{ campo: -1 }</code> (decrescente).</li>
+  <li>A ordem natural da coleção não é garantida; só o <code>sort()</code> promete ordem.</li>
+  <li>Vários campos no mesmo objeto: o primeiro manda, os seguintes desempatam.</li>
+  <li>Texto ordena por byte: maiúsculas antes de minúsculas e acentuadas depois de Z. <code>collation({ locale: "pt" })</code> resolve para olhos humanos.</li>
+  <li>Campo ausente conta como <code>null</code> e vem primeiro no crescente; no decrescente, vai para o fim.</li>
+  <li>Número gravado como texto ordena alfabeticamente: <code>"10"</code> antes de <code>"9"</code>. O conserto é o tipo, não o <code>sort()</code>.</li>
+  <li>O servidor aplica filtro, ordenação e limite nessa ordem, independentemente de como você encadeia.</li>
+  <li>Com tipos misturados, vale a ordem dos tipos: <code>null</code>, números, textos, objetos, listas, booleanos, datas.</li>
+  <li>Ordenar por <code>_id</code> de <code>ObjectId</code> é ordenar por data de criação.</li>
+  <li>Ordenação sem índice custa memória e disco; em coleção grande, crie índice no campo ordenado.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
