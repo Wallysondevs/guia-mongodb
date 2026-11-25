@@ -43,7 +43,7 @@
 
 <h2>1. A ideia: a coluna calculada da planilha</h2>
 
-<p>Numa planilha, você pode digitar numa célula a fórmula <code>=B2*C2</code> em vez de um número. A célula passa a mostrar um valor que <strong>ninguém digitou</strong>: ela é resultado de outros dois. Mude o preço na coluna B e o valor da coluna D se atualiza sozinho. Esse é o encanto da planilha — e a origem de metade dos problemas dela, porque uma célula calculada some quando você copia a coluna errada, e a fórmula não fica guardada como dado.
+<p>Numa planilha, você pode digitar numa célula a fórmula <code>=B2*C2</code> em vez de um número. A célula passa a mostrar um valor que <strong>ninguém digitou</strong>: ela é resultado de outros dois. Mude o preço na coluna B e o valor da coluna D se atualiza sozinho. Esse é o encanto da planilha — e a origem de metade dos problemas dela, porque uma célula calculada some quando você copia a coluna errada, e a fórmula não fica guardada como dado.</p>
 
 <p>No MongoDB, um documento é dado puro: <code>preco: 49.9</code> e <code>estoque: 10</code> estão gravados; "valor em estoque" não está. Quem quiser esse número precisa <strong>calculá-lo na hora</strong>, e é isso que o <code>$addFields</code> faz: ele pega o documento que está passando no pipeline, calcula a expressão que você escreveu usando os campos daquele documento e devolve o documento <strong>com o campo novo</strong>. O original, no disco, não muda nem um byte.</p>
 

@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $facet e $bucket — vários relatórios numa passada | Guia MongoDB</title>
+<meta name="description" content="Os estágios $facet e $bucket do MongoDB: vários relatórios numa consulta só, faixas de preço com boundaries, $bucketAuto e $sortByCount, o limite de 16 MB e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$facet e $bucket</span></h1>
+
+<p class="intro">A tela de relatório da <strong>Ana</strong> tem quatro blocos: quantos produtos por categoria, quais são os dois mais caros, como o preço se distribui em faixas e quantos produtos existem no total. Se cada bloco for uma consulta, são quatro idas ao banco para ler a mesma coleção três vezes. O <code>$facet</code> ("face", como as faces de um diamante) resolve isso devolvendo <strong>vários relatórios numa consulta só</strong>: você entrega uma lista de pipelines pequenos e recebe um documento único com uma resposta por face. E o <code>$bucket</code> ("balde") é o estágio que agrupa valores em <strong>faixas</strong> — de 0 a 10, de 10 a 30, de 30 a 50 — sem você precisar escrever um "se" para cada faixa.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um <em>facet</em> e por que o resultado vem num documento único, com arrays.</li>
+  <li>A anatomia do <code>$facet</code>: nome da face e lista de estágios.</li>
+  <li>Que cada face recebe <strong>a mesma entrada</strong> e não vê o resultado da outra.</li>
+  <li>A anatomia do <code>$bucket</code>: <code>groupBy</code>, <code>boundaries</code>, <code>default</code> e <code>output</code>.</li>
+  <li>Como o limite superior da faixa é sempre <strong>exclusivo</strong> (e o que isso faz com o preço 30).</li>
+  <li>O que acontece com valor que cai fora das faixas, e por que o <code>default</code> é quase obrigatório.</li>
+  <li><code>$bucketAuto</code>: deixar o MongoDB escolher as faixas.</li>
+  <li><code>$sortByCount</code>: o atalho para contar por valor.</li>
+  <li>Os erros reais: <code>$facet</code> vazio, face que não é array, <code>$bucket</code> sem <code>groupBy</code> e limites fora de ordem.</li>
+  <li>O custo: 16 MB de limite, nada de índice depois do <code>$facet</code> e três relatórios lendo a mesma entrada.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> de verdade, banco <code>loja</code>, <code>mongosh</code> na máquina fictícia da Ana (<code>ana@notebook</code>). As caixas "Experimente" usam o simulador do guia, que ainda <strong>não executa <code>$facet</code> nem <code>$bucket</code></strong>: nelas você treina os estágios que compõem esses relatórios (<code>$group</code>, <code>$sortByCount</code>, <code>$cond</code>) e vê como o resultado é montado. Todos os exemplos com <code>$facet</code> e <code>$bucket</code> são do servidor real.</p>
+
+<hr>
+
+<h2>1. A ideia: o balcão que entrega quatro relatórios</h2>
+
+<p>Imagine o balcão de uma loja com quatro guichês. O cliente chega e pede quatro coisas: "quantos produtos por categoria", "os dois mais caros", "as faixas de preço" e "o total". No modelo antigo, ele precisa ir quatro vezes ao balcão, e cada vez o atendente busca a <strong>mesma</strong> caixa de fichas para responder uma pergunta diferente. No modelo do <code>$facet</code>, ele entrega a lista de perguntas de uma vez e recebe um único envelope com quatro respostas dentro, cada uma numa aba.</p>
+
+<p>É isso: <code>$facet</code> recebe um objeto onde cada chave é o nome de uma aba e cada valor é um <strong>pipeline completo</strong> (uma lista de estágios). O MongoDB roda cada pipeline sobre a mesma entrada e devolve <strong>um documento</strong> com um campo por aba. Repare no que ele não faz: não junta os resultados numa tabela só, não os ordena entre si. Cada aba é independente, com o seu próprio formato.</p>
+
+<p>O <code>$bucket</code> é o parceiro natural desse tipo de relatório, porque responde "como os valores se distribuem?" sem você escrever vinte condições. Em vez de "se preço menos que 10 então faixa A, senão se preço menos que 30…", você entrega os <strong>limites</strong> — 0, 10, 30, 50 — e o MongoDB coloca cada documento no balde certo. Os dois juntos resolvem a maior parte das telas de painel que você vai ver por aí.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No balcão</th><th>No MongoDB</th></tr>
+<tr><td>A caixa de fichas que o atendente consulta</td><td>A entrada do <code>$facet</code>: os documentos que chegaram até ele</td></tr>
+<tr><td>Cada pergunta escrita no pedido</td><td>Uma face: <code>porCategoria: [ … ]</code></td></tr>
+<tr><td>O envelope com quatro respostas</td><td>Um documento único, com um campo por face</td></tr>
+<tr><td>As prateleiras separadas por faixa de preço</td><td>O <code>$bucket</code> com os seus <code>boundaries</code></td></tr>
+<tr><td>A prateleira "o resto"</td><td>O <code>default</code> do <code>$bucket</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O <code>$facet</code> mais simples</h2>
+
+<p>O exemplo mínimo usa duas faces: uma agrupa por categoria e a outra ordena por preço e pega os dois primeiros. Cada face é uma lista de estágios — inclusive vazia, se você quiser a entrada crua.</p>
+
+<pre class="file" data-file="duas-faces.js">db.produtos.aggregate([
+  { $facet: {
+      porCategoria: [ { $group: { _id: "$categoria", qtd: { $sum: 1 } } } ],
+      maisCaros: [
+        { $sort: { preco: -1 } },
+        { $limit: 2 },
+        { $project: { _id: 0, nome: 1, preco: 1 } }
+      ]
+  } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$facet</dt><dd>o estágio que abre vários "caminhos" ao mesmo tempo. Recebe <strong>um objeto</strong>; cada chave desse objeto vira um campo do resultado.</dd>
+  <dt>porCategoria</dt><dd>o nome da primeira face. É você quem escolhe, e é esse nome que aparece na saída. Não use cifrão nem ponto.</dd>
+  <dt>[ … ]</dt><dd>o pipeline da face. É uma <strong>lista de estágios</strong> igual à do <code>aggregate()</code>, e pode ter zero, um ou vários estágios.</dd>
+  <dt>maisCaros</dt><dd>a segunda face, independente da primeira. Ela não vê o resultado de <code>porCategoria</code> — vê a mesma entrada que ela.</dd>
+  <dt>{ $sort … }, { $limit: 2 }</dt><dd>estágios comuns dentro da face: ordenar e cortar. Dentro de um <code>$facet</code> você pode usar quase todos os estágios do pipeline.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $facet: {
+...       porCategoria: [ { $group: { _id: "$categoria", qtd: { $sum: 1 } } } ],
+...       maisCaros: [ { $sort: { preco: -1 } }, { $limit: 2 }, { $project: { _id: 0, nome: 1, preco: 1 } } ]
+...   } }
+... ])
+[
+  {
+    porCategoria: [ { _id: 'roupa', qtd: 1 }, { _id: 'casa', qtd: 2 } ],
+    maisCaros: [
+      { nome: 'Camiseta', preco: 49.9 },
+      { nome: 'Caneca', preco: 29.9 }
+    ]
+  }
+]</pre>
+
+<p>Olhe com atenção para o formato: a saída é um array com <strong>um único documento</strong>, e dentro dele dois campos — <code>porCategoria</code> e <code>maisCaros</code> — cada um com o seu próprio array. Não é uma lista de produtos nem uma lista de categorias: é um <strong>envelope</strong>. Quem consome esse resultado no programa precisa acessar <code>resultado[0].porCategoria</code> e <code>resultado[0].maisCaros</code> separadamente.</p>
+
+<p>Note também a ordem dentro de <code>porCategoria</code>: <code>roupa</code> antes de <code>casa</code>, mesmo com <code>casa</code> tendo mais produtos. O <code>$group</code> não ordena; se você quer o maior primeiro, ponha um <code>$sort</code> dentro da face — e um <code>$sort</code> em cada face custa, como sempre custa.</p>
+
+<hr>
+
+<h2>3. Cada face vê a mesma entrada — e nada mais</h2>
+
+<p>Esta é a regra que separa quem entendeu o <code>$facet</code> de quem só copiou o exemplo: as faces são <strong>paralelas e independentes</strong>. Nenhuma vê o que a outra produziu, nenhuma continua o trabalho da outra. Todas recebem o mesmo conjunto de documentos que chegou ao <code>$facet</code>.</p>
+
+<p>Por isso o estágio que vem <strong>antes</strong> do <code>$facet</code> vale por todas: um <code>$match</code> antes reduz a entrada, e cada face já trabalha sobre o subconjunto. É a maneira mais barata de montar um painel "só da categoria casa":</p>
+
+<pre class="file" data-file="filtrar-antes.js">db.produtos.aggregate([
+  { $match: { categoria: "casa" } },
+  { $facet: {
+      caros: [ { $sort: { preco: -1 } } ],
+      baratos: [ { $sort: { preco: 1 } }, { $limit: 1 }, { $project: { _id: 0, nome: 1 } } ]
+  } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $match: { categoria: "casa" } },
+...   { $facet: { caros: [ { $sort: { preco: -1 } } ], baratos: [ { $sort: { preco: 1 } }, { $limit: 1 }, { $project: { _id: 0, nome: 1 } } ] } }
+... ])
+[
+  {
+    caros: [
+      {
+        _id: 2,
+        nome: 'Caneca',
+        preco: 29.9,
+        estoque: 0,
+        categoria: 'casa'
+      },
+      {
+        _id: 3,
+        nome: 'Adesivo',
+        preco: 5,
+        estoque: 100,
+        categoria: 'casa'
+      }
+    ],
+    baratos: [ { nome: 'Adesivo' } ]
+  }
+]</pre>
+
+<p>As duas faces viram a "Camiseta" de fora porque o <code>$match</code> rodou antes. Se você quisesse "os mais caros de todas as categorias" e "os mais baratos só de casa", teria de colocar o filtro dentro da face correspondente. A escolha de onde filtrar é a diferença entre um painel correto e um painel sutilmente errado — e, como sempre, filtrar antes é mais barato.</p>
+
+<p>Um detalhe importante: depois de um <code>$facet</code>, o pipeline devolve <strong>um documento só</strong>. Se você puser mais estágios depois dele, eles trabalham sobre esse envelope, não sobre os produtos. Por isso o <code>$facet</code> costuma ser o <strong>último</strong> estágio: não há muito o que fazer com um documento que contém arrays de resultados.</p>
+
+<hr>
+
+<h2>4. <code>$bucket</code>: agrupando em faixas</h2>
+
+<p>O <code>$bucket</code> recebe quatro coisas: o campo que será agrupado (<code>groupBy</code>), a lista de limites (<code>boundaries</code>), o nome da faixa para quem não cair em nenhuma (<code>default</code>) e, opcionalmente, o que calcular dentro de cada balde (<code>output</code>). Os limites precisam estar em ordem crescente e o primeiro é o menor valor possível.</p>
+
+<pre class="file" data-file="faixas.js">db.produtos.aggregate([
+  { $bucket: {
+      groupBy: "$preco",
+      boundaries: [ 0, 10, 30, 50 ],
+      default: "fora",
+      output: { qtd: { $sum: 1 }, nomes: { $push: "$nome" } }
+  } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$bucket</dt><dd>o estágio que separa documentos em faixas. Ele é um <code>$group</code> com as chaves prontas: em vez de agrupar por um valor do campo, agrupa por intervalo.</dd>
+  <dt>groupBy</dt><dd>a expressão que produz o número a ser classificado: <code>"$preco"</code>. Poderia ser uma conta, como <code>{ $multiply: [ "$preco", "$estoque" ] }</code>.</dd>
+  <dt>boundaries</dt><dd>a lista de limites, <strong>crescente</strong>: <code>[ 0, 10, 30, 50 ]</code>. Isso cria três faixas: de 0 a 10, de 10 a 30 e de 30 a 50. O limite de cima é <strong>exclusivo</strong>, o de baixo é inclusivo.</dd>
+  <dt>default</dt><dd>o nome da faixa de quem não cai em nenhum intervalo — valor menor que o primeiro limite ou maior/igual ao último. Sem ele, esses documentos causam erro.</dd>
+  <dt>output</dt><dd>o que calcular em cada balde, no formato do <code>$group</code>: <code>$sum</code>, <code>$push</code>, <code>$avg</code>… Sem <code>output</code>, cada balde traz só <code>_id</code> e <code>count</code>.</dd>
+</dl>
+
+<pre class="term">loja> db.produtos.aggregate([{ $bucket: { groupBy: "$preco", boundaries: [ 0, 10, 30, 50 ], default: "fora", output: { qtd: { $sum: 1 }, nomes: { $push: "$nome" } } } }])
+[
+  { _id: 0, qtd: 1, nomes: [ 'Adesivo' ] },
+  { _id: 10, qtd: 1, nomes: [ 'Caneca' ] },
+  { _id: 30, qtd: 1, nomes: [ 'Camiseta' ] }
+]</pre>
+
+<p>Três baldes, um produto em cada. O <code>_id</code> de cada documento é o <strong>limite inferior</strong> da faixa: 0 é "de 0 até 10", 10 é "de 10 até 30", 30 é "de 30 até 50". O Adesivo (5) caiu na primeira; a Caneca (29,9) na segunda; a Camiseta (49,9) na terceira. Nenhum produto ficou no <code>default</code> — ele só apareceria se houvesse preço negativo ou maior ou igual a 50.</p>
+
+<p>O detalhe do limite exclusivo vale escrever na parede: um produto de preço <strong>exatamente 30</strong> cairia na faixa <code>_id: 30</code> (de 30 a 50), e não na <code>_id: 10</code>. Isso é diferente de como muita gente lê "de 10 a 30". Se as suas faixas precisam ser inclusivas nos dois lados, o <code>$bucket</code> não é a ferramenta: use <code>$cond</code> ou <code>$switch</code> com <code>$lte</code>.</p>
+
+<pre class="term">loja> db.produtos.aggregate([{ $bucket: { groupBy: "$preco", boundaries: [ 0, 10, 30, 50 ], default: "fora" } }])
+[ { _id: 0, count: 1 }, { _id: 10, count: 1 }, { _id: 30, count: 1 } ]</pre>
+
+<p>Sem <code>output</code>, o resultado é magro: só o limite inferior e a contagem, com o campo chamado <code>count</code>. É o suficiente para um gráfico de barras e é mais barato do que empurrar nomes para dentro de arrays.</p>
+
+<hr>
+
+<h2>5. O que cai fora das faixas e o <code>default</code></h2>
+
+<p>O <code>default</code> existe por um motivo prático: o MongoDB recusa o comando quando um valor não cabe em nenhuma faixa e não há para onde mandá-lo. Não é aviso, é erro. Se você quer esse comportamento (às vezes quer, para descobrir dado sujo), omita o <code>default</code>; se não quer, escreva-o sempre.</p>
+
+<p>Para ver o <code>default</code> funcionando de verdade, precisamos de um valor fora da lista. No banco da Ana, todos os preços cabem entre 0 e 50, então o balde "fora" fica vazio e nem aparece na saída — balde vazio não é criado. Um exemplo com uma faixa mais estreita mostra o efeito:</p>
+
+<pre class="file" data-file="fora.js">db.produtos.aggregate([
+  { $bucket: {
+      groupBy: "$preco",
+      boundaries: [ 0, 10 ],
+      default: "fora",
+      output: { qtd: { $sum: 1 }, nomes: { $push: "$nome" } }
+  } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $bucket: { groupBy: "$preco", boundaries: [ 0, 10 ], default: "fora", output: { qtd: { $sum: 1 }, nomes: { $push: "$nome" } } } }])
+[
+  { _id: 0, qtd: 1, nomes: [ 'Adesivo' ] },
+  { _id: 'fora', qtd: 2, nomes: [ 'Caneca', 'Camiseta' ] }
+]</pre>
+
+<p>Agora sim: a faixa única vai de 0 a 10 (só o Adesivo, de 5) e todo o resto — Caneca e Camiseta — foi para o balde chamado <code>'fora'</code>, que aparece com o <code>_id</code> sendo o próprio nome que você deu. É um jeito excelente de separar "o miolo" de "as exceções" num relatório de conferência.</p>
+
+<p>Se o <code>default</code> não existisse, o mesmo comando daria erro — e a mensagem é uma das mais estranhas do MongoDB, porque revela como o <code>$bucket</code> é implementado por dentro:</p>
+
+<pre class="out">MongoServerError: PlanExecutor error during aggregation :: caused by :: $switch could not find a matching branch for an input, and no default was specified.</pre>
+
+<p>"$switch could not find a matching branch … no default was specified" = o <code>$switch</code> (a estrutura de "escolha um caso") não achou um caso que servisse e não havia padrão. Ou seja: o <code>$bucket</code> é traduzido internamente para um <code>$switch</code> com um caso por faixa. Saber disso ajuda a entender o custo — é uma comparação por faixa, por documento — e a lembrar do <code>default</code>.</p>
+
+<hr>
+
+<h2>6. <code>$bucketAuto</code>: o MongoDB escolhe as faixas</h2>
+
+<p>Quando você não sabe onde cortar — ou quer uma distribuição com a mesma quantidade de itens por balde —, existe o <code>$bucketAuto</code>. Ele recebe o campo e o <strong>número de baldes</strong> e calcula os limites sozinho, tentando distribuir os documentos por igual.</p>
+
+<pre class="file" data-file="auto.js">db.produtos.aggregate([
+  { $bucketAuto: { groupBy: "$preco", buckets: 2 } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $bucketAuto: { groupBy: "$preco", buckets: 2 } }])
+[
+  { _id: { min: 5, max: 49.9 }, count: 2 },
+  { _id: { min: 49.9, max: 49.9 }, count: 1 }
+]</pre>
+
+<p>O formato muda: o <code>_id</code> agora é um objeto com <code>min</code> e <code>max</code>, os limites que o MongoDB escolheu. E o resultado mostra por que esse estágio precisa de dados: com três produtos e dois baldes, a divisão saiu torta — dois no primeiro e um no segundo, com o <code>max</code> do segundo igual ao <code>min</code> (49,9), o que parece errado e não é: é o limite aberto no fim, porque o último balde inclui o valor máximo.</p>
+
+<p>Use <code>$bucketAuto</code> quando o objetivo é visualizar distribuição ("os 20% mais caros"), e <code>$bucket</code> quando as faixas têm significado de negócio ("até 10 reais", "de 10 a 30"). Faixas automáticas mudam quando os dados mudam — e um relatório que muda de faixa sozinho é difícil de comparar mês a mês.</p>
+
+<div class="note">
+<strong>Sobre as caixas desta página</strong>
+<p>O simulador do guia ainda não implementa <code>$facet</code> nem <code>$bucket</code>. As caixas abaixo praticam os estágios que <strong>compõem</strong> esses relatórios: <code>$sortByCount</code> (contar por valor), <code>$cond</code> (montar faixas na mão) e <code>$group</code> com <code>_id: null</code> (vários resumos num documento só, que é a ideia central do <code>$facet</code>). Os exemplos com os dois estágios são todos do servidor real.</p>
+</div>
+
+<hr>
+<h2>7. <code>$sortByCount</code>: o atalho para contar por valor</h2>
+
+<p>Antes de fechar o painel, um estágio que aparece em quase todo <code>$facet</code> e que você vai usar sozinho muitas vezes. O <code>$sortByCount</code> faz duas coisas em uma: agrupa por um valor e ordena do mais frequente para o menos frequente. É o "top categorias" de qualquer tela.</p>
+
+<pre class="file" data-file="sortbycount.js">db.produtos.aggregate([{ $sortByCount: "$categoria" }])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $sortByCount: "$categoria" }])
+[ { _id: 'casa', count: 2 }, { _id: 'roupa', count: 1 } ]</pre>
+
+<p>Equivale a um <code>$group</code> com <code>$sum: 1</code> seguido de um <code>$sort</code> por <code>count: -1</code> — só que em um estágio e com o campo já batizado de <code>count</code>. Se você precisa de outro nome de campo ou de um cálculo extra, use o <code>$group</code>; se só quer a contagem ordenada, use o atalho.</p>
+
+<div class="trymongosh" data-goal="outre:\{\s*_id: 'casa',\s*count: 2\s*\} semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo conta por categoria, mas deixa o resultado sem ordem e com o campo chamado <code>qtd</code>. Use o atalho <code>$sortByCount</code> para produzir a contagem já ordenada, com o campo <code>count</code> (a categoria <code>casa</code> deve aparecer com <code>count: 2</code>) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([{ $group: { _id: "$categoria", qtd: { $sum: 1 } } }])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([{ $sortByCount: "$categoria" }])</pre>
+</div>
+
+<hr>
+
+<h2>8. O painel completo: <code>$facet</code> com <code>$bucket</code> dentro</h2>
+
+<p>Agora as duas ideias juntas, que é como elas aparecem de verdade. Três faces: um resumo com a contagem total, as faixas de preço e a contagem por categoria. Uma consulta, três relatórios.</p>
+
+<pre class="file" data-file="painel.js">db.produtos.aggregate([
+  { $facet: {
+      resumo: [ { $count: "total" } ],
+      faixas: [ { $bucket: {
+          groupBy: "$preco",
+          boundaries: [ 0, 10, 30, 50 ],
+          default: "fora",
+          output: { qtd: { $sum: 1 } }
+      } } ],
+      categorias: [ { $sortByCount: "$categoria" } ]
+  } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([
+...   { $facet: {
+...       resumo: [ { $count: "total" } ],
+...       faixas: [ { $bucket: { groupBy: "$preco", boundaries: [ 0, 10, 30, 50 ], default: "fora", output: { qtd: { $sum: 1 } } } } ],
+...       categorias: [ { $sortByCount: "$categoria" } ]
+...   } }
+... ])
+[
+  {
+    resumo: [ { total: 3 } ],
+    faixas: [ { _id: 0, qtd: 1 }, { _id: 10, qtd: 1 }, { _id: 30, qtd: 1 } ],
+    categorias: [ { _id: 'casa', count: 2 }, { _id: 'roupa', count: 1 } ]
+  }
+]</pre>
+
+<p>Um documento, três arrays, cada um com o seu formato. Isso é o que a tela de relatório da Ana precisa, e é uma consulta só. Repare que a face <code>resumo</code> tem <strong>um estágio só</strong> (<code>$count</code>) e devolve um array de um documento; a face <code>faixas</code> devolve três documentos; a <code>categorias</code>, dois. Cada face tem o tamanho que precisar.</p>
+
+<p>Uma face pode ser uma lista <strong>vazia</strong>, e ela devolve todos os documentos que chegaram. É útil para comparar "tudo" com "o subconjunto":</p>
+
+<pre class="term">loja> db.produtos.aggregate([{ $facet: { todos: [] } }])
+[
+  {
+    todos: [
+      {
+        _id: 1,
+        nome: 'Camiseta',
+        preco: 49.9,
+        estoque: 10,
+        categoria: 'roupa'
+      },
+      {
+        _id: 2,
+        nome: 'Caneca',
+        preco: 29.9,
+        estoque: 0,
+        categoria: 'casa'
+      },
+      {
+        _id: 3,
+        nome: 'Adesivo',
+        preco: 5,
+        estoque: 100,
+        categoria: 'casa'
+      }
+    ]
+  }
+]</pre>
+
+<p>Funciona, mas engorda a resposta: o <code>$facet</code> precisa materializar o resultado de cada face na memória antes de montar o documento final. Uma face com todos os documentos é justamente o que você não quer quando a coleção é grande.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Cinco mensagens reais do MongoDB 8.0.4, agrupadas em três cenários. Todas apontam para o mesmo tipo de problema: o <code>$facet</code> e o <code>$bucket</code> são estágios de <strong>estrutura rígida</strong> — o formato do objeto importa.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>$facet</code> sem nenhuma face</strong>
+<p>Um objeto vazio parece inofensivo, mas o estágio não tem o que fazer com ele:</p>
+<pre class="file" data-file="errado1.js">db.produtos.aggregate([{ $facet: {} }])</pre>
+<pre class="out">MongoServerError: the $facet specification must be a non-empty object, but found: $facet: {}</pre>
+<p>"Must be a non-empty object" = a especificação do <code>$facet</code> tem de ser um objeto <strong>não vazio</strong>. Se você não tem nenhuma face, não use o estágio: o resultado seria igual à entrada.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — face que não é uma lista de estágios</strong>
+<p>Cada face precisa ser um <strong>array</strong>, mesmo quando tem um estágio só. Pôr um número ali não vira "contagem":</p>
+<pre class="file" data-file="errado2.js">db.produtos.aggregate([{ $facet: { a: 1 } }])</pre>
+<pre class="out">MongoServerError: arguments to $facet must be arrays, a is type int</pre>
+<p>"Arguments to $facet must be arrays, a is type int" = os argumentos do <code>$facet</code> têm de ser arrays, e a face <code>a</code> recebeu um inteiro. O certo é <code>a: [ { $count: "total" } ]</code> — colchetes sempre.</p>
+<p>Aproveite para saber de dois erros vizinhos, igualmente comuns. <code>$facet</code> dentro de <code>$facet</code> não é permitido: <code>MongoServerError: $facet is not allowed to be used within a $facet stage</code>. E estágio de escrita também não: <code>MongoServerError: $out is not allowed to be used within a $facet stage</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>$bucket</code> sem peças obrigatórias ou com limites fora de ordem</strong>
+<p>O <code>$bucket</code> exige <code>groupBy</code> e <code>boundaries</code>. Esquecer um dos dois gera uma mensagem que lista os dois de uma vez:</p>
+<pre class="file" data-file="errado3.js">db.produtos.aggregate([{ $bucket: { boundaries: [ 0, 10 ], default: "x", output: { qtd: { $sum: 1 } } } }])</pre>
+<pre class="out">MongoServerError: $bucket requires 'groupBy' and 'boundaries' to be specified.</pre>
+<p>"Requires 'groupBy' and 'boundaries'" = exige os dois. E se os limites estiverem fora de ordem — 50 antes de 10, por exemplo —, a mensagem é ainda mais específica, apontando as posições:</p>
+<pre class="file" data-file="errado3b.js">db.produtos.aggregate([{ $bucket: { groupBy: "$preco", boundaries: [ 0, 50, 10 ], default: "x" } }])</pre>
+<pre class="out">MongoServerError: The 'boundaries' option to $bucket must be sorted, but elements 1 and 2 are not in ascending order (50 is not less than 10).</pre>
+<p>"Must be sorted, but elements 1 and 2 are not in ascending order" = os limites precisam estar em ordem crescente, e os elementos 1 e 2 (contando do zero) não estão. Note que a mensagem mostra os números: 50 não é menor que 10. É uma das mensagens mais bem escritas do MongoDB — e resolve o problema sem você precisar procurar.</p>
+</div>
+
+<hr>
+
+<h2>10. O custo: memória, 16 MB e nenhum índice</h2>
+
+<p>Três consequências práticas que ninguém conta quando apresenta o <code>$facet</code>:</p>
+
+<ul>
+  <li><strong>O resultado é um documento só, e ele tem limite de 16 MB.</strong> Cada face materializa o seu resultado e o MongoDB monta um documento com todos eles. Se a face "todos os produtos" trouxer 100 mil documentos, o envelope passa de 16 MB e a consulta falha com erro de tamanho — e não com erro de <code>$facet</code>. É a razão número um para cada face ter um <code>$project</code>, um <code>$limit</code> ou um <code>$group</code> que reduza o volume.</li>
+  <li><strong>Cada face lê a entrada inteira.</strong> Não existe "compartilhar trabalho" entre faces: a face das faixas percorre os documentos, a das categorias percorre de novo. Com três faces, você tem três passagens pela mesma entrada. Para coleções pequenas é irrelevante; para grandes, é o dobro ou o triplo do tempo de uma consulta só.</li>
+  <li><strong>Depois do <code>$facet</code> não há índice que ajude.</strong> O índice pode acelerar o <code>$match</code> que vem antes e o <code>$sort</code> que é o primeiro estágio de uma face, mas o trabalho dentro das faces é em memória. Um <code>$sort</code> dentro de face que não é o primeiro estágio sempre ordena na memória — e ordenar ocupa espaço, como você viu na aula de <code>$sort</code>.</li>
+</ul>
+
+<p>Dentro de uma face também não vale tudo. Os estágios que escrevem ou que abrem outro leque são recusados: <code>$out</code> e <code>$merge</code> dão <code>is not allowed to be used within a $facet stage</code>, e um <code>$facet</code> dentro de outro dá <code>$facet is not allowed to be used within a $facet stage</code> (testei os três no servidor). Na prática: trate o <code>$facet</code> como estágio de "montagem final de painel", com a entrada já filtrada e reduzida por <code>$match</code> e <code>$project</code> antes dele.</p>
+
+<div class="tip">
+<strong>Quando NÃO usar <code>$facet</code></strong>
+<p>Se o painel tem quatro blocos e o usuário só olha um por vez, quatro consultas separadas são mais baratas do que uma consulta que calcula tudo. O <code>$facet</code> brilha quando o custo de ir ao banco é alto (uma tela que carrega tudo de uma vez) ou quando as faces compartilham um filtro caro. Para um script que roda uma vez por dia, tanto faz — escolha o que se lê melhor.</p>
+</div>
+
+<hr>
+
+<h2>11. Formas diferentes de montar o painel</h2>
+
+<p>Você pode chegar ao mesmo painel de três jeitos, e cada um tem um preço:</p>
+
+<pre class="file" data-file="tres-jeitos.js">// 1) quatro consultas separadas: simples de ler, quatro idas ao banco
+db.produtos.countDocuments()
+db.produtos.aggregate([{ $sortByCount: "$categoria" }])
+db.produtos.aggregate([{ $sort: { preco: -1 } }, { $limit: 2 }])
+
+// 2) uma consulta com $facet: um envelope com tudo
+db.produtos.aggregate([{ $facet: { total: [ { $count: "n" } ], categorias: [ { $sortByCount: "$categoria" } ] } }])
+
+// 3) faixas na mão com $cond, quando o balde precisa ser inclusivo dos dois lados
+db.produtos.aggregate([
+  { $addFields: { faixa: { $cond: [ { $lte: [ "$preco", 10 ] }, "ate 10", "acima de 10" ] } } },
+  { $group: { _id: "$faixa", qtd: { $sum: 1 } } }
+])</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Idas ao banco</th><th>Quando usar</th></tr>
+<tr><td>Consultas separadas</td><td>uma por relatório</td><td>cada bloco é independente, ou o painel carrega aos poucos</td></tr>
+<tr><td><code>$facet</code></td><td>uma</td><td>o painel carrega tudo de uma vez, com o mesmo filtro</td></tr>
+<tr><td><code>$bucket</code> sozinho</td><td>uma</td><td>só as faixas; não precisa do envelope</td></tr>
+<tr><td><code>$cond</code> + <code>$group</code></td><td>uma</td><td>faixas com limites inclusivos ou regras que não são intervalo</td></tr>
+<tr><td><code>$sortByCount</code></td><td>uma</td><td>contagem por valor já ordenada</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:\{\s*_id: '10 a 30',\s*qtd: 1\s*\} semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo agrupa pelo preço exato e produz três grupos. Monte as <strong>faixas</strong> na mão com <code>$addFields</code> e <code>$cond</code>: até 10, de 10 a 30, e "30 ou mais"; agrupe pela faixa e ordene por ela. A faixa <code>'10 a 30'</code> precisa aparecer com <code>qtd: 1</code>. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([{ $group: { _id: "$preco", qtd: { $sum: 1 } } }, { $sort: { _id: 1 } }])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([{ $addFields: { faixa: { $cond: [ { $lt: [ "$preco", 10 ] }, "ate 10", { $cond: [ { $lt: [ "$preco", 30 ] }, "10 a 30", "30 ou mais" ] } ] } } }, { $group: { _id: "$faixa", qtd: { $sum: 1 } } }, { $sort: { _id: 1 } }])</pre>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estágio / opção</th><th>O que faz</th><th>Exemplo</th></tr>
+<tr><td><code>$facet</code></td><td>várias faces numa consulta; resultado num documento único</td><td><code>{ $facet: { a: [ … ], b: [ … ] } }</code></td></tr>
+<tr><td>face com <code>[]</code></td><td>devolve todos os documentos da entrada</td><td><code>{ $facet: { todos: [] } }</code></td></tr>
+<tr><td><code>$bucket</code></td><td>agrupa por faixas de valor</td><td><code>{ $bucket: { groupBy: "$preco", boundaries: [ 0, 10, 30 ] } }</code></td></tr>
+<tr><td><code>groupBy</code></td><td>o valor que será classificado</td><td><code>"$preco"</code> ou uma expressão</td></tr>
+<tr><td><code>boundaries</code></td><td>limites crescentes; inferior inclusivo, superior exclusivo</td><td><code>[ 0, 10, 30, 50 ]</code></td></tr>
+<tr><td><code>default</code></td><td>nome do balde de quem cai fora; sem ele, erro</td><td><code>"fora"</code></td></tr>
+<tr><td><code>output</code></td><td>o que calcular em cada balde</td><td><code>{ qtd: { $sum: 1 } }</code></td></tr>
+<tr><td><code>$bucketAuto</code></td><td>o MongoDB calcula os limites</td><td><code>{ $bucketAuto: { groupBy: "$preco", buckets: 2 } }</code></td></tr>
+<tr><td><code>$sortByCount</code></td><td>conta por valor, do mais frequente ao menos</td><td><code>{ $sortByCount: "$categoria" }</code></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:\{\s*_id: null,\s*total: 3,\s*categorias: \[ 'roupa', 'casa' \],\s*caro: 49\.9\s*\} semerro">
+<p class="try-task"><strong>Missão final:</strong> a ideia central do <code>$facet</code> é devolver <strong>vários resumos num documento só</strong>. O código abaixo devolve um documento por categoria. Faça um único documento (com <code>_id: null</code>) contendo o total de produtos, as categorias sem repetição e o maior preço, e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([{ $group: { _id: "$categoria", total: { $sum: 1 }, caro: { $max: "$preco" } } }])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([{ $group: { _id: null, total: { $sum: 1 }, categorias: { $addToSet: "$categoria" }, caro: { $max: "$preco" } } }])</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o <code>$facet</code> devolve?</p><label><input type="radio" name="q1"> uma lista com um documento por face</label><label><input type="radio" name="q1"> um único documento, com um campo por face, cada um contendo um array</label><label><input type="radio" name="q1"> a soma de todos os resultados</label><label><input type="radio" name="q1"> nada, porque ele só filtra</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Com <code>boundaries: [ 0, 10, 30, 50 ]</code>, em que faixa cai um produto de preço <strong>30</strong>?</p><label><input type="radio" name="q2"> na faixa <code>_id: 0</code></label><label><input type="radio" name="q2"> na faixa <code>_id: 10</code></label><label><input type="radio" name="q2"> na faixa <code>_id: 30</code>, porque o limite inferior é inclusivo</label><label><input type="radio" name="q2"> dá erro, porque 30 é limite</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que acontece se um valor não cai em nenhuma faixa do <code>$bucket</code> e você não escreveu <code>default</code>?</p><label><input type="radio" name="q3"> a consulta falha com erro do <code>$switch</code> sem padrão</label><label><input type="radio" name="q3"> o valor é ignorado em silêncio</label><label><input type="radio" name="q3"> o valor vai para a primeira faixa</label><label><input type="radio" name="q3"> o valor vira <code>null</code> no resultado</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.aggregate([{ <input data-answer="$facet">: { total: [ { $count: "n" } ], categorias: [ { $sortByCount: "$categoria" } ] } }])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$facet</code> roda vários pipelines sobre a <strong>mesma entrada</strong> e devolve um documento único, com um campo por face.</li>
+  <li>As faces são independentes: nenhuma vê o resultado da outra; o que vem antes do <code>$facet</code> vale para todas.</li>
+  <li>Face com <code>[]</code> devolve a entrada inteira; normalmente o <code>$facet</code> é o último estágio do pipeline.</li>
+  <li><code>$bucket</code> agrupa em faixas: <code>groupBy</code>, <code>boundaries</code> crescentes, <code>default</code> e <code>output</code>.</li>
+  <li>O limite inferior da faixa é inclusivo e o superior é exclusivo: preço 30 cai na faixa que começa em 30.</li>
+  <li>Sem <code>default</code>, valor fora das faixas gera erro — a mensagem fala de <code>$switch</code>, porque é assim que o <code>$bucket</code> é montado.</li>
+  <li><code>$bucketAuto</code> deixa o MongoDB escolher os limites; <code>$sortByCount</code> é o atalho de contagem por valor já ordenada.</li>
+  <li>Cada face materializa o seu resultado: o limite de 16 MB vale para o documento final, então reduza o volume dentro das faces.</li>
+  <li>Três faces significam três passagens pela entrada; para um painel que carrega aos poucos, consultas separadas saem mais baratas.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
