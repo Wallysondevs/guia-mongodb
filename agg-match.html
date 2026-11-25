@@ -307,7 +307,7 @@ loja> db.usuarios.aggregate([ { $match: { idade: "28" } } ])
 <p>Bruno entra pela cidade, Carla pela idade. Quando o "OU" é sobre <strong>o mesmo campo</strong> com vários valores possíveis, existe um atalho mais curto e mais legível: <code>$in</code>.</p>
 
 <pre class="file" data-file="in.js">db.usuarios.aggregate([
-  { $match: { idade: { $in: [ 25, 34 ] } } }
+  { $match: { cidade: { $in: [ "São Paulo", "Belo Horizonte" ] } } }
 ])</pre>
 
 <pre class="term">loja> db.usuarios.aggregate([ { $match: { cidade: { $in: [ "São Paulo", "Belo Horizonte" ] } } } ])

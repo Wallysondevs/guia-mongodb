@@ -357,7 +357,7 @@ loja> it
 <table class="ref">
 <tr><th>Estágio</th><th>Documentos que entram</th><th>Documentos que saem</th></tr>
 <tr><td><code>$match</code></td><td>N</td><td>0 a N (só os que casam)</td></tr>
-<tr><td><code>$count</code></td><td>N</td><td>1 (ou 0, se N for 0)</td></tr>
+<tr><td><code>$count</code></td><td>N</td><td>1 (nenhum, se N for 0)</td></tr>
 <tr><td><code>$group</code></td><td>N</td><td>um por grupo distinto</td></tr>
 <tr><td><code>$project</code></td><td>N</td><td>N (mesma quantidade, outra forma)</td></tr>
 <tr><td><code>$limit: 5</code></td><td>N</td><td>no máximo 5</td></tr>
@@ -366,6 +366,8 @@ loja> it
 </div>
 
 <p>Essa tabela é o mapa mental do resto do grupo de agregação: cada estágio tem um efeito previsível sobre a <em>quantidade</em> e sobre a <em>forma</em>. Quando um pipeline devolve algo estranho, você percorre a lista anotando N e M até achar onde a conta deixou de bater.</p>
+
+<p>Uma linha da tabela merece atenção: quando <strong>N é zero</strong>, o <code>$count</code> não devolve <code>0</code> — devolve <strong>nada</strong>. Rodado com um filtro que não casa com ninguém, <code>db.usuarios.aggregate([ { $match: { idade: { $gt: 100 } } }, { $count: "total" } ])</code> imprime uma linha em branco. Se o seu programa espera um número e recebe uma lista vazia, a conta quebra ali.</p>
 
 <div class="trymongosh" data-goal="outre:_id: 'São Paulo', total: 2 cmd:\$group semerro">
 <p class="try-task"><strong>Missão:</strong> o pipeline abaixo devolve os três usuários com todos os campos. Troque o estágio por um <code>$group</code> que agrupe pela <code>cidade</code> e conte quantos usuários há em cada uma, para a saída ficar <code>[ { _id: 'São Paulo', total: 2 }, … ]</code>. Clique em Rodar.</p>
