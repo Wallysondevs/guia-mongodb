@@ -156,10 +156,7 @@ null</pre>
 
 <p><code>null</code> não é um documento em branco. É a ausência de documento. Você não pode acessar campo nenhum nele, e é aí que o erro aparece (seção 11). O jeito de trabalhar com ele é testar antes de usar:</p>
 
-<pre class="file" data-file="trata-null.js">const u = db.usuarios.findOne({ cidade: "Curitiba" })
-if (u === null) {
-  print("não achei")
-}</pre>
+<pre class="file" data-file="trata-null.js">if (db.usuarios.findOne({ cidade: "Curitiba" }) === null) { print("não achei") }</pre>
 
 <pre class="term">loja> if (db.usuarios.findOne({ cidade: "Curitiba" }) === null) { print("não achei") }
 não achei</pre>
@@ -248,7 +245,7 @@ loja> </pre>
 
 <p>O primeiro argumento é <code>{}</code> ("qualquer documento"), o segundo pede só o <code>nome</code> e esconde o <code>_id</code>. Saiu um documento enxuto, com um campo. Isso economiza tráfego quando o documento é grande: você não traz 200 campos para usar um.</p>
 
-<p>As regras são as mesmas da aula <a href="projecao.html">Projeção</a>: <code>1</code> inclui, <code>0</code> exclui, não misture os dois (fora o <code>_id</code>), e caminho com ponto funciona para campo aninhado. Se você pedir um campo que não existe, ele simplesmente não aparece — sem erro:</p>
+<p>As regras são as mesmas da aula <a href="projecao.html">Projeção</a>: <code>1</code> inclui, <code>0</code> exclui, não misture os dois (fora o <code>_id</code>), e caminho com ponto funciona para campo aninhado. Se você pedir um campo que não existe, ele não aparece — e não há erro:</p>
 
 <pre class="file" data-file="campo-que-nao-existe.js">db.usuarios.findOne({}, { altura: 1, _id: 0 })</pre>
 
@@ -276,7 +273,7 @@ loja> </pre>
 
 <p>Um <code>findOne()</code> para no primeiro documento que casa. Um <code>find()</code> monta um cursor que pode varrer a coleção inteira, mesmo que você só olhe o primeiro item. Em coleção de três documentos ninguém nota; em coleção de três milhões, a diferença é a diferença entre esperar milissegundos e esperar segundos.</p>
 
-<p>Isso não quer dizer que o <code>findOne()</code> seja sempre rápido: se o campo filtrado não tem índice, o MongoDB ainda varre os documentos até achar o primeiro que casa — e, se não houver nenhum, varre todos. O que o <code>findOne()</code> economiza é a <strong>continuacão</strong>: ele não precisa saber se há mais resultados.</p>
+<p>Isso não quer dizer que o <code>findOne()</code> seja sempre rápido: se o campo filtrado não tem índice, o MongoDB ainda varre os documentos até achar o primeiro que casa — e, se não houver nenhum, varre todos. O que o <code>findOne()</code> economiza é a <strong>continuação</strong>: ele não precisa saber se há mais resultados.</p>
 
 <p>Uma consequência prática para quem escreve tela de loja: use <code>findOne()</code> para buscar o produto pelo código e <code>find()</code> para listar a categoria. O primeiro é uma pergunta com uma resposta; o segundo é uma lista.</p>
 

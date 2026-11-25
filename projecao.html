@@ -203,7 +203,7 @@ MongoServerError: Cannot do exclusion on field tags in inclusion projection</pre
 
 <h2>7. Campo que não existe: sai da resposta, sem erro</h2>
 
-<p>Projetar um campo que nenhum documento tem não causa erro: o campo simplesmente não aparece. Se a projeção for só ele, o resultado são documentos com o <code>_id</code> e mais nada:</p>
+<p>Projetar um campo que nenhum documento tem não causa erro: o campo não aparece. Se a projeção for só ele, o resultado são documentos com o <code>_id</code> e mais nada:</p>
 
 <pre class="file" data-file="inexistente.js">db.usuarios.find({}, { linha: 1 })</pre>
 

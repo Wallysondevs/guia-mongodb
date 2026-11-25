@@ -108,7 +108,7 @@
 
 <ul>
   <li>O grupo aparece <strong>entre chaves</strong> e com recuo, para o olho ver onde começa e onde termina. Isso é só formatação do <code>mongosh</code>: no disco, o valor é um objeto como outro qualquer.</li>
-  <li>Quando o grupo <strong>cabe numa linha</strong> (até três campos, mais ou menos), o <code>mongosh</code> mostra tudo em uma linha — foi o que aconteceu com o endereço da Carla, que tem os mesmos quatro campos. O formato muda; o conteúdo, não.</li>
+  <li>Quando o grupo inteiro <strong>cabe na largura do terminal</strong> (80 colunas), o <code>mongosh</code> mostra tudo em uma linha — foi o que aconteceu com o endereço da Carla, que é mais curto mas tem os mesmos quatro campos do endereço da Ana. O formato muda; o conteúdo, não.</li>
   <li>O Bruno não tem <code>contato</code>; a Carla tem, mas sem <code>telefone</code>. Campo que não existe <strong>não é mostrado</strong>, e isso vai importar na seção 9.</li>
 </ul>
 
@@ -298,7 +298,7 @@ loja> </pre>
 <pre class="term">loja> db.pedidos.find({ "entrega.endereco.cidade": "Santos" }, { cliente: 1, _id: 0 })
 [ { cliente: 'Carla' } ]</pre>
 
-<p>O mesmo vale para projetar (<code>{ "entrega.endereco.cidade": 1 }</code>), para atualizar (<code>$set: { "entrega.endereco.cidade": "Santos" }</code>) e para remover. O ponto é o mesmo transporte em todas as operações: ele atravessa um nível por vez. Se em algum nível o campo não existir, o caminho simplesmente não casa — não há erro.</p>
+<p>O mesmo vale para projetar (<code>{ "entrega.endereco.cidade": 1 }</code>), para atualizar (<code>$set: { "entrega.endereco.cidade": "Santos" }</code>) e para remover. O ponto é o mesmo transporte em todas as operações: ele atravessa um nível por vez. Se em algum nível o campo não existir, o caminho não casa — e não há erro.</p>
 
 <div class="warning">
 <strong>Muitos níveis custam caro para consultar</strong>
@@ -425,7 +425,7 @@ db.clientes.findOne({ _id: 1 })</pre>
 <pre class="term">loja> db.clientes.find({ "endereco.cidade": { $exists: false } }, { nome: 1, _id: 0 })
 [ { nome: 'Dora' } ]</pre>
 
-<p>A Dora é a única que aparece: ela não tem o caminho <code>endereco.cidade</code>, enquanto as outras três têm. Guarde a diferença: <strong>igualdade com <code>null</code> pega os dois casos; <code>$exists</code> distingue.</strong> Nesta aula, o que importa é que o caminho com ponto funciona igual quando o grupo está ausente: ele simplesmente não encontra nada.</p>
+<p>A Dora é a única que aparece: ela não tem o caminho <code>endereco.cidade</code>, enquanto as outras três têm. Guarde a diferença: <strong>igualdade com <code>null</code> pega os dois casos; <code>$exists</code> distingue.</strong> Nesta aula, o que importa é que o caminho com ponto funciona igual quando o grupo está ausente: ele não encontra nada.</p>
 
 <hr>
 
