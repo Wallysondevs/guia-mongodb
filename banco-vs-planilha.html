@@ -144,7 +144,7 @@ loja> db.usuarios.find({ nome: { $in: ["Diego", "Elisa"] } })
   }
 ]</pre>
 
-<p>Repare em três detalhes que a planilha não tem. O <code>insertedIds</code> lista o identificador de cada documento novo, na ordem em que você mandou — é o recibo. O <code>_id</code> saiu como <code>ObjectId('…')</code>, um texto de 24 letras e números que o servidor gera sozinho e que ninguém repete. E a Elisa não tem <code>idade</code>: o campo não ficou "vazio", ele <strong>não existe</strong>. Isso muda o resultado de uma busca, como você vai ver na aula sobre <code>$exists</code>.</p>
+<p>Repare em três detalhes que a planilha não tem. O <code>insertedIds</code> lista o identificador de cada documento novo, na ordem em que você mandou — é o recibo. O <code>_id</code> saiu como <code>ObjectId('…')</code>, um texto de 24 letras e números que o servidor gera sozinho e que ninguém repete. E a Elisa não tem <code>idade</code>: o campo não ficou "vazio", ele <strong>não existe</strong>. Isso muda o resultado de uma busca, como você vai ver na aula <a href="op-exists.html"><code>$exists</code></a>.</p>
 
 <p>O custo dessa liberdade é a disciplina: nada impede você de escrever <code>idade</code> numa ficha e <code>Idade</code> em outra. O servidor aceita, porque para ele são campos diferentes — e aí a sua busca passa a achar metade dos documentos. A convenção do guia é nome em minúsculas, sem acento e no singular do campo (<code>nome</code>, <code>cidade</code>, <code>preco</code>).</p>
 
@@ -192,7 +192,7 @@ loja> db.usuarios.find({ nome: { $in: ["Diego", "Elisa"] } })
 
 <h2>6. Terceira diferença: mudar um campo sem tocar no resto</h2>
 
-<p>Na planilha, atualizar é clicar na célula e digitar por cima. No banco, atualizar é dizer <strong>qual documento</strong> e <strong>o que muda</strong> — e o "o que muda" precisa de um operador. O mais usado é o <code>$set</code>: "ponha este valor neste campo".</p>
+<p>Na planilha, atualizar é clicar na célula e digitar por cima. No banco, atualizar é dizer <strong>qual documento</strong> e <strong>o que muda</strong> (aula <a href="updateOne.html">updateOne()</a>) — e o "o que muda" precisa de um operador. O mais usado é o <code>$set</code>: "ponha este valor neste campo".</p>
 
 <pre class="file" data-file="atualizar.js">db.produtos.updateOne(
   { nome: "Camiseta" },
@@ -202,7 +202,7 @@ loja> db.usuarios.find({ nome: { $in: ["Diego", "Elisa"] } })
 <dl class="anatomy">
   <dt>updateOne</dt><dd>o método que atualiza <strong>um</strong> documento: o primeiro que casar com o filtro. Com <code>updateMany()</code> seriam todos os que casarem.</dd>
   <dt>( )</dt><dd>executam o método. Dentro vão <strong>dois</strong> objetos, separados por vírgula: o filtro e a mudança.</dd>
-  <dt>{ nome: "Camiseta" }</dt><dd>o <strong>filtro</strong>: qual documento. É o mesmo formato do <code>find()</code>. Se dois produtos tivessem o nome "Camiseta", só o primeiro seria alterado — por isso o <code>_id</code> é o filtro mais seguro.</dd>
+  <dt>{ nome: "Camiseta" }</dt><dd>o <strong>filtro</strong>: qual documento. É o mesmo formato do <a href="find.html"><code>find()</code></a>. Se dois produtos tivessem o nome "Camiseta", só o primeiro seria alterado — por isso o <code>_id</code> é o filtro mais seguro.</dd>
   <dt>{ $set: … }</dt><dd>o <strong>operador</strong>: o que fazer. <code>$set</code> quer dizer "defina o valor". Sem ele, o MongoDB recusa (seção 11): um objeto solto ali seria interpretado como "troque o documento inteiro", e isso apagaria campos por acidente.</dd>
   <dt>preco: 59.9</dt><dd>o campo e o valor novo. Número sem aspas; se fosse <code>"59.9"</code>, viraria texto e a soma do faturamento quebraria depois.</dd>
 </dl>

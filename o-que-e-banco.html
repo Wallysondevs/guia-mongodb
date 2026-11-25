@@ -88,9 +88,9 @@ Ana,Adesivo,3,5.00,entregue</pre>
 
 <h2>3. Banco de dados é dado + um programa que cuida dele</h2>
 
-<p>Aqui está a confusão número um de quem começa. "Banco de dados" não é um arquivo que você abre com dois cliques. É um <strong>par</strong>: de um lado, os dados gravados no disco; do outro, um programa que fica rodando, recebe pedidos e responde. No MongoDB esse programa se chama <code>mongod</code> (aula "O Servidor (mongod)", mais adiante neste nível). Ninguém abre o dado por dentro: você conversa com o programa.</p>
+<p>Aqui está a confusão número um de quem começa. "Banco de dados" não é um arquivo que você abre com dois cliques. É um <strong>par</strong>: de um lado, os dados gravados no disco; do outro, um programa que fica rodando, recebe pedidos e responde. No MongoDB esse programa se chama <code>mongod</code> (aula <a href="mongod.html">O Servidor (mongod)</a>, mais adiante neste nível). Ninguém abre o dado por dentro: você conversa com o programa.</p>
 
-<p>Por isso existe a divisão de trabalho. O <code>mongod</code> fica ligado, cuidando dos arquivos. O <code>mongosh</code> é o console em que você digita comandos; ele traduz o que você escreve e manda para o servidor pela rede local. O servidor faz o trabalho e devolve a resposta, que o <code>mongosh</code> imprime na tela. Quando você vê uma resposta bonita no terminal, quem respondeu foi o servidor.</p>
+<p>Por isso existe a divisão de trabalho. O <code>mongod</code> fica ligado, cuidando dos arquivos. O <a href="mongosh.html"><code>mongosh</code></a> é o console em que você digita comandos; ele traduz o que você escreve e manda para o servidor pela rede local. O servidor faz o trabalho e devolve a resposta, que o <code>mongosh</code> imprime na tela. Quando você vê uma resposta bonita no terminal, quem respondeu foi o servidor.</p>
 
 <pre class="file" data-file="mongosh">use loja
 db.usuarios.countDocuments()</pre>
@@ -396,7 +396,7 @@ loja> db.stats()
 db.usuarios.countDocuments()</pre>
 <pre class="out">switched to db lojaa
 0</pre>
-<p>Zero. Não é que os dados sumiram: você está em outro banco, vazio, que o MongoDB criou na hora só para você falar com ele. O prompt mostra <code>lojaa&gt;</code>, e é a única pista. <strong>Como consertar:</strong> confira o prompt e o resultado de <code>show dbs</code>; o banco da Ana é <code>loja</code>, sem o "a" final. Enquanto você não inserir nada, esse banco fantasma não ocupa disco — mas ele aparece no <code>show dbs</code> e confunde.</p>
+<p>Zero. Não é que os dados sumiram: você está em outro banco, vazio, que o MongoDB criou na hora só para você falar com ele. O prompt mostra <code>lojaa&gt;</code>, e é a única pista. <strong>Como consertar:</strong> confira o prompt e o resultado de <code><a href="show-dbs.html">show dbs</a></code>; o banco da Ana é <code>loja</code>, sem o "a" final. Enquanto você não inserir nada, esse banco fantasma não ocupa disco — mas ele aparece no <code>show dbs</code> e confunde.</p>
 </div>
 
 <hr>

@@ -46,7 +46,7 @@
 
 <p>É por isso que o <code>mongod</code> é um programa que <strong>não termina sozinho</strong>. Ele abre uma porta de rede, espera pedidos e responde. Enquanto estiver rodando, o terminal que o iniciou fica preso (a menos que você use <code>--fork</code>), porque o programa está usando aquele terminal para trabalhar. Fechar a janela do terminal é como mandar o balconista embora no meio do expediente: os clientes passam a receber "fechado".</p>
 
-<p>Confundir o balconista com o fichário é a origem de dois erros clássicos. O primeiro é achar que, ao instalar, o banco "já está rodando" — não está; instalar é montar o móvel, subir é contratar o balconista. O segundo é achar que fechar o <code>mongosh</code> desliga o banco — também não: o <code>mongosh</code> é um cliente que chega ao balcão, faz o pedido e vai embora. O servidor continua de pé.</p>
+<p>Confundir o balconista com o fichário é a origem de dois erros clássicos. O primeiro é achar que, ao instalar, o banco "já está rodando" — não está; instalar é montar o móvel, subir é contratar o balconista. O segundo é achar que fechar o <code>mongosh</code> desliga o banco — também não: o <a href="mongosh.html"><code>mongosh</code></a> é um cliente que chega ao balcão, faz o pedido e vai embora. O servidor continua de pé.</p>
 
 <div class="table-wrap">
 <table class="ref">
@@ -109,7 +109,7 @@
 
 <h2>4. Subindo pela primeira vez</h2>
 
-<p>Com as pastas criadas (aula "Instalando o MongoDB"), é só rodar. Repare no que o terminal devolve:</p>
+<p>Com as pastas criadas (aula <a href="instalar.html">Instalando o MongoDB</a>), é só rodar. Repare no que o terminal devolve:</p>
 
 <pre class="term">$ mongod --dbpath ~/mongodb/data --logpath ~/mongodb/log/mongod.log --bind_ip 127.0.0.1 --fork
 about to fork child process, waiting until server is ready for connections.

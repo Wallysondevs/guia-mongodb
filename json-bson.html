@@ -104,7 +104,7 @@
 
 <h2>4. Onde o JSON não alcança</h2>
 
-<p>O MongoDB tem tipos que o JSON não tem, e todos eles aparecem no seu dia a dia de loja:</p>
+<p>O MongoDB tem tipos que o JSON não tem, e todos eles aparecem no seu dia a dia de loja (a lista completa está na aula <a href="tipos-bson.html">Tipos de Dados</a>):</p>
 
 <div class="table-wrap">
 <table class="ref">
@@ -271,7 +271,7 @@ loja> db.usuarios.find({ nome: "Teste" })
 
 <h2>8. <code>ObjectId</code>: o identificador que se explica</h2>
 
-<p>Todo documento precisa de um <code>_id</code> único. Se você não der um, o servidor cria um <code>ObjectId</code>. Ele tem 24 caracteres hexadecimais (0 a 9 e a a f), que representam 12 bytes, e não é um número aleatório: tem estrutura.</p>
+<p>Todo documento precisa de um <code>_id</code> único (aula <a href="_id.html">O Campo _id</a>). Se você não der um, o servidor cria um <code>ObjectId</code>. Ele tem 24 caracteres hexadecimais (0 a 9 e a a f), que representam 12 bytes, e não é um número aleatório: tem estrutura.</p>
 
 <pre class="file" data-file="id.js">ObjectId("507f1f77bcf86cd799439011").getTimestamp()</pre>
 

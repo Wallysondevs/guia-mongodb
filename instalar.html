@@ -107,7 +107,7 @@ mongod
 mongos
 </pre>
 
-<p>Só três programas, e dois deles você talvez nunca use. O <code>mongod</code> é o <strong>servidor</strong> — o que interessa. O <code>mongos</code> é o roteador de <em>sharding</em>, usado quando o banco é dividido entre várias máquinas; não é assunto deste nível. O <code>install_compass</code> instala o Compass, a interface gráfica, que é opcional. Repare no que <strong>não</strong> está lá: o <code>mongosh</code>. O console é um programa separado, com pacote próprio, e é o assunto da seção 8.</p>
+<p>Só três programas, e dois deles você talvez nunca use. O <code>mongod</code> é o <strong>servidor</strong> — o que interessa. O <code>mongos</code> é o roteador de <em>sharding</em>, usado quando o banco é dividido entre várias máquinas; não é assunto deste nível. O <code>install_compass</code> instala o Compass, a interface gráfica, que é opcional. Repare no que <strong>não</strong> está lá: o <code>mongosh</code>. O <a href="mongosh.html">console</a> é um programa separado, com pacote próprio, e é o assunto da seção 8.</p>
 
 <p>As ferramentas de exportação e backup (<code>mongodump</code>, <code>mongoexport</code>, <code>bsondump</code>) também vêm em um terceiro pacote, chamado <strong>MongoDB Database Tools</strong>. Você não precisa dele para aprender o básico; a aula de exportação mostra quando baixar.</p>
 
@@ -280,7 +280,7 @@ loja    24.00 KiB</pre>
   <li><strong>O log é seu amigo.</strong> Toda vez que o servidor não subir, leia as últimas linhas de <code>~/mongodb/log/mongod.log</code>. A mensagem de erro de verdade está lá, e não na tela.</li>
 </ol>
 
-<p>Quando o banco for servir de verdade, o caminho é outro: instalar com <code>apt</code> e deixar o <code>systemd</code> cuidar do processo — subir no boot, reiniciar se cair, girar o log. Isso exige <code>sudo</code> e é o assunto da aula "MongoDB como serviço", no nível 2. Para aprender e para a lojinha da Ana, o servidor à mão é suficiente e mais didático.</p>
+<p>A aula <a href="mongod.html">O Servidor (mongod)</a> mostra o dia a dia dele. Quando o banco for servir de verdade, o caminho é outro: instalar com <code>apt</code> e deixar o <code>systemd</code> cuidar do processo — subir no boot, reiniciar se cair, girar o log. Isso exige <code>sudo</code> e é o assunto da aula "MongoDB como serviço", no nível 2. Para aprender e para a lojinha da Ana, o servidor à mão é suficiente e mais didático.</p>
 
 <div class="trymongosh" data-goal="cmd:show\s+dbs;;outre:^admin\s">
 <p class="try-task"><strong>Missão:</strong> o servidor acabou de subir. Liste os <strong>bancos</strong> para provar que ele responde, e clique em Rodar.</p>

@@ -87,7 +87,7 @@ GROUP BY p.cliente;</pre>
 
 <h2>3. O documento: a ficha que se basta</h2>
 
-<p>Agora veja o mesmo pedido do Bruno no MongoDB. O campo <code>itens</code> guarda uma lista, e cada posição da lista é um documento pequeno, com seus próprios campos.</p>
+<p>Agora veja o mesmo pedido do Bruno no MongoDB (o <a href="find.html"><code>find()</code></a> já apareceu na aula dele). O campo <code>itens</code> guarda uma lista, e cada posição da lista é um documento pequeno, com seus próprios campos.</p>
 
 <pre class="file" data-file="pedido.js">db.pedidos.find()</pre>
 
@@ -349,7 +349,7 @@ SyntaxError: Unexpected token, expected "," (1:23)
 <p>A Ana quis achar a cliente de 28 anos e escreveu o número entre aspas:</p>
 <pre class="file" data-file="errado3.js">db.usuarios.find({ idade: "28" })</pre>
 <pre class="out">(nenhuma saída)</pre>
-<p>Nenhum erro, nenhum resultado. Para o MongoDB, <code>"28"</code> é <strong>texto</strong> e <code>28</code> é <strong>número</strong>; são valores diferentes, e nenhum documento tem o texto "28" no campo <code>idade</code>. A mesma armadilha aparece com <code>true</code> escrito <code>"true"</code> e com data escrita como texto. <strong>Como consertar:</strong> tire as aspas do número. Na dúvida, veja o tipo com um <code>findOne()</code>: o formatador mostra texto entre aspas e número sem.</p>
+<p>Nenhum erro, nenhum resultado. Para o MongoDB, <code>"28"</code> é <strong>texto</strong> e <code>28</code> é <strong>número</strong>; são valores diferentes, e nenhum documento tem o texto "28" no campo <code>idade</code>. A mesma armadilha aparece com <code>true</code> escrito <code>"true"</code> e com data escrita como texto. <strong>Como consertar:</strong> tire as aspas do número. Na dúvida, veja o tipo com um <a href="findOne.html"><code>findOne()</code></a>: o formatador mostra texto entre aspas e número sem.</p>
 </div>
 
 <hr>
