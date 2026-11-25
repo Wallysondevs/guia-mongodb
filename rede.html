@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — protegendo a rede: bindIp, firewall e erros de conexão | Guia MongoDB</title>
+<meta name="description" content="Proteger a rede do MongoDB: o que o bindIp faz, a diferença entre 127.0.0.1 e 0.0.0.0, socket Unix, firewall e as mensagens reais de conexão recusada e porta ocupada.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">protegendo a rede</span></h1>
+
+<p class="intro">A <strong>Ana</strong> fechou o banco com usuário e senha. Semana passada, o técnico do provedor pediu para “olhar a rede” e ela descobriu uma coisa incômoda: o servidor do MongoDB estava respondendo para a internet inteira, na porta 27017, sem firewall na frente. Senha protege contra quem tenta entrar; não protege contra quem fica tentando senha sem parar, nem contra uma falha no software. A camada anterior é a <strong>rede</strong>: decidir de qual endereço o servidor aceita conexão. Nesta aula você vê o que o <code>bindIp</code> faz, como provar onde o servidor está escutando e o que cada erro de conexão quer dizer.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é <code>bindIp</code> e por que ele é a primeira tranca — antes de senha e de TLS.</li>
+  <li>A diferença entre <code>127.0.0.1</code> e <code>0.0.0.0</code>, com prova no terminal.</li>
+  <li>Como escutar em mais de um endereço sem abrir para o mundo.</li>
+  <li>Como ler o arquivo de configuração e conferir o que o servidor entendeu.</li>
+  <li>O socket Unix: o jeito mais fechado de conectar, para quem está na mesma máquina.</li>
+  <li>Firewall como segunda tranca (e por que ele não substitui o <code>bindIp</code>).</li>
+  <li>Os erros reais: <code>ECONNREFUSED</code>, <em>Cannot assign requested address</em> e <em>Address already in use</em>.</li>
+  <li>Como ligar a aplicação de fora sem abrir a porta para o mundo (túnel SSH e VPN).</li>
+  <li>Um checklist de exposição para rodar uma vez por mês.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas numa máquina Linux de verdade, com <strong>MongoDB 8.0.4</strong>. O servidor de testes aparece na porta <code>27042</code>; nos exemplos escrevemos <code>27017</code>, a porta padrão — o número não muda o comportamento, só o endereço. Onde a execução exigiria <code>root</code> (o firewall), o texto está marcado como <strong>ilustrativo</strong>, com a explicação do que o comando faria. As caixas “Experimente” rodam no simulador do <code>mongosh</code>, que não tem rede: nelas você treina a consulta que faz a auditoria de acessos.</p>
+
+<hr>
+
+<h2>1. A ideia: a porta da rua e o balcão</h2>
+
+<p>Toda loja tem duas portas. A <strong>porta da rua</strong> é por onde entra quem passou na calçada; a <strong>porta dos fundos</strong> dá para o depósito e só o funcionário usa. Se você abre a porta da rua, precisa de porteiro, câmera e fechadura boa. Se mantém a loja fechada e atende só pelo balcão interno, a superfície de ataque é outra.</p>
+
+<p>O MongoDB escuta numa <strong>porta</strong> (o número, 27017) presa a um <strong>endereço</strong> (o <code>bindIp</code>). O endereço decide <em>quem consegue chegar</em>. O padrão de fábrica é <code>127.0.0.1</code>, que significa “só esta máquina”: o banco é acessível pelo próprio computador, e de mais lugar nenhum. É a loja fechada com balcão interno.</p>
+
+<p>Quando alguém troca para <code>0.0.0.0</code> — “escutar em todos os endereços” —, o banco passa a responder em todas as placas de rede da máquina, inclusive a placa que dá para a internet. É a porta da rua escancarada. Muita gente faz isso para “resolver” o erro de conexão da aplicação, sem perceber que o problema era outro (o firewall, a rota, a senha).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No MongoDB</th></tr>
+<tr><td>A porta da rua, aberta para a calçada</td><td><code>--bind_ip 0.0.0.0</code></td></tr>
+<tr><td>O balcão interno, só para funcionários</td><td><code>--bind_ip 127.0.0.1</code></td></tr>
+<tr><td>O endereço da loja na rua das Acácias</td><td>O IP da máquina na rede interna, por exemplo <code>10.0.0.12</code></td></tr>
+<tr><td>O interfone do depósito</td><td>O socket Unix (<code>/tmp/mongodb-27017.sock</code>)</td></tr>
+<tr><td>O vigia na calçada</td><td>O firewall da máquina ou do provedor</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. Anatomia do <code>--bind_ip</code></h2>
+
+<pre class="file" data-file="terminal">mongod --dbpath /home/ana/mongo-data --port 27017 --bind_ip 127.0.0.1</pre>
+
+<dl class="anatomy">
+  <dt>mongod</dt><dd>o servidor. É ele quem abre a porta; o cliente não abre nada, só tenta chegar.</dd>
+  <dt>--port 27017</dt><dd>o número da porta. Fica no mesmo lugar para todos os bancos de uma máquina? Não: dois servidores não podem usar a mesma porta, e é por isso que a Ana usa 27018 para o banco de teste.</dd>
+  <dt>--bind_ip</dt><dd>o endereço de escuta. Aceita um ou vários, separados por vírgula: <code>--bind_ip 127.0.0.1,10.0.0.12</code>. Só é possível escutar em endereço que existe na máquina (seção 6).</dd>
+  <dt>127.0.0.1</dt><dd>o <em>loopback</em>: “eu mesmo”. Nenhum pacote sai da máquina. É o padrão do MongoDB e o que você quer em desenvolvimento.</dd>
+  <dt>0.0.0.0</dt><dd>“todos os endereços desta máquina”. Inclui a placa da rede interna e a placa pública, se existir. É a opção que pede firewall na frente.</dd>
+  <dt>::1 e ::</dt><dd>o equivalente em IPv6. <code>::</code> é o “todos” do IPv6; o mesmo cuidado vale.</dd>
+</dl>
+
+<p>Para conferir o que o servidor está usando sem abrir o arquivo de configuração, existe <code>getCmdLineOpts</code>:</p>
+
+<pre class="term">$ mongosh --quiet --port 27017
+test> db.adminCommand({ getCmdLineOpts: 1 }).parsed.net
+{ bindIp: '127.0.0.1', port: 27017 }</pre>
+
+<p>Quando o servidor está escutando em todos os endereços, a resposta é explícita — e é um bom alarme:</p>
+
+<pre class="term">test> db.adminCommand({ getCmdLineOpts: 1 }).parsed.net
+{ bindIp: '0.0.0.0', port: 27044 }</pre>
+
+<div class="warning">
+<strong>Só administrador lê isso</strong>
+<p>Um usuário com <code>userAdminAnyDatabase</code> recebe <code>not authorized on admin to execute command { getCmdLineOpts: 1, … }</code>. A saída mostra caminhos de arquivo e opções internas — informação que ajuda quem quer atacar. Se a sua conta de aplicação consegue rodar esse comando, ela tem privilégio demais.</p>
+</div>
+
+<hr>
+
+<h2>3. A prova no terminal: <code>ss</code> antes e depois</h2>
+
+<p>Não acredite no arquivo de configuração: veja o que o sistema operacional diz. O comando <code>ss</code> (socket statistics) lista as portas abertas e em qual endereço:</p>
+
+<pre class="file" data-file="terminal">ss -lntp | grep mongod</pre>
+
+<pre class="term">$ ss -lntp | grep mongod
+LISTEN 0      4096       127.0.0.1:27042      0.0.0.0:*    users:(("mongod",pid=144562,fd=10))
+LISTEN 0      4096       127.0.0.1:27032      0.0.0.0:*    users:(("mongod",pid=142524,fd=10))</pre>
+
+<p>Leia a coluna <em>Local Address:Port</em>: <code>127.0.0.1:27042</code> quer dizer que aquele processo só aceita conexão vinda da própria máquina. Agora o mesmo comando num servidor iniciado com <code>--bind_ip 0.0.0.0</code>:</p>
+
+<pre class="term">$ ss -lntp | grep mongod
+LISTEN 0      4096         0.0.0.0:27044      0.0.0.0:*    users:(("mongod",pid=152646,fd=10))</pre>
+
+<p>A diferença é uma palavra e muda tudo: <code>0.0.0.0</code> aceita conexão de qualquer placa. Se essa máquina tem IP público, o banco está na internet — e o log vai começar a encher de tentativas de conexão de endereços aleatórios, em minutos.</p>
+
+<p>O <code>ss</code> também mostra o <strong>dono</strong> do processo (<code>users:(("mongod",pid=…))</code>), o que ajuda quando há vários servidores na mesma máquina. As colunas <code>Recv-Q</code> e <code>Send-Q</code> são filas de bytes esperando; em servidor saudável ficam em zero. <code>State</code> sempre <code>LISTEN</code> para servidor escutando.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Endereço no <code>ss</code></th><th>Quem consegue conectar</th><th>Quando usar</th></tr>
+<tr><td><code>127.0.0.1:27017</code></td><td>Só processos da própria máquina</td><td>Desenvolvimento, o padrão</td></tr>
+<tr><td><code>10.0.0.12:27017</code></td><td>Quem está na mesma rede interna</td><td>Aplicação em outro servidor da mesma rede</td></tr>
+<tr><td><code>0.0.0.0:27017</code></td><td>Qualquer um que alcance a máquina</td><td>Só com firewall restritivo e TLS</td></tr>
+<tr><td><code>[::]:27017</code></td><td>O mesmo, em IPv6</td><td>Idem</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. Escutando em dois endereços sem abrir para o mundo</h2>
+
+<p>O caso comum da Ana: a aplicação roda em outro computador da loja, na mesma rede interna, e o notebook do banco tem o endereço <code>10.0.0.12</code>. Ela quer aceitar conexão da rede interna e continuar aceitando do próprio notebook — e nada de internet.</p>
+
+<pre class="file" data-file="terminal">mongod --dbpath /home/ana/mongo-data --port 27017 --bind_ip 127.0.0.1,10.0.0.12</pre>
+
+<p>O <code>ss</code> passa a mostrar duas linhas, uma para cada endereço. É importante entender o que isso <strong>não</strong> faz: o servidor continua sem ideia de quem é “interno” ou “externo”. Quem decide isso é a rede (roteador, firewall). Bind em <code>10.0.0.12</code> significa “aceito pacote que chegue por esta placa”; se um dia a máquina ganhar um IP público na mesma placa, o bind não te protege.</p>
+
+<div class="note">
+<strong>Por que não <code>0.0.0.0</code> “só para testar”?</strong>
+<p>Porque “testar” costuma durar semanas. E porque a única coisa que muda entre um teste e um vazamento é o tempo. Se a aplicação está em outra máquina, use o IP da placa interna — não o curinga.</p>
+</div>
+
+<hr>
+
+<h2>5. O arquivo de configuração e o que o servidor entendeu</h2>
+
+<p>Em servidor de verdade, ninguém digita dez opções na linha de comando: elas moram num arquivo YAML. Este é o arquivo da Ana:</p>
+
+<pre class="file" data-file="mongod.conf">net:
+  port: 27017
+  bindIp: 127.0.0.1
+
+storage:
+  dbPath: /home/ana/mongo-data
+
+systemLog:
+  destination: file
+  path: /home/ana/mongo-data/mongod.log
+
+processManagement:
+  fork: true</pre>
+
+<dl class="anatomy">
+  <dt>net.port</dt><dd>a porta. Uma por servidor; dois <code>mongod</code> na mesma porta dão <em>Address already in use</em> (seção 6).</dd>
+  <dt>net.bindIp</dt><dd>o endereço (ou lista, separada por vírgula, sem espaço depois da vírgula).</dd>
+  <dt>storage.dbPath</dt><dd>onde ficam os dados. Precisa existir e pertencer ao usuário que roda o serviço.</dd>
+  <dt>systemLog.destination</dt><dd><code>file</code> grava em arquivo; <code>syslog</code> manda para o sistema. Com <code>file</code>, o caminho do log vem em <code>systemLog.path</code>.</dd>
+  <dt>processManagement.fork</dt><dd><code>true</code> faz o processo se destacar do terminal (o “forked process” da saída). Em serviço com <code>systemd</code>, normalmente é <code>false</code>, porque o systemd cuida disso.</dd>
+</dl>
+
+<pre class="term">$ mongod --config /home/ana/mongod.conf
+about to fork child process, waiting until server is ready for connections.
+forked process: 163368
+child process started successfully, parent exiting
+
+$ mongosh --quiet --port 27017
+test> db.adminCommand({ getCmdLineOpts: 1 }).parsed
+{
+  config: '/home/ana/mongod.conf',
+  net: { bindIp: '127.0.0.1', port: 27017 },
+  processManagement: { fork: true },
+  storage: { dbPath: '/home/ana/mongo-data' },
+  systemLog: {
+    destination: 'file',
+    path: '/home/ana/mongo-data/mongod.log'
+  }
+}</pre>
+
+<p>O campo <code>config</code> aparece porque o servidor registra de onde leu as opções. Se você muda o YAML e não reinicia, nada muda: o arquivo é lido só na inicialização. E se o YAML tiver erro de indentação, o servidor não sobe — ele mostra a linha problemática e sai.</p>
+
+<hr>
+
+<h2>6. Os erros de rede, um por um</h2>
+
+<div class="cenario">
+<strong>Erro 1 — <code>connect ECONNREFUSED</code></strong>
+<p>Ninguém escutando naquele endereço e porta. O sistema operacional recusa na hora, sem esperar.</p>
+<pre class="out">MongoNetworkError: connect ECONNREFUSED 127.0.0.1:27999</pre>
+<p>“ECONNREFUSED” é <em>connection refused</em>, conexão recusada. Três causas, em ordem de frequência: o <code>mongod</code> não está rodando; está rodando em outra porta; está rodando, mas preso a outro endereço (<code>bindIp</code>). A primeira coisa a rodar é <code>ss -lntp | grep mongod</code>. Se o servidor responde na 27017 e você tentou 27099, o erro é seu, não dele.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <em>Cannot assign requested address</em></strong>
+<p>Você pediu para o servidor escutar num endereço que não existe na máquina. Ele não sobe — e a mensagem fica no log:</p>
+<pre class="out">Error setting up listener | {"error": {"code": 9001, "codeName": "SocketException", "errmsg": "10.0.0.5:27045 :: caused by :: setup bind :: caused by :: Cannot assign requested address"}}</pre>
+<p>“Cannot assign requested address” é o sistema dizendo “não tenho esse endereço”. Acontece com IP digitado errado, com placa que ainda não subiu e com endereço de outra máquina copiado do tutorial. Confira com <code>ip addr</code> (ou <code>hostname -I</code>) qual endereço a máquina realmente tem antes de escrever no <code>bindIp</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <em>Address already in use</em></strong>
+<p>Dois servidores na mesma porta. O segundo não sobe:</p>
+<pre class="out">Error setting up listener | {"error": {"code": 9001, "codeName": "SocketException", "errmsg": "127.0.0.1:27043 :: caused by :: setup bind :: caused by :: Address already in use"}}</pre>
+<p>“Address already in use” quer dizer que alguém já está naquela porta — muitas vezes um <code>mongod</code> antigo que você esqueceu de parar. Descubra o dono com <code>ss -lntp | grep 27017</code> (o <code>pid</code> aparece) e pare o processo certo. Nunca saia matando por nome: em máquina compartilhada, você derruba o banco de outra pessoa.</p>
+</div>
+
+<p>Existe um quarto caso que não gera mensagem nenhuma: o pacote é descartado por um firewall ou por uma rota errada. O cliente fica esperando e, depois do tempo limite, desiste com <code>MongoServerSelectionError: Server selection timed out after 30000 ms</code>. Silêncio é sintoma de firewall, não de servidor fora do ar — servidor fora do ar dá <code>ECONNREFUSED</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Mensagem</th><th>O que aconteceu</th><th>Onde olhar</th></tr>
+<tr><td><code>ECONNREFUSED</code></td><td>Nada escutando naquele endereço/porta</td><td><code>ss -lntp</code>, serviço, <code>bindIp</code></td></tr>
+<tr><td><code>Cannot assign requested address</code></td><td>O endereço do <code>bindIp</code> não existe na máquina</td><td><code>ip addr</code></td></tr>
+<tr><td><code>Address already in use</code></td><td>Outro processo na mesma porta</td><td><code>ss -lntp</code>, <code>pid</code></td></tr>
+<tr><td><code>Server selection timed out</code></td><td>Pacote descartado no caminho</td><td>Firewall, rota, VPN</td></tr>
+<tr><td><code>connection … closed</code></td><td>Chegou, mas o servidor fechou (TLS, autenticação)</td><td>Log do <code>mongod</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>7. O socket Unix: o caminho mais fechado</h2>
+
+<p>Quem está na mesma máquina não precisa usar rede. O MongoDB cria um <strong>socket Unix</strong> — um arquivo especial pelo qual processos conversam sem passar pela pilha TCP. É o que aparece no log de inicialização:</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T23:13:24.938+00:00"},"s":"I",  "c":"NETWORK",  "id":23015,   "ctx":"listener","msg":"Listening on","attr":{"address":"/tmp/mongodb-27032.sock"}}
+{"t":{"$date":"2026-11-25T23:13:24.938+00:00"},"s":"I",  "c":"NETWORK",  "id":23015,   "ctx":"listener","msg":"Listening on","attr":{"address":"127.0.0.1:27032"}}
+{"t":{"$date":"2026-11-25T23:13:24.938+00:00"},"s":"I",  "c":"NETWORK",  "id":23016,   "ctx":"listener","msg":"Waiting for connections","attr":{"port":27032,"ssl":"off"}}</pre>
+
+<p>Duas linhas “Listening on”: uma para o arquivo <code>.sock</code>, outra para o TCP em <code>127.0.0.1</code>. A terceira linha, <code>"ssl":"off"</code>, é o servidor avisando que a porta TCP está sem TLS — assunto da aula <a href="tls.html">TLS</a>.</p>
+
+<p>Para conectar pelo socket, o caminho do arquivo entra codificado na string (as barras viram <code>%2F</code>):</p>
+
+<pre class="file" data-file="terminal">mongosh "mongodb://%2Ftmp%2Fmongodb-27032.sock/loja"</pre>
+
+<pre class="term">$ mongosh "mongodb://%2Ftmp%2Fmongodb-27032.sock/loja" --quiet --eval 'db.usuarios.countDocuments()'
+3</pre>
+
+<p>Vantagem: o socket tem permissão de arquivo. Só quem tem acesso ao arquivo (<code>srwx------</code>, dono <code>mongod</code>) conecta — e não existe firewall para configurar. Desvantagem: só serve para processos da mesma máquina, e a permissão do arquivo precisa ser apertada. Em servidor bem configurado, é o caminho usado por backup e scripts locais.</p>
+
+<div class="note">
+<strong>Quando o socket some</strong>
+<p>Se <code>/tmp</code> é limpo por um script de manutenção, o arquivo <code>.sock</code> desaparece e as conexões locais quebram, mesmo com o servidor no ar. Em produção, configure <code>net.unixDomainSocket.pathPrefix</code> para uma pasta estável e fora de limpeza automática.</p>
+</div>
+
+<hr>
+
+<h2>8. Firewall: a segunda tranca</h2>
+
+<p>O <code>bindIp</code> decide onde o servidor <strong>escuta</strong>; o firewall decide quais pacotes <strong>chegam</strong>. São camadas diferentes e uma não substitui a outra: o bind protege mesmo se o firewall estiver desligado; o firewall protege mesmo se alguém puser <code>0.0.0.0</code> por engano.</p>
+
+<div class="note">
+<strong>Ilustrativo</strong>
+<p>Os comandos abaixo <strong>não</strong> foram executados neste laboratório: exigem <code>root</code>, e este guia roda sem privilégio de superusuário. O texto é o mesmo que você digitaria numa VPS; a saída de <code>ufw status</code> varia com a configuração da sua máquina. Confira a documentação da sua distribuição antes de ligar o firewall num servidor remoto — é fácil se trancar fora do SSH.</p>
+</div>
+
+<pre class="file" data-file="terminal"># 1) liberar o SSH ANTES de ligar o firewall
+sudo ufw allow from 10.0.0.0/8 to any port 22 proto tcp
+
+# 2) liberar o MongoDB só para a rede interna
+sudo ufw allow from 10.0.0.0/8 to any port 27017 proto tcp
+
+# 3) negar 27017 para o resto do mundo (explícito, para auditoria)
+sudo ufw deny 27017/tcp
+
+# 4) ligar e conferir
+sudo ufw enable
+sudo ufw status numbered</pre>
+
+<dl class="anatomy">
+  <dt>ufw</dt><dd>o <em>Uncomplicated Firewall</em>, a interface amigável do <code>nftables</code>/<code>iptables</code> no Ubuntu. Em outras distribuições, o equivalente é <code>firewalld</code>.</dd>
+  <dt>allow from 10.0.0.0/8</dt><dd>aceita pacotes da faixa de rede interna. A máscara <code>/8</code> cobre muitos endereços; o certo é a faixa da sua rede, e não uma faixa enorme.</dd>
+  <dt>to any port 27017 proto tcp</dt><dd>o destino: porta do MongoDB, protocolo TCP. Sem isso, a regra vale para todas as portas.</dd>
+  <dt>deny 27017/tcp</dt><dd>nega o resto. O <code>ufw</code> aplica regras na ordem; o <code>deny</code> depois do <code>allow</code> é o padrão “fecha o que não foi liberado”.</dd>
+  <dt>status numbered</dt><dd>mostra as regras com número, para você apagar a errada com <code>delete N</code>. Regra sem número é regra que ninguém audita.</dd>
+</dl>
+
+<p>Em nuvem, existe ainda o firewall <strong>do provedor</strong> (<em>security group</em>, <em>firewall de rede</em>), que age antes da máquina. Configure os dois: o da máquina protege contra erro de configuração do provedor, e o do provedor protege contra erro de configuração da máquina.</p>
+
+<hr>
+
+<h2>9. Acessar de fora sem abrir a porta</h2>
+
+<p>A situação: a Ana quer abrir o banco no notebook de casa, mas não quer que a porta 27017 fique exposta. Solução: túnel SSH. A conexão viaja cifrada pelo SSH, e o banco continua escutando só em <code>127.0.0.1</code> no servidor.</p>
+
+<pre class="file" data-file="terminal"># no notebook da Ana:
+ssh -N -L 27017:127.0.0.1:27017 ana@servidor-da-loja
+
+# em outro terminal, conectando no túnel:
+mongosh "mongodb://127.0.0.1:27017/loja?authSource=loja"</pre>
+
+<dl class="anatomy">
+  <dt>ssh</dt><dd>o cliente de acesso remoto. Ele já faz autenticação e criptografia; não precisa abrir nada além da porta 22.</dd>
+  <dt>-N</dt><dd>não execute comando remoto: só encaminhe portas. Sem isso, o SSH abre um shell interativo.</dd>
+  <dt>-L 27017:127.0.0.1:27017</dt><dd>encaminha a porta local <code>27017</code> para <code>127.0.0.1:27017</code> <strong>do servidor</strong>. A segunda parte é resolvida do ponto de vista do servidor remoto.</dd>
+  <dt>ana@servidor-da-loja</dt><dd>o usuário e o endereço do servidor. Use chave, não senha, e desligue login por senha no SSH.</dd>
+  <dt>mongosh "mongodb://127.0.0.1:27017/…"</dt><dd>o cliente conecta no túnel como se fosse local. O servidor nunca viu a internet.</dd>
+</dl>
+
+<p>Há também a opção de <strong>VPN</strong> (rede privada virtual): as duas máquinas entram numa rede particular e o banco escuta no IP da VPN. É mais trabalho de configuração e mais confortável no dia a dia, porque vale para todos os serviços, não só para um túnel.</p>
+
+<div class="warning">
+<strong>O que não fazer</strong>
+<p>Abrir <code>0.0.0.0</code> “só por cinco minutos” para uma demonstração e esquecer. Em servidor com IP público, o escaneamento é automatizado: a primeira tentativa de conexão chega em minutos, e a lista de senhas testadas é longa. Se você abrir, feche no mesmo dia e confira com <code>ss</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. Checklist de exposição</h2>
+
+<p>Rode uma vez por mês, e sempre depois de mexer em configuração. Leva dois minutos.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>#</th><th>O que conferir</th><th>Como</th><th>Esperado</th></tr>
+<tr><td>1</td><td>Onde o servidor escuta</td><td><code>ss -lntp | grep mongod</code></td><td><code>127.0.0.1</code> ou IP interno</td></tr>
+<tr><td>2</td><td>O que o servidor carregou</td><td><code>getCmdLineOpts().parsed.net</code></td><td><code>bindIp</code> igual ao planejado</td></tr>
+<tr><td>3</td><td>Autenticação ligada</td><td><code>connectionStatus</code> + aviso no log</td><td>Sem o aviso “Access control is not enabled”</td></tr>
+<tr><td>4</td><td>TLS</td><td><code>getCmdLineOpts().parsed.net.tls</code></td><td><code>mode: 'requireTLS'</code></td></tr>
+<tr><td>5</td><td>Firewall</td><td><code>ufw status numbered</code></td><td>Só as portas necessárias</td></tr>
+<tr><td>6</td><td>Usuários</td><td><code>db.getUsers()</code></td><td>Nenhum <code>root</code> de aplicação</td></tr>
+<tr><td>7</td><td>Porta 27017 aberta na internet</td><td>teste de fora da rede</td><td>Falha de propósito</td></tr>
+</table>
+</div>
+
+<pre class="term">$ ss -lntp | grep mongod
+LISTEN 0      4096       127.0.0.1:27042      0.0.0.0:*    users:(("mongod",pid=144562,fd=10))
+$ mongosh --quiet --port 27042
+test> db.adminCommand({ getCmdLineOpts: 1 }).parsed.net
+{ bindIp: '127.0.0.1', port: 27042 }</pre>
+
+<p>Dois comandos, uma resposta clara: escuta só local, e o servidor concorda com o arquivo. Se as duas saídas divergirem, quem manda é o <code>ss</code> — o arquivo pode ter sido editado sem reinício.</p>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção</th><th>Efeito</th><th>Risco</th></tr>
+<tr><td><code>--bind_ip 127.0.0.1</code></td><td>Só a própria máquina</td><td>Nenhum; é o padrão</td></tr>
+<tr><td><code>--bind_ip 10.0.0.12</code></td><td>Só pela placa interna</td><td>Baixo, se a rede for confiável</td></tr>
+<tr><td><code>--bind_ip 127.0.0.1,10.0.0.12</code></td><td>Local + rede interna</td><td>Baixo</td></tr>
+<tr><td><code>--bind_ip 0.0.0.0</code></td><td>Todas as placas, inclusive a pública</td><td>Alto: exige firewall e TLS</td></tr>
+<tr><td><code>--bind_ip_all</code></td><td>O mesmo que <code>0.0.0.0</code></td><td>Alto</td></tr>
+<tr><td><code>net.unixDomainSocket.enabled: false</code></td><td>Desliga o socket Unix</td><td>Quebra scripts locais</td></tr>
+<tr><td><code>--port 27017</code></td><td>Porta TCP</td><td>Padrão conhecido: mude se puder</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>Para que serve</th><th>Quem pode</th></tr>
+<tr><td><code>ss -lntp</code></td><td>Ver portas abertas e processos</td><td>Qualquer usuário (com <code>-p</code>, às vezes root)</td></tr>
+<tr><td><code>ip addr</code></td><td>Ver os endereços reais da máquina</td><td>Qualquer usuário</td></tr>
+<tr><td><code>db.adminCommand({ getCmdLineOpts: 1 })</code></td><td>Opções carregadas pelo servidor</td><td><code>root</code>, <code>hostManager</code></td></tr>
+<tr><td><code>db.adminCommand({ serverStatus: 1 }).connections</code></td><td>Quantas conexões abertas</td><td><code>clusterMonitor</code></td></tr>
+<tr><td><code>ufw status numbered</code></td><td>Regras do firewall</td><td><code>root</code></td></tr>
+<tr><td><code>ssh -N -L 27017:127.0.0.1:27017 …</code></td><td>Túnel para acessar de fora</td><td>Quem tem SSH</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:stats\(\);;semerro">
+<p class="try-task"><strong>Missão:</strong> o simulador não tem rede, mas tem o resumo do banco. Peça as estatísticas do banco <code>loja</code> e confira o campo <code>storageSize</code>, que é quanto o servidor ocupa em disco.</p>
+<pre class="script" data-file="mongosh">db.version()</pre>
+<pre class="solucao" data-file="mongosh">db.stats()</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:find\(\{[\s\S]*cidade[\s\S]*\}\s*,\s*\{\s*nome:\s*1">
+<p class="try-task"><strong>Missão final:</strong> a auditoria de exposição lista pessoas e cidades. Traga só <code>nome</code> e <code>cidade</code> dos usuários, sem o <code>_id</code> — é o mínimo que a tela precisa.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ cidade: { $exists: true } }, { nome: 1, cidade: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="1"><p class="mc-q">1. Qual é o comportamento padrão do <code>mongod</code> em relação ao endereço de escuta?</p><label><input type="radio" name="q1"> escuta só em <code>127.0.0.1</code></label><label><input type="radio" name="q1"> escuta em <code>0.0.0.0</code></label><label><input type="radio" name="q1"> escuta em todas as portas</label><label><input type="radio" name="q1"> não escuta em nada até ser configurado</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O cliente recebe <code>connect ECONNREFUSED 127.0.0.1:27017</code>. Qual é a leitura mais provável?</p><label><input type="radio" name="q2"> a senha está errada</label><label><input type="radio" name="q2"> o certificado venceu</label><label><input type="radio" name="q2"> não há servidor escutando nesse endereço e porta</label><label><input type="radio" name="q2"> o banco está sem índices</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">3. Para que serve o socket Unix do MongoDB?</p><label><input type="radio" name="q3"> para conectar pela internet com mais segurança</label><label><input type="radio" name="q3"> para processos da própria máquina, sem passar pela rede</label><label><input type="radio" name="q3"> para criptografar os dados em disco</label><label><input type="radio" name="q3"> para substituir o usuário e a senha</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">mongod --dbpath /home/ana/mongo-data --<input data-answer="bind_ip"> 127.0.0.1</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>bindIp</code> decide de qual endereço o servidor aceita conexão. O padrão é <code>127.0.0.1</code> — só a própria máquina.</li>
+  <li><code>0.0.0.0</code> significa “todas as placas”, inclusive a pública. Não use como atalho para erro de conexão.</li>
+  <li>A prova de onde o servidor escuta é o <code>ss -lntp | grep mongod</code>, não o arquivo de configuração.</li>
+  <li><code>getCmdLineOpts().parsed.net</code> mostra o que o servidor realmente carregou — e exige papel de administrador.</li>
+  <li>Para a aplicação em outra máquina, bind no IP interno (ou numa lista com <code>127.0.0.1</code>) resolve sem abrir para o mundo.</li>
+  <li>O socket Unix (<code>/tmp/mongodb-27017.sock</code>) atende só processos locais e depende da permissão do arquivo.</li>
+  <li><code>ECONNREFUSED</code> é “ninguém escutando”; <em>Cannot assign requested address</em> é “esse IP não é desta máquina”; <em>Address already in use</em> é “a porta está ocupada”.</li>
+  <li>Firewall e <code>bindIp</code> são camadas distintas: configure as duas. Em nuvem, configure também o firewall do provedor.</li>
+  <li>Para acesso externo, prefira túnel SSH ou VPN a abrir a porta 27017 na internet.</li>
+  <li>Revise a exposição com o checklist: <code>ss</code>, opções carregadas, autenticação, TLS, firewall, usuários e teste de fora.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

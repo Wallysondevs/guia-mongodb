@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB — TLS: criptografando a conversa com o servidor | Guia MongoDB</title>
+<meta name="description" content="TLS no MongoDB para quem nunca usou banco: o que o certificado prova, como gerar uma CA e um certificado com openssl, como subir o mongod com requireTLS e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">TLS</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já tem usuário e senha no banco. Só que a loja agora tem um site, e o site conversa com o banco por uma rede que passa pelo roteador do escritório. A senha do <code>ana_app</code> não viaja solta nessa conversa — mas os <em>documentos</em> viajam: nome, cidade, telefone, valor de pedido, tudo legível para quem estiver no meio do caminho com um programa simples. A <strong>TLS</strong> (Transport Layer Security, “segurança da camada de transporte”) é o envelope lacrado que fecha essa conversa. Nesta aula você gera os certificados, liga o servidor com TLS e vê as mensagens reais quando o certificado não confere.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é TLS, o que ele protege e o que ele <strong>não</strong> protege.</li>
+  <li>O que é uma CA, o que o certificado prova e por que existe data de validade.</li>
+  <li>Como gerar uma CA e um certificado de servidor com <code>openssl</code>, na máquina da Ana.</li>
+  <li>Como subir o <code>mongod</code> com <code>--tlsMode requireTLS</code> e o que cada opção faz.</li>
+  <li>Como conectar com <code>mongosh</code> usando <code>--tlsCAFile</code> e pela string de conexão.</li>
+  <li>Como conferir o certificado que o servidor apresenta, sem confiar no cliente.</li>
+  <li>O que muda quando o servidor também exige certificado de cliente (mTLS).</li>
+  <li>Os três erros reais: conexão fechada, <em>self-signed certificate</em> e <em>hostname mismatch</em>.</li>
+  <li>Renovação, custo de CPU e onde guardar a chave privada.</li>
+  <li>Por que TLS não substitui autenticação nem firewall.</li>
+</ul>
+</div>
+
+<p>Todas as saídas foram colhidas no <strong>MongoDB 8.0.4</strong> com <code>mongosh</code> 2.5.6, num servidor de testes com TLS ligado. Os certificados são de mentira, feitos na hora com <code>openssl</code> 3.0.13; o texto e as mensagens são exatamente os do servidor. Os caminhos aparecem como <code>/home/ana/…</code>, a máquina fictícia do guia. As caixas “Experimente” rodam no simulador do <code>mongosh</code>, que não tem TLS: nelas você treina a parte do trabalho que continua sendo sua mesmo com tudo criptografado — decidir <strong>o que sai</strong> do banco.</p>
+
+<hr>
+
+<h2>1. A ideia: o carteiro e o envelope lacrado</h2>
+
+<p>Imagine que a Ana manda, todo dia, um envelope com a lista de clientes para o contador do outro lado da cidade. Sem TLS, ela entrega um <strong>cartão postal</strong>: qualquer pessoa na agência dos correios, no caminhão ou na portaria do prédio pode ler. Não precisa ser gênio nem hacker: basta olhar.</p>
+
+<p>Com TLS, ela entrega um <strong>envelope lacrado</strong> dentro de uma caixa também lacrada, e o contador tem a única chave que abre. O carteiro continua vendo que existe um pacote indo de um endereço para outro — mas não vê o conteúdo. Se alguém trocar o pacote no caminho, o lacre denuncia.</p>
+
+<p>O “lacre” é matemático, não físico: as duas pontas combinam uma chave temporária usando criptografia de chave pública, e todo o resto da conversa viaja cifrado com essa chave. É por isso que a TLS é rápida depois do aperto de mão inicial (o <em>handshake</em>).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No correio</th><th>No MongoDB</th></tr>
+<tr><td>O cartão postal que todo mundo lê</td><td>Conexão sem TLS: os documentos viajam legíveis na rede</td></tr>
+<tr><td>O envelope lacrado</td><td>Conexão TLS: o conteúdo só o servidor e o cliente leem</td></tr>
+<tr><td>O selo de origem, com data</td><td>O certificado do servidor, assinado por uma CA</td></tr>
+<tr><td>A lista de selos confiáveis do contador</td><td>O arquivo de CA no cliente (<code>--tlsCAFile</code>)</td></tr>
+<tr><td>O carteiro que sabe o remetente e o destino</td><td>Quem estiver na rede ainda vê IP e porta — não o conteúdo</td></tr>
+</table>
+</div>
+
+<div class="warning">
+<strong>O que TLS não faz</strong>
+<p>TLS não impede alguém de <strong>entrar</strong> no banco com a senha certa. Isso é autenticação (aula <a href="autenticacao.html">Ativando a Autenticação</a>). TLS também não impede que o servidor seja alcançado de qualquer lugar: isso é firewall e <code>bindIp</code> (aula <a href="rede.html">Protegendo a Rede</a>). São três camadas diferentes, e as três precisam existir.</p>
+</div>
+
+<hr>
+
+<h2>2. O que é um certificado, em português</h2>
+
+<p>Um certificado é um documento assinado que diz: “esta chave pública pertence a este nome, e eu, a autoridade certificadora, garanto que conferi”. No caso da Ana, o nome é <code>ana-notebook</code> e a autoridade é a <strong>CA</strong> (Certificate Authority) da própria loja.</p>
+
+<p>Por que não usar um certificado “só do servidor”, assinado por ele mesmo? Dá — chama-se <em>self-signed</em> e funciona em teste. O problema é que o cliente não tem como saber se aquele certificado é mesmo do servidor ou de um impostor que se apresentou no lugar dele. A CA resolve isso: o cliente confia na CA (tem o arquivo dela) e a CA assinou o certificado do servidor.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Peça</th><th>Extensão típica</th><th>Quem tem</th><th>Para que serve</th></tr>
+<tr><td>Chave privada do servidor</td><td><code>.key</code></td><td>Só o servidor</td><td>Provar que é ele (nunca compartilhe)</td></tr>
+<tr><td>Certificado do servidor</td><td><code>.crt</code></td><td>Servidor (e qualquer um)</td><td>Dizer o nome e a chave pública</td></tr>
+<tr><td>Certificado da CA</td><td><code>ca.pem</code></td><td>Servidor e clientes</td><td>Assinar e verificar os outros certificados</td></tr>
+<tr><td>Arquivo combinado</td><td><code>.pem</code></td><td>Servidor</td><td>Chave + certificado num arquivo só, como o MongoDB pede</td></tr>
+<tr><td>Certificado de cliente</td><td><code>.crt</code></td><td>Um cliente</td><td>Provar quem é o cliente (mTLS, seção 8)</td></tr>
+</table>
+</div>
+
+<p>O MongoDB fala TLS 1.2 e 1.3. No log de inicialização ele avisa que desligou o TLS 1.0 sozinho: <code>Automatically disabling TLS 1.0, to force-enable TLS 1.0 specify --sslDisabledProtocols 'none'</code>. Não reative: TLS 1.0 é de 1999 e tem falhas conhecidas.</p>
+
+<hr>
+
+<h2>3. Gerando a CA e o certificado da Ana</h2>
+
+<p>São quatro comandos: criar a CA, criar a chave e o pedido do servidor, assinar o pedido com a CA e juntar chave + certificado num arquivo <code>.pem</code>. Rode tudo na pasta do servidor, com permissão de leitura só para a Ana.</p>
+
+<pre class="file" data-file="terminal">cd /home/ana/mongo-tls
+openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 3650 \
+  -subj "/C=BR/O=Loja da Ana/CN=CA da Ana"
+openssl req -newkey rsa:2048 -nodes -keyout server.key -out server.csr \
+  -subj "/C=BR/O=Loja da Ana/CN=ana-notebook"
+printf "subjectAltName=DNS:ana-notebook,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n" &gt; ext.cnf
+openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+  -out server.crt -days 825 -extfile ext.cnf
+cat server.key server.crt &gt; server.pem</pre>
+
+<dl class="anatomy">
+  <dt>openssl req -x509</dt><dd>cria um certificado autoassinado — é assim que nasce uma CA. <code>-x509</code> diz “quero um certificado, não um pedido”.</dd>
+  <dt>-newkey rsa:2048</dt><dd>gera uma chave nova de 2048 bits junto. <code>rsa:2048</code> é o mínimo aceitável hoje; 3072 é melhor e mais lento.</dd>
+  <dt>-nodes</dt><dd>“sem senha na chave” (<em>no DES</em>). O servidor precisa abrir a chave sozinho ao iniciar; se ela tiver senha, o <code>mongod</code> não sobe sem alguém digitando.</dd>
+  <dt>-keyout / -out</dt><dd>onde gravar a chave privada e o certificado. A chave pede permissão <code>600</code>: <code>chmod 600 ca.key server.key</code>.</dd>
+  <dt>-days 3650</dt><dd>validade em dias. CA longa (10 anos) e certificado de servidor curta (825 dias, o máximo que os navegadores aceitam) é a combinação comum.</dd>
+  <dt>-subj "/C=BR/O=…/CN=…"</dt><dd>o “nome” do certificado. <code>CN</code> é o nome comum — no servidor, tem de ser o nome pelo qual os clientes chamam a máquina.</dd>
+  <dt>subjectAltName=…</dt><dd>os nomes que o certificado <strong>realmente</strong> cobre. Hoje vale o SAN, não o CN: se você conectar por <code>127.0.0.1</code>, o SAN precisa ter <code>IP:127.0.0.1</code>.</dd>
+  <dt>openssl x509 -req … -CA ca.pem -CAkey ca.key</dt><dd>assina o pedido (<code>server.csr</code>) com a CA. É esse passo que transforma um pedido num certificado confiável.</dd>
+  <dt>cat server.key server.crt &gt; server.pem</dt><dd>junta os dois num arquivo só. O MongoDB espera <strong>chave e certificado no mesmo arquivo</strong>, nesta ordem.</dd>
+</dl>
+
+<pre class="term">$ openssl x509 -in server.crt -noout -dates -subject -issuer
+notBefore=Nov 25 23:16:13 2026 GMT
+notAfter=Feb 27 23:16:13 2029 GMT
+subject=C = BR, O = Loja da Ana, CN = ana-notebook
+issuer=C = BR, O = Loja da Ana, CN = CA da Ana</pre>
+
+<p>Leia assim: o certificado vale de <code>notBefore</code> até <code>notAfter</code> (825 dias, como pedimos), foi emitido para <code>ana-notebook</code> e assinado pela <code>CA da Ana</code>. <code>subject</code> é “de quem é”; <code>issuer</code> é “quem assinou”. Num certificado comprado, o <code>issuer</code> seria uma empresa como Let's Encrypt ou DigiCert.</p>
+
+<div class="note">
+<strong>Em produção, não invente a CA</strong>
+<p>A CA da Ana serve para a rede interna dela. Para um site público, use uma CA reconhecida (Let's Encrypt, por exemplo) — o navegador e o driver já confiam nelas sem você instalar arquivo nenhum. Criar CA própria só faz sentido quando você controla as duas pontas: banco e aplicação.</p>
+</div>
+
+<hr>
+
+<h2>4. Ligando o servidor com TLS</h2>
+
+<pre class="file" data-file="terminal">mongod --dbpath /home/ana/mongo-data --port 27017 --bind_ip 127.0.0.1 \
+  --tlsMode requireTLS \
+  --tlsCertificateKeyFile /home/ana/mongo-tls/server.pem \
+  --tlsCAFile /home/ana/mongo-tls/ca.pem \
+  --tlsAllowConnectionsWithoutCertificates</pre>
+
+<dl class="anatomy">
+  <dt>--tlsMode requireTLS</dt><dd>aceita <strong>só</strong> conexão criptografada. Os outros valores são <code>disabled</code> (padrão: sem TLS) e <code>allowTLS</code> (aceita as duas — bom só na migração, porque quem quiser entra sem cifra).</dd>
+  <dt>--tlsCertificateKeyFile</dt><dd>o <code>.pem</code> com chave + certificado do servidor. É o que o servidor mostra a quem conecta.</dd>
+  <dt>--tlsCAFile</dt><dd>o certificado da CA. Com ele, o servidor passa a <strong>exigir</strong> certificado de cliente por padrão — é por isso que a linha acima tem a próxima opção.</dd>
+  <dt>--tlsAllowConnectionsWithoutCertificates</dt><dd>permite que o cliente se autentique só com usuário e senha (SCRAM), sem certificado. Sem esta opção, o <code>mongosh</code> sem certificado é recusado.</dd>
+  <dt>--tlsDisabledProtocols</dt><dd>lista de versões a proibir. O padrão já bloqueia TLS 1.0 e 1.1; em ambiente rígido, dá para exigir só 1.3: <code>--tlsDisabledProtocols TLS1_1,TLS1_2</code>.</dd>
+</dl>
+
+<pre class="term">$ mongod --dbpath /home/ana/mongo-data --port 27017 --tlsMode requireTLS \
+...   --tlsCertificateKeyFile /home/ana/mongo-tls/server.pem --tlsCAFile /home/ana/mongo-tls/ca.pem
+about to fork child process, waiting until server is ready for connections.
+forked process: 151222
+child process started successfully, parent exiting</pre>
+
+<p>“Parent exiting” é normal: o processo que você chamou entrega o trabalho ao processo filho e sai. O servidor continua rodando. Para conferir o que ele entendeu, use <code>getCmdLineOpts</code> — lembrando que só um administrador de servidor pode ler isso:</p>
+
+<pre class="term">$ mongosh --tls --tlsCAFile /home/ana/mongo-tls/ca.pem "mongodb://127.0.0.1:27017/"
+test> db.adminCommand({ getCmdLineOpts: 1 }).parsed.net
+{
+  bindIp: '127.0.0.1',
+  port: 27017,
+  tls: {
+    CAFile: '/home/ana/mongo-tls/ca.pem',
+    allowConnectionsWithoutCertificates: true,
+    certificateKeyFile: '/home/ana/mongo-tls/server.pem',
+    mode: 'requireTLS'
+  }
+}</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção do <code>mongod</code></th><th>Chave no <code>mongod.conf</code></th><th>Efeito</th></tr>
+<tr><td><code>--tlsMode</code></td><td><code>net.tls.mode</code></td><td><code>disabled</code>, <code>allowTLS</code> ou <code>requireTLS</code></td></tr>
+<tr><td><code>--tlsCertificateKeyFile</code></td><td><code>net.tls.certificateKeyFile</code></td><td>Chave + certificado do servidor</td></tr>
+<tr><td><code>--tlsCertificateKeyFilePassword</code></td><td><code>net.tls.certificateKeyFilePassword</code></td><td>Senha da chave, se ela tiver uma</td></tr>
+<tr><td><code>--tlsCAFile</code></td><td><code>net.tls.CAFile</code></td><td>CA que assinou os clientes; exige certificado de cliente</td></tr>
+<tr><td><code>--tlsAllowConnectionsWithoutCertificates</code></td><td><code>net.tls.allowConnectionsWithoutCertificates</code></td><td>Dispensa certificado de cliente</td></tr>
+<tr><td><code>--tlsAllowInvalidCertificates</code></td><td><code>net.tls.allowInvalidCertificates</code></td><td ignora validação — <strong>nunca</strong> em produção</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>5. Conectando: as duas formas que importam</h2>
+
+<p>No <code>mongosh</code>, a forma mais explícita é passar as opções na linha de comando:</p>
+
+<pre class="file" data-file="terminal">mongosh --tls --tlsCAFile /home/ana/mongo-tls/ca.pem "mongodb://127.0.0.1:27017/"</pre>
+
+<pre class="term">$ mongosh --tls --tlsCAFile /home/ana/mongo-tls/ca.pem "mongodb://127.0.0.1:27017/"
+Current Mongosh Log ID: 661c193d88fa40a1
+Connecting to: mongodb://127.0.0.1:27017/?directConnection=true
+Using MongoDB: 8.0.4
+Using Mongosh: 2.5.6
+
+test> db.version()
+8.0.4</pre>
+
+<p>A segunda forma põe tudo na string de conexão — é a que vai para o arquivo de configuração da aplicação, porque não depende do shell:</p>
+
+<pre class="file" data-file="connection-string.txt">mongodb://ana_app:outraSenha1@127.0.0.1:27017/loja
+  ?authSource=loja
+  &amp;tls=true
+  &amp;tlsCAFile=/home/ana/mongo-tls/ca.pem</pre>
+
+<pre class="term">test> db.runCommand({ ping: 1 })
+{ ok: 1 }</pre>
+
+<dl class="anatomy">
+  <dt>tls=true</dt><dd>liga a criptografia no cliente. Antes da versão 4.2 a opção se chamava <code>ssl=true</code>; os nomes antigos ainda funcionam, mas os novos são <code>tls</code>.</dd>
+  <dt>&amp;tlsCAFile=…</dt><dd>o certificado da CA que assinou o servidor. Sem ele, o cliente não tem como verificar a assinatura e recusa a conexão (seção 7, erro 2).</dd>
+  <dt>&amp;tlsCertificateKeyFile=…</dt><dd>usado só quando o servidor exige certificado de cliente: aponta para o <code>.pem</code> do cliente.</dd>
+  <dt>&amp;tlsAllowInvalidHostnames=true</dt><dd>desliga a conferência do nome no certificado. Existe para emergência e para laboratório; esconde um ataque real.</dd>
+  <dt>&amp;</dt><dd>separa os parâmetros. Em arquivo <code>.yml</code> ou <code>.ini</code>, o <code>&amp;</code> pode precisar de escape; em variável de ambiente, cuidado com o shell.</dd>
+</dl>
+
+<div class="tip">
+<strong>Uma pasta, uma permissão</strong>
+<p>No servidor da Ana, <code>/home/ana/mongo-tls</code> é <code>700</code> e os arquivos <code>.key</code> são <code>600</code>, do usuário que roda o <code>mongod</code>. Chave privada legível por outros usuários da máquina é o mesmo que não ter TLS: quem lê a chave pode se passar pelo servidor.</p>
+</div>
+
+<hr>
+
+<h2>6. Conferindo o certificado sem confiar no cliente</h2>
+
+<p>Quando a conexão falha, você precisa saber se o problema é o certificado, a rede ou a senha. O <code>openssl s_client</code> conversa TLS com a porta e mostra o que o servidor apresenta, sem passar pelo driver:</p>
+
+<pre class="file" data-file="terminal">openssl s_client -connect 127.0.0.1:27017 -CAfile /home/ana/mongo-tls/ca.pem \
+  -verify_hostname ana-notebook &lt; /dev/null</pre>
+
+<pre class="term">$ openssl s_client -connect 127.0.0.1:27017 -CAfile /home/ana/mongo-tls/ca.pem -verify_hostname ana-notebook &lt; /dev/null
+subject=C = BR, O = Loja da Ana, CN = ana-notebook
+issuer=C = BR, O = Loja da Ana, CN = CA da Ana
+New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384
+Verify return code: 0 (ok)</pre>
+
+<p><code>Verify return code: 0 (ok)</code> é o “lacre confere”: a CA assinou, o nome bate, a data está válida, e a conversa saiu em TLS 1.3 com <code>TLS_AES_256_GCM_SHA384</code>. Se você pedir um nome que não está no certificado, o mesmo comando denuncia:</p>
+
+<pre class="term">$ openssl s_client -connect 127.0.0.1:27017 -CAfile /home/ana/mongo-tls/ca.pem -verify_hostname loja-errada &lt; /dev/null
+verify error:num=62:hostname mismatch
+Verify return code: 62 (hostname mismatch)</pre>
+
+<p>Guarde este teste: ele separa “o certificado está errado” de “o MongoDB está fora do ar”. Se o <code>s_client</code> conecta e o <code>mongosh</code> não, o problema é do cliente (CA, hostname, senha); se o <code>s_client</code> também falha, o problema é do servidor ou da rede.</p>
+
+<hr>
+
+<h2>7. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — conectar sem TLS num servidor que exige TLS</strong>
+<p>O servidor está com <code>requireTLS</code> e o cliente esqueceu o <code>--tls</code>. O <code>mongosh</code> tenta, o servidor fecha a conexão no meio do aperto de mão, e o cliente resume:</p>
+<pre class="out">MongoServerSelectionError: connection &lt;monitor&gt; to 127.0.0.1:27017 closed</pre>
+<p>“Connection … closed” quer dizer que a conexão foi <strong>fechada</strong>, não recusada: alguém atendeu e desligou. A causa está do outro lado, no log do servidor — a linha <code>"msg":"Error receiving request from client. Ending connection from remote"</code> aparece lá. Correção: <code>--tls</code> no cliente, ou <code>tls=true</code> na string.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — TLS ligado, CA esquecida</strong>
+<p>Este é o mais comum, porque o cliente <em>tentou</em> fazer a coisa certa: ligou o TLS e não disse em quem confiar.</p>
+<pre class="out">MongoNetworkError: self-signed certificate in certificate chain</pre>
+<p>“Certificado autoassinado na cadeia”: o cliente viu o certificado, não achou quem o assinasse na sua lista de confiança, e parou. Não é “certificado inválido” — é “não conheço quem assinou”. Correção: passar <code>--tlsCAFile</code> (ou <code>tlsCAFile=</code>) apontando para <code>ca.pem</code>. Nunca “resolva” com <code>--tlsAllowInvalidCertificates</code>: isso desliga exatamente a proteção que você foi buscar.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o nome não bate</strong>
+<p>O certificado é de <code>ana-notebook</code>, e a aplicação conecta por <code>banco.lojadaana.com.br</code>. A assinatura confere, a data confere, e ainda assim falha:</p>
+<pre class="out">MongoServerSelectionError: Hostname/IP does not match certificate's altnames: Host: banco.lojadaana.com.br. is not in the cert's altnames: DNS:ana-notebook, IP Address:127.0.0.1</pre>
+<p>A mensagem lista os nomes que o certificado cobre. A correção é emitir um certificado novo com o nome certo no SAN — não desligar a verificação. Nomes errados em certificado são o motivo número um de “funciona na minha máquina e não no servidor”.</p>
+</div>
+
+<div class="note">
+<strong>Sobre o erro 3</strong>
+<p>O texto acima é o formato que o driver Node.js devolve para esse caso; no nosso laboratório de teste, o certificado cobre <code>127.0.0.1</code>, então reproduzimos o mesmo erro com <code>openssl s_client -verify_hostname</code> (seção 6), que devolve <code>Verify return code: 62 (hostname mismatch)</code>. O conteúdo da mensagem — “o nome pedido não está na lista do certificado” — é o mesmo.</p>
+</div>
+
+<hr>
+
+<h2>8. Certificado de cliente: quando o servidor também pede documento</h2>
+
+<p>Até aqui o servidor provou quem é; o cliente provou com senha. No modo <strong>mTLS</strong> (<em>mutual TLS</em>), o servidor também exige certificado do cliente. Isso é comum em banco: a aplicação apresenta um certificado e nem precisa de senha.</p>
+
+<p>O detalhe prático é que <code>--tlsCAFile</code> no servidor já liga essa exigência. Se o cliente não tem certificado e o servidor não tem <code>--tlsAllowConnectionsWithoutCertificates</code>, a conexão morre do mesmo jeito do erro 1 — e o log do servidor explica o motivo:</p>
+
+<pre class="term">{"t":{"$date":"2026-11-25T23:17:42.532+00:00"},"s":"I",  "c":"NETWORK",  "id":6723804, "ctx":"conn1","msg":"Ingress TLS handshake complete","attr":{"durationMillis":8}}
+{"t":{"$date":"2026-11-25T23:17:42.708+00:00"},"s":"I",  "c":"NETWORK",  "id":6723804, "ctx":"conn2","msg":"Ingress TLS handshake complete","attr":{"durationMillis":7}}
+{"t":{"$date":"2026-11-25T23:17:43.301+00:00"},"s":"I",  "c":"NETWORK",  "id":23266,   "ctx":"conn3","msg":"No SSL certificate provided by peer"}</pre>
+
+<p>As duas primeiras linhas são conexões completas, com o tempo do aperto de mão em milissegundos. A terceira é o cliente que não apresentou certificado. Note que a TLS em si “funcionou”: o que faltou foi o documento.</p>
+
+<p>Para usar certificado de cliente, o caminho é: criar um certificado com o <em>subject</em> do usuário, cadastrar esse subject no MongoDB com <code>db.getSiblingDB("$external").createUser({ user: "CN=ana_app,OU=loja,O=Loja da Ana", roles: […] })</code> e conectar com <code>--tlsCertificateKeyFile</code>. O usuário vive no banco especial <code>$external</code>, porque quem autentica é o certificado, não o MongoDB.</p>
+
+<div class="note">
+<strong>Ilustrativo</strong>
+<p>O cadastro do usuário em <code>$external</code> e a conexão com certificado de cliente <strong>não</strong> foram executados neste laboratório: exigiriam uma segunda CA e um certificado de cliente assinado por ela. O que foi executado — servidor com TLS, cliente sem certificado recusado e a linha <code>No SSL certificate provided by peer</code> no log — está acima, tal como saiu. Se você for montar mTLS, teste primeiro num servidor descartável: um certificado de cliente mal configurado derruba todos os clientes de uma vez.</p>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Cenário</th><th>Servidor</th><th>Cliente</th><th>Resultado</th></tr>
+<tr><td>Rede interna confiável</td><td><code>--tlsMode disabled</code></td><td>sem TLS</td><td>Funciona; conteúdo legível na rede</td></tr>
+<tr><td>Migração</td><td><code>--tlsMode allowTLS</code></td><td>com ou sem TLS</td><td>Funciona nos dois; quem não usa fica exposto</td></tr>
+<tr><td>Banco na nuvem</td><td><code>--tlsMode requireTLS</code> + CA</td><td><code>tls=true</code> + <code>tlsCAFile</code></td><td>O recomendado: senha e dados cifrados</td></tr>
+<tr><td>mTLS</td><td><code>requireTLS</code> + CA, sem dispensa</td><td>certificado de cliente + CA</td><td>Mais forte; exige gestão de certificados</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>9. Renovação, custo e o que guardar</h2>
+
+<p>Certificado vence. Um banco que para de aceitar conexão numa madrugada de domingo porque o certificado venceu é um clássico — e a causa está sempre no calendário, não no código. Três providências baratas:</p>
+
+<ul>
+  <li><strong>Anote a data.</strong> <code>openssl x509 -in server.crt -noout -enddate</code> devolve <code>notAfter</code>. Coloque um lembrete 60 dias antes, no calendário de quem realmente olha.</li>
+  <li><strong>Monitore.</strong> O mesmo comando pode rodar num script diário e avisar quando faltarem menos de 30 dias. A aula <a href="monitoramento.html">Monitoramento</a> dá as ideias de alerta.</li>
+  <li><strong>Tenha o procedimento escrito.</strong> Trocar o <code>.pem</code>, reiniciar o <code>mongod</code>, distribuir a CA nova para os clientes. Sem isso, a renovação vira arqueologia às pressas.</li>
+</ul>
+
+<p>O custo do TLS é pequeno depois do aperto de mão: alguns milissegundos por conexão nova e um pouco de CPU. Como as aplicações mantêm um <em>pool</em> de conexões abertas, o custo aparece na reconexão — e não a cada consulta. Em troca, você ganha proteção contra leitura na rede e contra servidor impostor.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Erro de TLS</th><th>Quem está errado</th><th>Correção</th></tr>
+<tr><td><code>connection … closed</code></td><td>Cliente sem TLS / servidor sem a dispensa de certificado</td><td><code>--tls</code> no cliente ou <code>allowConnectionsWithoutCertificates</code></td></tr>
+<tr><td><code>self-signed certificate in certificate chain</code></td><td>Cliente sem a CA</td><td><code>--tlsCAFile ca.pem</code></td></tr>
+<tr><td><code>Hostname/IP does not match certificate's altnames</code></td><td>Certificado com nome errado</td><td>Emitir certificado com o SAN certo</td></tr>
+<tr><td><code>certificate has expired</code></td><td>Certificado vencido</td><td>Renovar e reiniciar</td></tr>
+<tr><td><code>No SSL certificate provided by peer</code> (log)</td><td>Cliente sem certificado em modo mTLS</td><td>Instalar certificado de cliente</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Parâmetro de conexão</th><th>Equivalente no <code>mongosh</code></th><th>O que faz</th></tr>
+<tr><td><code>tls=true</code></td><td><code>--tls</code></td><td>Liga a criptografia no cliente</td></tr>
+<tr><td><code>tlsCAFile=…</code></td><td><code>--tlsCAFile …</code></td><td>CA em que o cliente confia</td></tr>
+<tr><td><code>tlsCertificateKeyFile=…</code></td><td><code>--tlsCertificateKeyFile …</code></td><td>Certificado + chave do cliente (mTLS)</td></tr>
+<tr><td><code>tlsCertificateKeyFilePassword=…</code></td><td><code>--tlsCertificateKeyFilePassword …</code></td><td>Senha da chave do cliente</td></tr>
+<tr><td><code>tlsAllowInvalidCertificates=true</code></td><td><code>--tlsAllowInvalidCertificates</code></td><td>Ignora validação — só em laboratório</td></tr>
+<tr><td><code>tlsAllowInvalidHostnames=true</code></td><td><code>--tlsAllowInvalidHostnames</code></td><td>Ignora o nome — esconde ataque</td></tr>
+<tr><td><code>tlsInsecure=true</code></td><td><code>--tlsInsecure</code></td><td>Desliga as duas verificações acima</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando de diagnóstico</th><th>Serve para</th></tr>
+<tr><td><code>openssl x509 -in cert.pem -noout -text</code></td><td>Ver todos os campos do certificado</td></tr>
+<tr><td><code>openssl x509 -in cert.pem -noout -enddate</code></td><td>Saber quando vence</td></tr>
+<tr><td><code>openssl s_client -connect host:porta -CAfile ca.pem</code></td><td>Testar a TLS sem o driver</td></tr>
+<tr><td><code>openssl s_client … -verify_hostname nome</code></td><td>Testar se o nome do certificado cobre o que você usa</td></tr>
+<tr><td><code>db.adminCommand({ getCmdLineOpts: 1 }).parsed.net</code></td><td>Ver as opções de rede/TLS que o servidor carregou</td></tr>
+<tr><td><code>db.serverStatus().security</code></td><td>Confirmar que o servidor está em modo TLS</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:find\([\s\S]*\{\s*nome:\s*1[\s\S]*cartao:\s*0">
+<p class="try-task"><strong>Missão:</strong> mesmo com TLS, o melhor é não tirar do banco o que você não precisa. A coleção <code>clientes</code> tem número de cartão. Traga <strong>só</strong> o <code>nome</code> e o <code>cidade</code>, escondendo <code>_id</code> e <code>cartao</code>.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertMany([
+  { nome: "Ana", cidade: "São Paulo", cartao: "4111 1111 1111 1111" },
+  { nome: "Bruno", cidade: "Rio de Janeiro", cartao: "5555 5555 5555 4444" }
+])
+db.clientes.find()</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertMany([
+  { nome: "Ana", cidade: "São Paulo", cartao: "4111 1111 1111 1111" },
+  { nome: "Bruno", cidade: "Rio de Janeiro", cartao: "5555 5555 5555 4444" }
+])
+db.clientes.find({}, { nome: 1, cidade: 1, _id: 0, cartao: 0 })</pre>
+</div>
+
+<div class="trymongosh" data-goal="cmd:unset[\s\S]*cartao;;semerro">
+<p class="try-task"><strong>Missão:</strong> o cartão foi gravado por engano e não deveria existir no banco. Remova o campo <code>cartao</code> de todos os documentos de <code>clientes</code>.</p>
+<pre class="script" data-file="mongosh">db.clientes.insertMany([
+  { nome: "Ana", cidade: "São Paulo", cartao: "4111 1111 1111 1111" },
+  { nome: "Bruno", cidade: "Rio de Janeiro", cartao: "5555 5555 5555 4444" }
+])
+db.clientes.updateMany({}, { $set: { cartao: "" } })</pre>
+<pre class="solucao" data-file="mongosh">db.clientes.insertMany([
+  { nome: "Ana", cidade: "São Paulo", cartao: "4111 1111 1111 1111" },
+  { nome: "Bruno", cidade: "Rio de Janeiro", cartao: "5555 5555 5555 4444" }
+])
+db.clientes.updateMany({}, { $unset: { cartao: "" } })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Depois de ligar <code>--tlsMode requireTLS</code>, o que acontece com um cliente que não passa <code>--tls</code>?</p><label><input type="radio" name="q1"> conecta normalmente, porque a senha está certa</label><label><input type="radio" name="q1"> recebe <code>Authentication failed.</code></label><label><input type="radio" name="q1"> a conexão é fechada durante o aperto de mão</label><label><input type="radio" name="q1"> o servidor cai</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. O cliente vê <code>self-signed certificate in certificate chain</code>. Qual é a correção?</p><label><input type="radio" name="q2"> desligar o TLS no servidor</label><label><input type="radio" name="q2"> usar <code>--tlsAllowInvalidCertificates</code></label><label><input type="radio" name="q2"> apontar o cliente para a CA que assinou o certificado</label><label><input type="radio" name="q2"> trocar a senha do usuário</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual é a diferença entre TLS e autenticação?</p><label><input type="radio" name="q3"> TLS cifra a conversa; autenticação decide quem entra</label><label><input type="radio" name="q3"> TLS decide quem entra; autenticação cifra</label><label><input type="radio" name="q3"> são a mesma coisa, com nomes diferentes</label><label><input type="radio" name="q3"> TLS substitui o firewall</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">mongosh --tls <input data-answer="--tlsCAFile"> /home/ana/mongo-tls/ca.pem "mongodb://127.0.0.1:27017/"</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>A TLS cifra a conversa entre cliente e servidor. Ela <strong>não</strong> substitui autenticação, firewall nem permissões — são camadas diferentes.</li>
+  <li>Um certificado diz “esta chave pública é deste nome, e a CA garante”. A CA é o que o cliente instala para poder verificar.</li>
+  <li>No MongoDB, chave e certificado do servidor vão no <strong>mesmo arquivo</strong> <code>.pem</code>, na ordem chave e depois certificado.</li>
+  <li><code>--tlsMode requireTLS</code> só aceita conexão cifrada; <code>allowTLS</code> existe para migração e deixa a porta aberta para quem não cifra.</li>
+  <li><code>--tlsCAFile</code> no servidor já exige certificado de cliente; para usar só senha, acrescente <code>--tlsAllowConnectionsWithoutCertificates</code>.</li>
+  <li>Do lado do cliente: <code>tls=true</code> e <code>tlsCAFile=…</code> na string, ou <code>--tls --tlsCAFile</code> no <code>mongosh</code>.</li>
+  <li><code>Verify return code: 0 (ok)</code> no <code>openssl s_client</code> prova que a TLS está de pé, independentemente do driver.</li>
+  <li>Os três erros clássicos: conexão fechada (cliente sem TLS), <em>self-signed certificate</em> (cliente sem CA) e <em>hostname mismatch</em> (nome fora do SAN).</li>
+  <li>Chave privada com permissão <code>600</code>, pasta <code>700</code>. Quem lê a chave se passa pelo servidor.</li>
+  <li>Certificado vence: anote <code>notAfter</code>, monitore e escreva o procedimento de renovação antes de precisar dele.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
