@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Read Concern no MongoDB — até onde a leitura é confiável | Guia MongoDB</title>
+<meta name="description" content="Read concern do MongoDB do zero: local, available, majority, linearizable e snapshot, com saídas reais, o erro de nível inválido e o que cada nível garante na prática.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Read Concern</span></h1>
+
+<p class="intro">A <strong>Ana</strong> abre o relatório de vendas e vê 12 pedidos. Cinco minutos depois, atualiza a página e vê 11. Ninguém apagou nada: uma máquina do grupo caiu, outra assumiu, e a primeira leitura veio de um servidor que tinha uma cópia <em>que nunca chegou a ser confirmada pela maioria</em> — e foi descartada na troca. Esse tipo de susto tem nome e solução. O <strong>read concern</strong> ("preocupação de leitura") é você dizendo ao banco <strong>qual nível de confiabilidade aceita</strong> ao ler. Nesta aula você vê os cinco níveis, o que cada um garante, quanto custa, e o erro real de quem digita o nome errado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que "ler" também é uma decisão de confiança, e não só de velocidade.</li>
+  <li>A anatomia de <code>{ readConcern: { level: … } }</code> e onde ele pode ser definido.</li>
+  <li><code>"local"</code>: o padrão do servidor, rápido e sem garantia de sobrevivência.</li>
+  <li><code>"available"</code>: o nível mais frouxo, pensado para cluster sharded.</li>
+  <li><code>"majority"</code>: ler só o que a maioria confirmou — e o preço em latência.</li>
+  <li><code>"linearizable"</code>: a leitura mais forte e mais lenta do MongoDB.</li>
+  <li><code>"snapshot"</code>: uma foto consistente dos dados, base das transações.</li>
+  <li>A diferença entre <em>read concern</em> (o que você aceita) e <em>read preference</em> (de quem você lê).</li>
+  <li>Os três erros reais: nível inválido, standalone sem snapshot e transação com nível proibido.</li>
+  <li>Como escolher por tipo de consulta, sem exagerar na garantia.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> na máquina fictícia da Ana (<code>ana@notebook</code>, fuso <code>America/Sao_Paulo</code>), no banco <code>loja</code>. Os exemplos que precisam de grupo usam o replica set de um nó; os que exigem servidor sozinho usam o <code>mongod</code> sem replica set. Onde a diferença só aparece com atraso de replicação, o texto diz isso com todas as letras — nada de inventar saída.</p>
+
+<hr>
+
+<h2>1. A ideia: o jornal de ontem e a manchete de agora</h2>
+
+<p>Numa banca de jornal há três coisas parecidas e diferentes: a edição de ontem (barata, pronta, desatualizada), a edição de hoje (a que todo mundo quer) e o texto que o repórter acabou de mandar para a redação e ainda vai ser revisado. Se você perguntar "quantos pedidos temos?", cada uma dessas fontes pode dar um número diferente — e nenhuma está "errada": elas estão em momentos diferentes da mesma verdade.</p>
+
+<p>Num banco com réplicas, acontece igual. O servidor primário tem a versão mais nova; os secundários podem estar um pouco atrás; e uma escrita recém-chegada pode ainda não ter sido copiada para a maioria. O read concern é a sua escolha de fonte: <em>"me dê o que está na máquina agora"</em> (<code>local</code>), <em>"me dê só o que a maioria já confirmou"</em> (<code>majority</code>) ou <em>"me dê tudo o que é definitivo, mesmo que eu espere"</em> (<code>linearizable</code>).</p>
+
+<p>O ponto que confunde: <strong>read concern não é read preference</strong>. O <em>concern</em> é o nível de garantia (o que você aceita); a <em>preference</em> é de quem você lê (primário, secundário, o mais próximo). Você pode ler do secundário com garantia de maioria, e pode ler do primário sem garantia nenhuma. São dois botões separados — e é comum ver gente mexendo num achando que mexeu no outro.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na banca</th><th>No MongoDB</th></tr>
+<tr><td>A edição de ontem, na pilha</td><td><code>local</code>: o que a máquina tem</td></tr>
+<tr><td>A edição de hoje, conferida pela redação</td><td><code>majority</code>: o que a maioria confirmou</td></tr>
+<tr><td>O texto final, revisado e publicado</td><td><code>linearizable</code>: tudo o que é definitivo</td></tr>
+<tr><td>A foto da página às 10h30</td><td><code>snapshot</code>: um instante consistente</td></tr>
+<tr><td>Pegar o exemplar na banca mais próxima</td><td><em>read preference</em>: de quem ler</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Por que isso importa para quem está começando</strong>
+<p>Em servidor sozinho, read concern quase não muda nada: não existe "maioria" para esperar. É num replica set (ou no Atlas, que já é um) que a escolha aparece. Se você ainda não montou um grupo, leia esta aula como preparação — e volte a ela no dia em que o banco tiver réplicas.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do <code>readConcern</code></h2>
+
+<p>O read concern vai num objeto com um campo só, o <code>level</code>, e pode ser passado de várias formas. A mais explícita é nas opções do comando:</p>
+
+<pre class="file" data-file="mongosh">db.produtos.findOne({ _id: 1 }, {}, { readConcern: { level: "majority" } })</pre>
+
+<dl class="anatomy">
+  <dt>readConcern</dt><dd>o <strong>nome da opção</strong>. Vai no terceiro argumento do <code>findOne()</code> (o segundo é a projeção) ou no segundo do <code>find()</code> quando você não usa projeção. Também é aceito em <code>aggregate()</code>, <code>countDocuments()</code> e no começo de uma transação.</dd>
+  <dt>{ }</dt><dd>o <strong>objeto de configuração</strong>. Hoje ele tem um campo principal; o formato de objeto existe para permitir opções futuras sem quebrar o seu código.</dd>
+  <dt>level</dt><dd>o <strong>nível</strong> propriamente dito. Aceita os textos <code>"local"</code>, <code>"available"</code>, <code>"majority"</code>, <code>"linearizable"</code> e <code>"snapshot"</code>. Qualquer outro texto é recusado na hora (seção 9).</dd>
+  <dt>"majority"</dt><dd>o valor, <strong>entre aspas duplas</strong> e em inglês. Não existe tradução: <code>"maioria"</code> é erro.</dd>
+</dl>
+
+<p>Há um jeito mais curto no <code>mongosh</code>: o método <code>.readConcern()</code> no cursor. Ele vale para aquela consulta e não muda a sessão:</p>
+
+<pre class="term">loja> db.produtos.find().readConcern("majority").toArray().length
+3
+loja> db.produtos.aggregate([{ $match: { categoria: "casa" } }], { readConcern: { level: "majority" } }).toArray()
+[
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  },
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa'
+  }
+]
+</pre>
+
+<p>O <code>.toArray()</code> aparece porque o <code>find()</code> devolve um cursor, e o <code>length</code> precisa de uma lista de verdade (aula <a href="pretty.html">pretty() e o Cursor</a>). Já o <code>aggregate()</code> recebe o read concern no segundo argumento, como opção. O resultado é o mesmo dos produtos de casa: dois documentos.</p>
+
+<hr>
+
+<h2>3. <code>"local"</code>: o padrão, e o que ele não promete</h2>
+
+<p><code>"local"</code> significa "me dê o que este servidor tem agora". Não há espera, não há confirmação de maioria, não há coordenação com as réplicas. É o nível mais rápido e o padrão do MongoDB — dá para conferir no próprio servidor:</p>
+
+<pre class="file" data-file="mongosh">db.adminCommand({ getDefaultRWConcern: 1 })</pre>
+
+<pre class="term">loja> db.adminCommand({ getDefaultRWConcern: 1 })
+{
+  defaultReadConcern: { level: 'local' },
+  defaultWriteConcern: { w: 'majority', wtimeout: 0 },
+  defaultWriteConcernSource: 'implicit',
+  defaultReadConcernSource: 'implicit',
+  localUpdateWallClockTime: ISODate('2026-11-25T23:20:21.830Z'),
+  ok: 1,
+  '$clusterTime': {
+    clusterTime: Timestamp({ t: 1795648820, i: 57 }),
+    signature: {
+      hash: Binary.createFromBase64('AAAAAAAAAAAAAAAAAAAAAAAAAAA=', 0),
+      keyId: Long('0')
+    }
+  },
+  operationTime: Timestamp({ t: 1795648820, i: 57 })
+}
+</pre>
+
+<p>Veja como os dois padrões não combinam: <strong>escrita</strong> exige <code>majority</code> e <strong>leitura</strong> aceita <code>local</code>. Por que? Porque a escrita precisa ser durável, e a leitura precisa ser rápida. O efeito colateral é o susto da Ana: uma escrita confirmada pela maioria está garantida, mas uma leitura <code>local</code> pode pegar uma versão que ainda não foi confirmada — e que, numa troca de primário, pode ser descartada.</p>
+
+<p>Quando isso acontece de verdade? Em três situações: logo depois de uma escrita (a réplica ainda não recebeu), durante uma eleição (o primário mudou e o novo pode estar atrás) e em leitura de secundário com atraso. Em operação normal e calma, <code>local</code> e <code>majority</code> devolvem o mesmo. É por isso que a diferença é invisível até o dia em que ela é tudo.</p>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\s*\{\s*status out:1">
+<p class="try-task"><strong>Missão:</strong> o relatório da Ana tem de mostrar quantos pedidos ainda estão <code>pendente</code> (o número confiável é 1). O código abaixo conta todos os pedidos: acrescente o filtro e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.countDocuments({ status: "pendente" })</pre>
+</div>
+
+<hr>
+
+<h2>4. <code>"available"</code>: o mais frouxo (e o menos usado)</h2>
+
+<p><code>"available"</code> existe para um caso específico: cluster sharded (dados divididos entre vários servidores). Ele responde com o que o fragmento tem, <strong>sem</strong> nenhuma garantia de que aquilo seja a versão final. É o nível mais rápido de todos e o único que não se importa com o que a maioria confirmou.</p>
+
+<p>Na prática, você vai encontrá-lo em dois lugares: em consultas de diagnóstico, onde "o dado que está lá agora" já serve, e em migrações de dados, onde ler rápido importa mais do que ler o definitivo. Em replica set comum, <code>"available"</code> não é aceito com o mesmo significado do sharding — no nosso laboratório ele foi aceito e devolveu os três produtos, o que só mostra que não atrapalha; não é uma recomendação.</p>
+
+<p>O custo de usar <code>"available"</code> é o risco de <strong>ler algo que nunca existiu de verdade</strong> para o resto do sistema: um documento de uma transação de sharding que foi abortada, por exemplo. A regra prática é simples: se a resposta vai para uma pessoa ou para um cálculo de dinheiro, não use <code>"available"</code>.</p>
+
+<hr>
+
+<h2>5. <code>"majority"</code>: a leitura que sobrevive à queda</h2>
+
+<p>Aqui está o nível que resolve o problema da Ana. <code>"majority"</code> garante que você só verá dados <strong>reconhecidos pela maioria</strong> dos membros do replica set — exatamente o mesmo critério do write concern de maioria. Se a escrita foi confirmada pela maioria, a leitura de maioria a vê; e se ela não foi, você não a vê (em vez de vê-la e perdê-la depois).</p>
+
+<pre class="file" data-file="mongosh">db.getMongo().setReadConcern("majority")
+db.produtos.countDocuments()</pre>
+
+<pre class="term">loja> db.getMongo().setReadConcern("majority")
+loja> db.getMongo().getReadConcern()
+majority
+loja> db.produtos.countDocuments()
+3
+</pre>
+
+<p>Repare que o <code>setReadConcern()</code> muda o padrão <strong>daquela sessão</strong> do <code>mongosh</code>: tudo o que você rodar depois dele já sai com maioria. É o jeito mais rápido de experimentar sem repetir opção em cada comando. E o número não mudou (3) — em operação calma, os níveis concordam. O que muda é a garantia nos bastidores.</p>
+
+<p>O <strong>custo</strong> do <code>majority</code> é a espera. Se o primário tem escritas que ainda não foram confirmadas pela maioria, a leitura pode ficar <em>bloqueada</em> até que elas sejam (ou até que o servidor decida que não serão). Num sistema calmo, é microssegundos; num pico de escritas, pode virar milissegundos — e num cenário de réplica lenta, pode virar um segundo. Por isso a escolha é por consulta: relatório de fechamento, saldo, lista de pedidos → <code>majority</code>. Contador de visitas, sugestão de produto, log → <code>local</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Leitura</th><th>Nível recomendado</th><th>Por quê</th></tr>
+<tr><td>saldo e extrato</td><td><code>majority</code></td><td>número que não pode "voltar atrás"</td></tr>
+<tr><td>fechamento do dia</td><td><code>majority</code></td><td>relatório tem de bater com o que ficou gravado</td></tr>
+<tr><td>lista de produtos na vitrine</td><td><code>local</code></td><td>atraso de milissegundos não muda nada</td></tr>
+<tr><td>contador de visitas</td><td><code>local</code></td><td>precisão não é o objetivo</td></tr>
+<tr><td>diagnóstico e migração</td><td><code>available</code></td><td>velocidade acima de garantia</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. <code>"linearizable"</code>: a leitura mais forte</h2>
+
+<p><code>"linearizable"</code> é o nível máximo. Ele faz o que o <code>majority</code> faz e mais uma coisa: espera que <strong>todas as escritas em andamento</strong> que já foram reconhecidas terminem antes de responder. O resultado é a garantia de que a sua leitura enxerga tudo o que já foi confirmado por qualquer cliente, em qualquer lugar — como se houvesse uma única máquina no mundo.</p>
+
+<pre class="file" data-file="mongosh">db.produtos.find().readConcern("linearizable").toArray().length</pre>
+
+<pre class="term">loja> db.produtos.find().readConcern("linearizable").toArray().length
+3
+</pre>
+
+<p>O número é o mesmo; a garantia não. E o custo também não: <code>linearizable</code> só pode ser usado lendo do <strong>primário</strong> e é o nível mais lento de todos, porque cada leitura espera a confirmação de tudo o que estava em voo. Use em casos pontuais e críticos: verificar se o pagamento foi registrado antes de mostrar "pago", confirmar que a transferência saiu antes de liberar o saque. Nunca em listagem de tela.</p>
+
+<hr>
+
+<h2>7. <code>"snapshot"</code>: a foto consistente</h2>
+
+<p><code>"snapshot"</code> devolve os dados como eles estavam num instante único e consistente. É o nível usado por dentro das <strong>transações</strong> (aula <a href="transacoes.html">Transações</a>), e desde o MongoDB 5.0 também pode ser usado em leituras comuns, desde que o servidor seja um replica set.</p>
+
+<pre class="file" data-file="mongosh">db.produtos.find().readConcern("snapshot").toArray().length</pre>
+
+<pre class="term">loja> db.produtos.find().readConcern("snapshot").toArray().length
+3
+loja> db.produtos.find().readConcern("available").toArray().length
+3
+</pre>
+
+<p>Por que alguém usaria <code>snapshot</code> fora de uma transação? Porque ele permite ler <strong>várias coleções no mesmo instante lógico</strong> e comparar maçãs com maçãs: pedidos e produtos no mesmo retrato, sem que uma escrita no meio da leitura mude um dos lados. É a escolha de quem vai gerar um relatório com várias consultas encadeadas e precisa que todas vejam o mesmo mundo.</p>
+
+<p>O preço: <code>snapshot</code> ocupa recursos do servidor para manter a versão antiga dos documentos enquanto você lê (a "foto") e é recusado em servidor que não seja replica set — a mensagem real está na seção 9.</p>
+
+<hr>
+
+<h2>8. Onde definir o read concern (e a diferença para read preference)</h2>
+
+<p>Como o write concern, o read concern pode ser definido em quatro camadas, com a mais específica ganhando:</p>
+
+<pre class="file" data-file="formas.js">// 1) na operação (vale só para ela)
+db.pedidos.find({}, {}, { readConcern: { level: "majority" } })
+
+// 2) no cursor (encadeado, vale para esta consulta)
+db.pedidos.find({}).readConcern("majority")
+
+// 3) na sessão do mongosh (vale para tudo o que vier depois)
+db.getMongo().setReadConcern("majority")
+
+// 4) no servidor (padrão para todos os clientes)
+db.adminCommand({ setDefaultRWConcern: 1, defaultReadConcern: { level: "majority" } })</pre>
+
+<p>Agora a distinção que evita meses de confusão:</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Read concern</th><th>Read preference</th></tr>
+<tr><td>Responde</td><td>"que nível de verdade eu aceito?"</td><td>"de qual servidor eu leio?"</td></tr>
+<tr><td>Valores</td><td><code>local</code>, <code>available</code>, <code>majority</code>, <code>linearizable</code>, <code>snapshot</code></td><td><code>primary</code>, <code>primaryPreferred</code>, <code>secondary</code>, <code>nearest</code>…</td></tr>
+<tr><td>Efeito</td><td>garantia sobre o dado lido</td><td>distribuição de carga e latência</td></tr>
+<tr><td>Onde se define</td><td>operação, cursor, sessão, transação</td><td>operação, cursor (<code>readPref</code>), string de conexão</td></tr>
+</table>
+</div>
+
+<p>Você pode combinar: <code>db.produtos.find().readPref("secondary").readConcern("majority")</code> lê de um secundário, exigindo que ele tenha dados confirmados pela maioria. E pode errar feio na combinação: <code>linearizable</code> com <code>secondary</code> é proibido pelo servidor, porque a garantia máxima exige o primário.</p>
+
+<div class="trymongosh" data-goal="outre:\[\s*\{ cliente: 'Ana' \},\s*\{ cliente: 'Bruno' \}\s*\]">
+<p class="try-task"><strong>Missão:</strong> o relatório só precisa do <strong>nome do cliente</strong> de cada pedido — sem <code>_id</code>, sem itens. O código abaixo ainda mostra o <code>_id</code>: ajuste a projeção e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.find({}, { cliente: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.find({}, { cliente: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — o nível escrito errado</strong>
+<p>Você digita <code>"banana"</code> (ou <code>"maioria"</code>, ou <code>"majoritario"</code>) e o servidor recusa na hora, antes de ler qualquer coisa:</p>
+<pre class="file" data-file="mongosh">db.produtos.find().readConcern("banana").toArray()</pre>
+<pre class="out">MongoServerError: Enumeration value 'banana' for field 'readConcern.level' is not a valid value.</pre>
+<p>"Enumeration value … is not a valid value" = "o valor … não é válido para este campo de lista". Os cinco válidos são <code>local</code>, <code>available</code>, <code>majority</code>, <code>linearizable</code> e <code>snapshot</code>. Note que o erro é do <strong>servidor</strong> (MongoServerError), não do <code>mongosh</code>: ele mandou o pedido e recebeu a recusa.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — snapshot num servidor sozinho</strong>
+<p><code>snapshot</code> e <code>linearizable</code> precisam de réplicas para existir: sem grupo, não há "maioria" nem "instante confirmado". No <code>mongod</code> sem replica set:</p>
+<pre class="file" data-file="mongosh">db.produtos.find().readConcern("snapshot").toArray().length</pre>
+<pre class="out">MongoServerError: node needs to be a replica set member to use readConcern: snapshot</pre>
+<p>"node needs to be a replica set member to use readConcern: snapshot" = "o nó precisa ser membro de um replica set para usar o readConcern snapshot". Com <code>linearizable</code>, a mensagem é ainda mais curta: <code>node needs to be a replica set member to use read concern</code>. Conserto: iniciar o servidor com <code>--replSet</code> e rodar <code>rs.initiate()</code> (aula <a href="replica-set.html">Replica Set</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — nível proibido dentro de transação</strong>
+<p>Numa transação, só valem três níveis. Tentar <code>available</code> ou <code>linearizable</code> no começo da transação é recusado:</p>
+<pre class="file" data-file="transacao-rc.js">const s = db.getMongo().startSession();
+s.startTransaction({ readConcern: { level: "linearizable" } });
+printjson(s.getDatabase("loja").produtos.findOne({ _id: 1 }));
+s.abortTransaction();</pre>
+<pre class="out">MongoServerError: The readConcern level must be either 'local' (default), 'majority' or 'snapshot' in order to run in a transaction</pre>
+<p>"The readConcern level must be either 'local' (default), 'majority' or 'snapshot' in order to run in a transaction" = "o nível de read concern tem de ser local, majority ou snapshot para rodar numa transação". Faz sentido: uma transação é, por definição, uma leitura consistente; <code>available</code> destrói a consistência e <code>linearizable</code> não cabe no modelo. Use <code>snapshot</code> (o padrão efetivo) ou <code>majority</code>.</p>
+</div>
+
+<hr>
+
+<h2>10. Escolhendo sem exagerar</h2>
+
+<p>O erro mais comum de quem aprende read concern é querer <code>majority</code> em tudo "para garantir". Isso funciona, e custa latência em cada consulta — inclusive nas que não precisam. A pergunta certa é: <em>se este número estiver 200 ms atrasado, alguém perde dinheiro?</em></p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Nível</th><th>Garante</th><th>Não garante</th><th>Custo</th></tr>
+<tr><td><code>local</code></td><td>o dado que o nó tem agora</td><td>que ele sobreviva a uma troca de primário</td><td>praticamente zero</td></tr>
+<tr><td><code>available</code></td><td>resposta rápida do fragmento</td><td>consistência (pode ler dado que será descartado)</td><td>zero, mas com risco alto</td></tr>
+<tr><td><code>majority</code></td><td>dado confirmado pela maioria</td><td>que você veja a última escrita de outro cliente</td><td>pode esperar a confirmação</td></tr>
+<tr><td><code>linearizable</code></td><td>tudo o que já foi confirmado, em qualquer lugar</td><td>nada relevante</td><td>o mais lento; só no primário</td></tr>
+<tr><td><code>snapshot</code></td><td>um instante consistente para várias leituras</td><td>que o dado seja o mais novo</td><td>recursos para manter a foto</td></tr>
+</table>
+</div>
+
+<p>Para a lojinha da Ana, o resumo honesto: deixe o padrão <code>local</code> na vitrine, use <code>majority</code> no fechamento e no extrato, use <code>linearizable</code> só na confirmação de pagamento e deixe as transações com <code>snapshot</code>. Nada além disso é necessário — e cada nível a mais é latência que você paga sem ver.</p>
+
+<div class="trymongosh" data-goal="cmd:findOne\(\s*\{\s*vip:\s*true outre:nome: 'Ana'">
+<p class="try-task"><strong>Missão:</strong> a Ana quer abrir direto a ficha do cliente <code>vip</code> (só existe um). O código abaixo busca pelo <code>_id</code>: troque para um <code>findOne()</code> filtrando <code>vip: true</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.findOne({ _id: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.findOne({ vip: true })</pre>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Nível</th><th>Quando usar</th><th>Observação</th></tr>
+<tr><td><code>"local"</code></td><td>padrão; leitura rápida</td><td>pode devolver dado que será descartado numa eleição</td></tr>
+<tr><td><code>"available"</code></td><td>cluster sharded, diagnóstico</td><td>o mais fraco; evite para decisão de negócio</td></tr>
+<tr><td><code>"majority"</code></td><td>dinheiro, relatório, saldo</td><td>espera a confirmação da maioria</td></tr>
+<tr><td><code>"linearizable"</code></td><td>confirmar escrita crítica</td><td>só primário; o mais lento</td></tr>
+<tr><td><code>"snapshot"</code></td><td>várias leituras no mesmo instante</td><td>exige replica set; base das transações</td></tr>
+<tr><td><code>.readConcern("…")</code></td><td>definir no cursor</td><td>vale só para aquela consulta</td></tr>
+<tr><td><code>db.getMongo().setReadConcern(…)</code></td><td>definir na sessão</td><td>vale para tudo depois, no <code>mongosh</code></td></tr>
+<tr><td><code>getDefaultRWConcern</code></td><td>ver o padrão do servidor</td><td>mostra leitura e escrita juntas</td></tr>
+<tr><td><code>.readPref("secondary")</code></td><td>ler de outro nó</td><td>é outra opção, não é read concern</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual é o read concern padrão de um servidor MongoDB?</p><label><input type="radio" name="q1"> <code>"majority"</code></label><label><input type="radio" name="q1"> <code>"linearizable"</code></label><label><input type="radio" name="q1"> <code>"local"</code></label><label><input type="radio" name="q1"> <code>"snapshot"</code></label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Para que serve o <code>"majority"</code> na leitura?</p><label><input type="radio" name="q2"> para ler mais rápido</label><label><input type="radio" name="q2"> para só enxergar dados confirmados pela maioria, que sobrevivem a uma troca de primário</label><label><input type="radio" name="q2"> para ler do secundário mais próximo</label><label><input type="radio" name="q2"> para travar as escritas durante a leitura</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual nível só pode ser usado lendo do primário e é o mais lento?</p><label><input type="radio" name="q3"> <code>"linearizable"</code></label><label><input type="radio" name="q3"> <code>"local"</code></label><label><input type="radio" name="q3"> <code>"available"</code></label><label><input type="radio" name="q3"> <code>"snapshot"</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos.find({}).readConcern("<input data-answer="majority">")</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Read concern é o <strong>nível de garantia</strong> que você aceita na leitura; read preference é <strong>de quem</strong> você lê — são botões diferentes.</li>
+  <li>O padrão é <code>"local"</code> (mostrado pelo <code>getDefaultRWConcern</code>), enquanto a escrita padrão vem como <code>majority</code>.</li>
+  <li><code>"local"</code> é rápido e pode devolver dado que será descartado numa eleição; <code>"majority"</code> só mostra o que a maioria confirmou.</li>
+  <li><code>"available"</code> é o mais fraco, pensado para cluster sharded e diagnóstico.</li>
+  <li><code>"linearizable"</code> é o mais forte: espera as escritas em andamento e exige o primário.</li>
+  <li><code>"snapshot"</code> dá um instante consistente para várias leituras e é a base das transações; exige replica set.</li>
+  <li>Dá para definir na operação, no cursor (<code>.readConcern()</code>), na sessão e no servidor.</li>
+  <li>Nível inválido dá <code>Enumeration value … is not a valid value</code>; <code>snapshot</code> em servidor sozinho dá <code>node needs to be a replica set member…</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

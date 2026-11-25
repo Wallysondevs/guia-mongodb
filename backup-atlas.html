@@ -70,7 +70,7 @@
 
 <p>Quando você cria um cluster no Atlas, não recebe "um servidor": recebe um grupo de três servidores que mantêm a mesma cópia dos dados e elegem um deles como <strong>primário</strong> — quem aceita escrita. Os outros dois são <strong>secundários</strong>; se o primário cair, um deles assume em segundos. Esse arranjo se chama <em>replica set</em> (aula <a href="replica-set.html">Replica Set</a>) e é o motivo de o backup do Atlas ser tão poderoso: com réplicas, dá para tirar uma foto <strong>sem parar</strong> o banco.</p>
 
-<p>Você pode confirmar isso do seu lado, no <code>mongosh</code>, com o comando <code>rs.status()</code>. A saída abaixo é de um replica set de um nó só (o do notebook da Ana), reduzida aos campos que importam com um pequeno script — no Atlas você veria três membros, mas a ideia é idêntica:</p>
+<p>Você pode confirmar isso do seu lado, no <code>mongosh</code>, com o comando <code>rs.status()</code>. A saída abaixo é de um replica set de um nó só, que a Ana subiu na porta <code>27018</code> para estudar (o <code>mongod</code> do dia a dia, na 27017, roda sozinho, sem réplicas). O resultado foi reduzido aos campos que importam com um pequeno script — no Atlas você veria três membros, mas a ideia é a mesma:</p>
 
 <pre class="file" data-file="mongosh">var s = rs.status()
 ({ set: s.set, myState: s.myState, members: s.members.map(m =&gt; ({ name: m.name, stateStr: m.stateStr })) })</pre>
@@ -235,9 +235,11 @@ loja> ({ primeiro: o.find().sort({ $natural: 1 }).limit(1).next().ts,
 <p>Para conferir que o arquivo presta, restaure num banco local com outro nome — o ensaio da aula <a href="mongorestore.html">mongorestore</a>:</p>
 
 <pre class="term">$ mongorestore --uri="mongodb://127.0.0.1:27017" --nsFrom='loja.*' --nsTo='loja_teste.*' bk-auth
-2026-11-25T20:06:36.438-0300	preparing collections to restore from
-… (as linhas de metadados e restauração) …
-2026-11-25T20:06:36.539-0300	8 document(s) restored successfully. 0 document(s) failed to restore.
+2026-11-25T20:29:33.925-0300	preparing collections to restore from
+2026-11-25T20:29:33.925-0300	don't know what to do with file "bk-auth/loja/prelude.json", skipping...
+2026-11-25T20:29:33.926-0300	reading metadata for loja_teste.pedidos from bk-auth/loja/pedidos.metadata.json
+… (as linhas de restauração de cada coleção) …
+2026-11-25T20:29:33.959-0300	8 document(s) restored successfully. 0 document(s) failed to restore.
 </pre>
 
 <div class="trymongosh" data-goal="outre:unique: true">

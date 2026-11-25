@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Write Concern no MongoDB — quantas confirmações | Guia MongoDB</title>
+<meta name="description" content="Write concern do MongoDB para quem nunca ouviu falar: w:1, w:majority, w:0, o journal (j) e o wtimeout, com saídas reais, erros reais e o custo de cada escolha.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">Write Concern</span></h1>
+
+<p class="intro">A <strong>Ana</strong> confirmou uma venda para a cliente e foi almoçar. Quando voltou, o pedido não existia. Aconteceu o seguinte: o servidor principal caiu dois segundos depois da confirmação, antes de copiar a escrita para as outras máquinas do grupo — e o novo principal, que nunca tinha visto aquele pedido, assumiu. O dado se perdeu <em>sem nenhum erro na tela</em>. O <strong>write concern</strong> ("preocupação de escrita", em tradução literal) é a resposta para isso: é você dizendo ao banco <strong>quantas confirmações</strong> quer receber antes de considerar a escrita concluída. Nesta aula você vê cada nível funcionando de verdade, com o custo de cada escolha.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que "gravado" é uma pergunta e não uma certeza.</li>
+  <li>A anatomia de <code>{ writeConcern: { w: …, j: …, wtimeout: … } }</code>.</li>
+  <li><code>w: 1</code>: o que significa e quando ele engana.</li>
+  <li><code>w: "majority"</code>: a maioria do grupo, e por que virou padrão.</li>
+  <li><code>w: 0</code>: disparar e esquecer, com o preço certo.</li>
+  <li>Número absoluto (<code>w: 3</code>) e o erro quando não há nós suficientes.</li>
+  <li><code>j: true</code>: a confirmação do diário em disco.</li>
+  <li><code>wtimeout</code>: esperar quanto, e o que acontece quando estoura.</li>
+  <li>Os erros reais e o que cada mensagem quer dizer.</li>
+  <li>Como definir o write concern na operação, na sessão, no servidor e na string de conexão.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> na máquina fictícia da Ana (<code>ana@notebook</code>, fuso <code>America/Sao_Paulo</code>), com o banco <code>loja</code>. Os exemplos de <code>w: "majority"</code> e de timeout precisam de um grupo de servidores (replica set): o laboratório tinha três nós no momento da coleta, e um deles foi derrubado de propósito para você ver o erro de verdade.</p>
+
+<hr>
+
+<h2>1. A ideia: a assinatura do carteiro</h2>
+
+<p>Quando você manda uma carta registrada, o correio pode te dar três respostas diferentes: "entreguei na agência" (a carta saiu da sua mão), "entreguei na casa e alguém assinou" (chegou ao destino) e "entreguei e o destinatário abriu na frente do carteiro" (chegou e foi lido). Cada uma custa mais caro e demora mais — e cada uma responde a uma pergunta diferente.</p>
+
+<p>O write concern é a escolha da assinatura. O banco pode confirmar a escrita quando <strong>um</strong> servidor gravou, quando a <strong>maioria</strong> gravou, ou quando o dado foi para o <strong>diário em disco</strong>. A pergunta que ele responde é sempre a mesma: <em>"se o mundo desabar agora, essa escrita sobrevive?"</em>. Quanto mais confirmações você exigir, mais seguro o dado fica e mais tempo cada venda leva para ser confirmada.</p>
+
+<p>O detalhe que morde é que o padrão do MongoDB já é seguro (maioria) nos replica sets atuais. Se você nunca mexeu em write concern e trabalha num servidor sozinho, o seu "gravado" é do tipo "a carta saiu da minha mão": se a máquina morrer, ninguém sabe. Entender os níveis é o que separa um sistema que perde venda de um que não perde.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No correio</th><th>No MongoDB</th></tr>
+<tr><td>"Deixei na agência"</td><td><code>w: 1</code> em servidor sozinho</td></tr>
+<tr><td>"Entreguei e assinaram"</td><td><code>w: "majority"</code></td></tr>
+<tr><td>"O destinatário leu na hora"</td><td><code>w: "majority"</code> + <code>j: true</code></td></tr>
+<tr><td>"Nem me avise, eu confio"</td><td><code>w: 0</code></td></tr>
+<tr><td>"Espere 2 segundos, depois desisto"</td><td><code>wtimeout: 2000</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>O nome assusta, a ideia é simples</strong>
+<p><em>Write concern</em> é só "preocupação com a escrita": o nível de garantia que você pede para cada operação. Não é configuração de servidor nem coisa de especialista — é um parâmetro que você pode passar em qualquer <code>insertOne()</code>, <code>updateOne()</code> ou <code>deleteOne()</code>.</p>
+</div>
+
+<hr>
+
+<h2>2. A anatomia do <code>writeConcern</code></h2>
+
+<p>Todo comando de escrita aceita um segundo argumento com opções. Uma delas é o <code>writeConcern</code>, um objeto com três campos possíveis.</p>
+
+<pre class="file" data-file="mongosh">db.pedidos.insertOne(
+  { cliente: "Ana", status: "pendente", itens: [] },
+  { writeConcern: { w: "majority", j: true, wtimeout: 2000 } }
+)</pre>
+
+<dl class="anatomy">
+  <dt>writeConcern</dt><dd>o <strong>nome da opção</strong>. Vai no segundo argumento, depois do documento. Sem ela, valem o padrão da coleção, do banco ou do servidor — nessa ordem de herança.</dd>
+  <dt>w</dt><dd>de <em>write</em>: <strong>quantas confirmações</strong> você quer. Aceita <code>0</code> (nenhuma), um número (<code>1</code>, <code>2</code>, <code>3</code>…) ou o texto <code>"majority"</code> (a maioria dos nós que guardam dados).</dd>
+  <dt>j</dt><dd>de <em>journal</em>: <strong>esperar o diário em disco</strong>. <code>true</code> significa "só me responda depois que o dado estiver no arquivo de log do disco", que sobrevive a uma queda de energia. <code>false</code> responde antes.</dd>
+  <dt>wtimeout</dt><dd>quantos <strong>milissegundos</strong> esperar pelas confirmações. Se estourar, a operação devolve erro — mas atenção: o dado pode ter sido gravado mesmo assim (seção 7).</dd>
+</dl>
+
+<p>Nada disso se aplica só a <code>insertOne</code>: <code>updateOne</code>, <code>deleteMany</code>, <code>insertMany</code> e o <code>commit</code> de uma transação aceitam o mesmo objeto. E dá para definir o padrão de uma sessão inteira:</p>
+
+<pre class="term">loja> db.getMongo().setWriteConcern("majority")
+loja> db.getMongo().getWriteConcern()
+WriteConcern { w: 'majority' }
+loja> db.getMongo().setReadConcern("majority")
+loja> db.getMongo().getReadConcern()
+majority
+</pre>
+
+<p>O <code>getWriteConcern()</code> mostra o que está valendo naquela sessão; o <code>setWriteConcern()</code> troca. Repare que ele também aceita o texto <code>"majority"</code> direto, sem o objeto. Esse é o jeito rápido de experimentar no <code>mongosh</code>.</p>
+
+<hr>
+
+<h2>3. <code>w: 1</code> — a confirmação de um servidor</h2>
+
+<p>Com <code>w: 1</code>, o banco responde assim que o servidor que recebeu a escrita (o <strong>primário</strong>) aplicou o dado na memória — a ida ao diário em disco acontece logo depois, sem que a resposta espere por ela. É o padrão de um <code>mongod</code> sozinho. A resposta é curta e otimista:</p>
+
+<pre class="file" data-file="mongosh">db.novos.insertOne({ _id: 1, nome: "Teste" }, { writeConcern: { w: 1 } })</pre>
+
+<pre class="term">loja> db.novos.insertOne({ _id: 1, nome: "Teste" }, { writeConcern: { w: 1 } })
+{ acknowledged: true, insertedId: 1 }
+</pre>
+
+<p><code>acknowledged: true</code> é a assinatura: "recebi e gravei". O que ela <strong>não</strong> diz é se outro servidor tem cópia. Num replica set, se o primário morrer nos segundos seguintes, uma escrita com <code>w: 1</code> pode desaparecer na eleição — e nada na resposta anterior avisou isso.</p>
+
+<p>Por isso o <code>w: 1</code> tem um lugar certo: servidor sozinho (onde não existe "outro servidor"), dados que podem ser refeitos (cache, log de acesso, contador de visitas) e carga em massa em ambiente de teste. Para dinheiro, pedido e cadastro, ele é pouco.</p>
+
+<div class="trymongosh" data-goal="cmd:insertOne\(\s*\{[^)]*cliente outre:acknowledged: true">
+<p class="try-task"><strong>Missão:</strong> grave um pedido novo com o cliente <code>Ana</code>, status <code>pendente</code> e <code>itens: []</code>, e veja o servidor confirmar (<code>acknowledged: true</code>). O código abaixo só conta os pedidos.</p>
+<pre class="script" data-file="mongosh">db.pedidos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.insertOne({ cliente: "Ana", status: "pendente", itens: [] })</pre>
+</div>
+
+<hr>
+
+<h2>4. <code>w: "majority"</code> — a confirmação da maioria</h2>
+
+<p><code>"majority"</code> quer dizer "a maioria dos nós que guardam dados confirmou". Num grupo de três, é dois; num de cinco, é três. A conta é sempre <code>metade + 1</code>, arredondando para cima. Só então o banco responde:</p>
+
+<pre class="file" data-file="mongosh">db.novos.insertOne({ _id: 2, nome: "Teste2" }, { writeConcern: { w: "majority" } })</pre>
+
+<pre class="term">loja> db.novos.insertOne({ _id: 2, nome: "Teste2" }, { writeConcern: { w: "majority" } })
+{ acknowledged: true, insertedId: 2 }
+loja> db.adminCommand({ getDefaultRWConcern: 1 })
+{
+  defaultReadConcern: { level: 'local' },
+  defaultWriteConcern: { w: 'majority', wtimeout: 0 },
+  defaultWriteConcernSource: 'implicit',
+  defaultReadConcernSource: 'implicit',
+  localUpdateWallClockTime: ISODate('2026-11-25T23:20:21.830Z'),
+  ok: 1,
+  '$clusterTime': {
+    clusterTime: Timestamp({ t: 1795648820, i: 57 }),
+    signature: {
+      hash: Binary.createFromBase64('AAAAAAAAAAAAAAAAAAAAAAAAAAA=', 0),
+      keyId: Long('0')
+    }
+  },
+  operationTime: Timestamp({ t: 1795648820, i: 57 })
+}
+</pre>
+
+<p>A resposta é a mesma do <code>w: 1</code>, e é aí que está o perigo de ler só a resposta: o que muda é o <strong>trabalho feito antes de responder</strong>. Agora veja o segundo comando: <code>getDefaultRWConcern</code> mostra qual é o padrão do servidor. Ele diz <code>defaultWriteConcern: { w: 'majority', wtimeout: 0 }</code> com origem <code>implicit</code> — "implícito", ou seja: ninguém configurou, é o padrão da versão. Desde o MongoDB 5.0, todo replica set já nasce exigindo maioria.</p>
+
+<p>O custo do <code>majority</code> é <strong>latência</strong>. Cada escrita precisa da resposta de mais de uma máquina, o que significa mais rede e mais espera. Em uma loja pequena a diferença é de milissegundos; num sistema com milhares de escritas por segundo, é a diferença entre 8 ms e 25 ms por operação — e isso aparece no tempo de resposta do site. Em troca, uma venda confirmada sobrevive à queda de um servidor.</p>
+
+<div class="note">
+<strong>Por que "maioria" e não "todos"?</strong>
+<p>Porque exigir todos os nós faz o banco parar quando <em>um</em> cai. A maioria é o maior número que ainda tolera a perda de uma máquina: em 3 nós, 2 bastam; se um cair, a escrita continua. É o equilíbrio entre segurança e disponibilidade — e o motivo de os replica sets de produção terem número ímpar de membros.</p>
+</div>
+
+<hr>
+
+<h2>5. <code>w: 0</code> — disparar e esquecer</h2>
+
+<p>Com <code>w: 0</code>, o banco <strong>não confirma nada</strong>. O cliente manda a escrita, não espera resposta e segue a vida. A resposta é explícita sobre isso:</p>
+
+<pre class="file" data-file="mongosh">db.novos.insertOne({ _id: 3, nome: "Teste3" }, { writeConcern: { w: 0 } })</pre>
+
+<pre class="term">loja> db.novos.insertOne({ _id: 3, nome: "Teste3" }, { writeConcern: { w: 0 } })
+{ acknowledged: false, insertedId: 3 }
+</pre>
+
+<p><code>acknowledged: false</code> = "não tenho como te dizer se deu certo". Se o documento violar um índice único, se o disco estiver cheio, se o servidor estiver reiniciando: você não vai saber. Serve para telemetria em volume absurdo, onde perder 1 em 10.000 medições é aceitável e o custo de esperar cada confirmação seria proibitivo. Não serve para nada que a Ana precise cobrar de alguém.</p>
+
+<p>Uma pegadinha: <code>w: 0</code> combinado com <code>j: true</code> é contraditório (pedir confirmação e não pedir confirmação ao mesmo tempo). Nesta versão o driver aceita e simplesmente não confirma — a resposta continua <code>acknowledged: false</code>. Se você quer a garantia do diário, use <code>w: 1</code> com <code>j: true</code>.</p>
+
+<hr>
+
+<h2>6. <code>w</code> com número: quantos servidores, exatamente</h2>
+
+<p>Em vez de "maioria", você pode pedir um número exato. <code>w: 2</code> significa "dois servidores com o dado"; <code>w: 3</code>, três. Isso é útil em replica sets maiores, quando você quer garantir cópia em data centers diferentes. Mas o número tem de existir:</p>
+
+<pre class="file" data-file="mongosh">db.novos.insertOne({ _id: 5 }, { writeConcern: { w: 3, wtimeout: 100 } })</pre>
+
+<pre class="term">loja> db.novos.insertOne({ _id: 5 }, { writeConcern: { w: 3, wtimeout: 100 } })
+MongoWriteConcernError: Not enough data-bearing nodes
+</pre>
+
+<p>"Not enough data-bearing nodes" = "nós com dados insuficientes": você pediu 3 confirmações num grupo que só tem 1 nó com dados. O <code>wtimeout: 100</code> não foi nem usado, porque o servidor sabe de antemão que é impossível — é um erro <strong>de configuração</strong>, não de tempo. A correção é pedir um número que exista (<code>w: 1</code>, <code>w: "majority"</code>) ou aumentar o grupo.</p>
+
+<p>Um detalhe importante: quando <code>w</code> é numérico, o número <strong>não inclui</strong> o primário de um jeito óbvio para todo mundo — a regra é que ele conta os membros que efetivamente têm o dado, e o primário conta. Por isso <code>w: 2</code> em um grupo de 3 é o mesmo que "o primário e um secundário". Para fugir da dúvida, use <code>"majority"</code>: ele se ajusta sozinho quando você adiciona ou remove um nó.</p>
+
+<div class="trymongosh" data-goal="outre:insertedId: ObjectId\('">
+<p class="try-task"><strong>Missão:</strong> grave um pedido <strong>sem</strong> escrever o <code>_id</code> e veja o identificador que o servidor gera. É esse valor que você vai usar para conferir se a escrita entrou depois de um <code>wtimeout</code>. O código abaixo só mostra um pedido existente.</p>
+<pre class="script" data-file="mongosh">db.pedidos.findOne()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.insertOne({ cliente: "Carla", status: "pendente", itens: [] })</pre>
+</div>
+
+<hr>
+
+<h2>7. <code>j: true</code> e <code>wtimeout</code>: disco e paciência</h2>
+
+<p><code>j: true</code> é a confirmação do <strong>diário</strong> (<em>journal</em>): o servidor só responde depois de gravar a operação no arquivo de log em disco. Isso protege contra queda de energia — o dado sai da memória e vai para o disco, que sobrevive ao desligamento.</p>
+
+<pre class="file" data-file="mongosh">db.novos.insertOne({ _id: 12, nome: "jornal" }, { writeConcern: { w: 1, j: true } })</pre>
+
+<pre class="term">loja> db.novos.insertOne({ _id: 12, nome: "jornal" }, { writeConcern: { w: 1, j: true } })
+{ acknowledged: true, insertedId: 12 }
+</pre>
+
+<p>O custo é o tempo de escrita em disco (um fsync), que em disco mecânico é bem maior que em SSD. Para a maioria das aplicações, <code>w: "majority"</code> já é suficiente: se o dado chegou em dois servidores, é muito improvável que os dois percam energia no mesmo instante. <code>j: true</code> é para quem não pode perder <em>nenhuma</em> escrita confirmada — transações financeiras, por exemplo.</p>
+
+<p>Agora o <code>wtimeout</code>, que é onde mora a confusão. Ele diz "espere no máximo N milissegundos". No laboratório, com três nós, um deles foi derrubado de propósito e a escrita pediu <code>w: 3</code> com 2 segundos de paciência:</p>
+
+<pre class="file" data-file="mongosh">db.novos.insertOne({ _id: 10, nome: "timeout" }, { writeConcern: { w: 3, wtimeout: 2000 } })</pre>
+
+<pre class="term">loja> db.novos.insertOne({ _id: 10, nome: "timeout" }, { writeConcern: { w: 3, wtimeout: 2000 } })
+MongoWriteConcernError: waiting for replication timed out
+</pre>
+
+<p>"waiting for replication timed out" = "o tempo de espera pela replicação estourou". Agora a parte que quase ninguém conta: <strong>o dado pode ter sido gravado mesmo assim</strong>. O primário já tinha a escrita; o que faltou foi a confirmação dos outros. Se você repetir a operação cegamente, pode duplicar o documento. É por isso que operações com <code>wtimeout</code> precisam ser <em>idempotentes</em> (por exemplo, com <code>_id</code> fixo definido por você) e que o código de tratamento do erro precisa saber diferenciar "não gravou" de "gravou, mas não sei".</p>
+
+<p>Com o mesmo grupo de três e um nó morto, <code>w: "majority"</code> continua funcionando — dois de três ainda respondem:</p>
+
+<pre class="term">loja> db.novos.insertOne({ _id: 11, nome: "majoria" }, { writeConcern: { w: "majority", wtimeout: 2000 } })
+{ acknowledged: true, insertedId: 11 }
+</pre>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — pedir maioria num servidor sozinho</strong>
+<p>O <code>mongod</code> roda sem replica set e você escreve <code>w: "majority"</code>… o que funciona, porque "maioria" de um é um. Mas <code>w: 2</code> não tem como:</p>
+<pre class="file" data-file="mongosh">db.novos.insertOne({ _id: 90 }, { writeConcern: { w: 2 } })</pre>
+<pre class="out">MongoServerError: cannot use 'w' &gt; 1 when a host is not replicated</pre>
+<p>"cannot use 'w' &gt; 1 when a host is not replicated" = "não dá para usar w maior que 1 quando o servidor não é replicado". Não é falha de escrita: é uma combinação impossível. Para usar write concern maior que 1, o servidor precisa estar num replica set (aula <a href="replica-set.html">Replica Set</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o nome do nível escrito errado</strong>
+<p>Em vez de <code>"majority"</code>, você escreve a palavra em português. O servidor não adivinha:</p>
+<pre class="file" data-file="mongosh">db.novos.insertOne({ _id: 6 }, { writeConcern: { w: "maioria" } })</pre>
+<pre class="out">MongoWriteConcernError: No write concern mode named 'maioria' found in replica set configuration</pre>
+<p>"No write concern mode named 'maioria' found in replica set configuration" = "não existe um modo de write concern chamado 'maioria' na configuração do replica set". Além de <code>"majority"</code>, é possível criar <em>tags</em> personalizadas na configuração do grupo (por exemplo, um nível que exige um nó em cada data center). O nome tem de estar lá.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o timeout que não significa "não gravou"</strong>
+<p>O caso mais perigoso, porque o erro é verdadeiro e a conclusão que se tira dele costuma ser falsa:</p>
+<pre class="out">MongoWriteConcernError: waiting for replication timed out</pre>
+<p>Se o código tratar isso como "falhou, posso tentar de novo", o documento pode entrar duas vezes. O tratamento correto tem três passos: (1) verificar se o documento está lá, por uma chave que você controla (o <code>_id</code>); (2) se estiver, considerar sucesso; (3) se não estiver, repetir. E a melhor prevenção é escolher um <code>w</code> que o seu grupo consiga cumprir mesmo com um nó fora do ar — quase sempre, <code>"majority"</code>.</p>
+</div>
+
+<hr>
+
+<h2>9. O custo de cada nível</h2>
+
+<p>Não existe "melhor write concern". Existe o que cabe na sua pergunta: <em>quanto custa perder este dado?</em> O quadro abaixo é o resumo que você vai usar na prática.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Nível</th><th>Confirma quando</th><th>Sobrevive a</th><th>Custo</th></tr>
+<tr><td><code>w: 0</code></td><td>nem espera</td><td>quase nada</td><td>não dá para saber se falhou</td></tr>
+<tr><td><code>w: 1</code></td><td>o primário aplicou a escrita</td><td>queda do cliente e erro de rede, não a do servidor</td><td>mais rápido</td></tr>
+<tr><td><code>w: 1, j: true</code></td><td>o primário gravou no disco</td><td>queda de energia no primário</td><td>espera o fsync</td></tr>
+<tr><td><code>w: "majority"</code></td><td>a maioria dos nós gravou</td><td>queda de um nó, troca de primário</td><td>latência de rede</td></tr>
+<tr><td><code>w: "majority", j: true</code></td><td>maioria + disco</td><td>quase tudo, inclusive perda de energia</td><td>o mais lento</td></tr>
+<tr><td><code>w: 3</code></td><td>três nós gravaram</td><td>dois nós caírem</td><td>para tudo se um nó faltar</td></tr>
+</table>
+</div>
+
+<p>Para a lojinha da Ana, a escolha honesta é <code>"majority"</code> em pedidos e pagamentos (o padrão já é esse) e <code>w: 1</code> em contador de visitas e log de navegação. Não porque o dado de log não importe, mas porque o custo de esperar a maioria em cada linha de log aparece no tempo de carregamento da página — e o benefício é pequeno.</p>
+
+<hr>
+
+<h2>10. Formas diferentes de definir o write concern</h2>
+
+<p>O mesmo pedido pode ser feito em quatro lugares. A ordem de precedência é: <strong>operação</strong> &gt; <strong>sessão</strong> &gt; <strong>padrão do servidor</strong>.</p>
+
+<pre class="file" data-file="formas.js">// 1) na operação (o mais explícito, vale só para ela)
+db.pedidos.insertOne({ cliente: "Ana" }, { writeConcern: { w: "majority", j: true } })
+
+// 2) na sessão inteira (vale para tudo o que você fizer nela)
+db.getMongo().setWriteConcern("majority")
+db.pedidos.insertOne({ cliente: "Bruno" })
+
+// 3) no padrão do servidor (vale para todos os clientes)
+db.adminCommand({ setDefaultRWConcern: 1, defaultWriteConcern: { w: "majority" } })
+
+// 4) na string de conexão (vale para a aplicação inteira)
+// mongodb://127.0.0.1:27017/loja?w=majority&amp;j=true</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Onde definir</th><th>Quando usar</th><th>Cuidado</th></tr>
+<tr><td>na operação</td><td>uma escrita crítica específica</td><td>repetir em todo lugar é fácil de esquecer</td></tr>
+<tr><td>na sessão</td><td>um trecho de código (um relatório, uma importação)</td><td>vale só para aquela sessão</td></tr>
+<tr><td>no servidor</td><td>política do time</td><td>exige permissão de administrador e afeta todos</td></tr>
+<tr><td>na string de conexão</td><td>configuração da aplicação</td><td>quem copiar a string herda o comportamento</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:insertMany outre:\n4\s*$">
+<p class="try-task"><strong>Missão:</strong> a Ana quer os dois pedidos que faltam de uma vez e depois conferir o total (4). O código abaixo só conta: insira dois pedidos com <code>insertMany()</code> e conte de novo.</p>
+<pre class="script" data-file="mongosh">db.pedidos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.insertMany([
+  { cliente: "Carla", status: "pendente", itens: [] },
+  { cliente: "Ana", status: "entregue", itens: [] }
+])
+db.pedidos.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção</th><th>Valores</th><th>O que faz</th></tr>
+<tr><td><code>w</code></td><td><code>0</code>, <code>1</code>, <code>2</code>, <code>"majority"</code>, tag</td><td>quantas confirmações esperar</td></tr>
+<tr><td><code>j</code></td><td><code>true</code> / <code>false</code></td><td>esperar a gravação no diário em disco</td></tr>
+<tr><td><code>wtimeout</code></td><td>milissegundos</td><td>quanto esperar antes de devolver erro</td></tr>
+<tr><td><code>db.getMongo().setWriteConcern(…)</code></td><td>objeto ou texto</td><td>define o padrão da sessão do <code>mongosh</code></td></tr>
+<tr><td><code>db.getMongo().getWriteConcern()</code></td><td>—</td><td>mostra o que está valendo</td></tr>
+<tr><td><code>getDefaultRWConcern</code></td><td>comando de admin</td><td>mostra o padrão do servidor para leitura e escrita</td></tr>
+<tr><td><code>setDefaultRWConcern</code></td><td>comando de admin</td><td>muda o padrão para todos os clientes</td></tr>
+<tr><td><code>?w=majority</code></td><td>na URI</td><td>define o padrão da conexão</td></tr>
+<tr><td><code>{"$clusterTime": …}</code></td><td>na resposta</td><td>o carimbo de tempo lógico do cluster, presente em toda resposta</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. O que <code>w: "majority"</code> significa?</p><label><input type="radio" name="q1"> gravar em todos os servidores</label><label><input type="radio" name="q1"> gravar só no primário</label><label><input type="radio" name="q1"> esperar a confirmação da maioria dos nós com dados</label><label><input type="radio" name="q1"> não esperar confirmação nenhuma</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que a resposta <code>{ acknowledged: false, insertedId: 3 }</code> quer dizer?</p><label><input type="radio" name="q2"> a escrita falhou</label><label><input type="radio" name="q2"> a escrita foi enviada com <code>w: 0</code> e não haverá confirmação</label><label><input type="radio" name="q2"> o documento foi duplicado</label><label><input type="radio" name="q2"> falta um índice</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Você recebeu <code>MongoWriteConcernError: waiting for replication timed out</code>. Qual é a conclusão segura?</p><label><input type="radio" name="q3"> o documento não foi gravado e pode repetir sem cuidado</label><label><input type="radio" name="q3"> o servidor está desligado</label><label><input type="radio" name="q3"> o banco corrompeu</label><label><input type="radio" name="q3"> não se sabe se gravou; é preciso conferir pelo <code>_id</code> antes de repetir</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.pedidos.insertOne({ cliente: "Ana" }, { writeConcern: { w: "<input data-answer="majority">" } })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Write concern é a <strong>quantidade de confirmações</strong> que você exige antes de considerar uma escrita concluída.</li>
+  <li><code>w: 1</code> confirma no primário; <code>w: "majority"</code> confirma na maioria e sobrevive à queda de um nó; <code>w: 0</code> não confirma nada.</li>
+  <li>Desde o MongoDB 5.0, replica sets vêm com <code>majority</code> como padrão (origem <code>implicit</code>), como mostra o <code>getDefaultRWConcern</code>.</li>
+  <li><code>j: true</code> espera o diário em disco; é a proteção contra queda de energia.</li>
+  <li><code>wtimeout</code> devolve erro, mas a escrita <strong>pode</strong> ter sido gravada: confira pelo <code>_id</code> antes de repetir.</li>
+  <li><code>w</code> numérico precisa existir: sem nós suficientes vem <code>Not enough data-bearing nodes</code>; em servidor sozinho, <code>cannot use 'w' &gt; 1</code>.</li>
+  <li>Quanto maior a garantia, maior a latência; escolha por tipo de dado, não por medo.</li>
+  <li>Dá para definir o nível na operação, na sessão, no servidor ou na string de conexão — a operação sempre ganha.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

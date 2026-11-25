@@ -70,7 +70,7 @@
 
 <h2>2. Onde essas ferramentas moram (e por que não é no <code>mongosh</code>)</h2>
 
-<p>O <code>mongosh</code> é um cliente: você digita comandos e ele conversa com o servidor. Já o <code>mongoexport</code> é um <strong>programa separado</strong>, que você chama direto do terminal, sem entrar no shell. Ele mesmo abre a conexão, lê os dados e fecha tudo sozinho. Por isso o começo do comando é <code>mongoexport</code> e não <code>db.produtos</code>: não existe "banco atual" quando o programa começa — o banco vem escrito no <code>--uri</code>.</p>
+<p>O <code>mongosh</code> é um cliente: você digita e ele conversa com o servidor. Já o <code>mongoexport</code> é um <strong>programa separado</strong>, chamado direto do terminal: abre a conexão, lê os dados e fecha tudo sozinho. Por isso o comando começa com <code>mongoexport</code> e não com <code>db.produtos</code> — não existe "banco atual"; o banco vem no <code>--uri</code>.</p>
 
 <pre class="file" data-file="terminal">mongoexport --uri="mongodb://127.0.0.1:27017/loja" --collection=produtos --out=produtos.json</pre>
 
@@ -81,16 +81,16 @@
   <dt>--out=produtos.json</dt><dd>o <strong>arquivo de destino</strong>, no diretório em que você está. Sem <code>--out</code>, o programa imprime o resultado na tela (útil para espiar, ruim para guardar). Se o arquivo já existir, ele é <strong>substituído</strong> sem aviso.</dd>
 </dl>
 
-<p>O comando inteiro cabe numa linha, mas as saídas saem assim:</p>
+<p>O comando e a saída:</p>
 
 <pre class="term">$ mongoexport --uri="mongodb://127.0.0.1:27017/loja" --collection=produtos --out=produtos.json
 2026-11-25T20:03:19.923-0300	connected to: mongodb://127.0.0.1:27017/loja
 2026-11-25T20:03:19.942-0300	exported 3 records
 </pre>
 
-<p>Duas linhas de log, cada uma com a hora no começo (fuso <code>-0300</code>). A primeira diz que a conexão deu certo e mostra o endereço que ele usou — é ali que você confere se o <code>/loja</code> estava lá. A segunda é o resultado: três documentos exportados. Repare no inglês: <code>record</code> quer dizer "registro", que é o mesmo que documento neste contexto.</p>
+<p>Duas linhas de log, cada uma com a hora no começo. A primeira mostra o endereço usado — é ali que você confere se o <code>/loja</code> estava lá. A segunda é o resultado: três documentos. No inglês da ferramenta, <code>record</code> é "registro", o mesmo que documento.</p>
 
-<p>Agora o conteúdo do arquivo. O comando <code>cat</code> mostra o texto cru:</p>
+<p>O conteúdo do arquivo, com <code>cat</code>:</p>
 
 <pre class="term">$ cat produtos.json
 {"_id":1,"nome":"Camiseta","preco":49.9,"estoque":10,"categoria":"roupa"}
@@ -109,14 +109,14 @@
 
 <h2>3. <code>--type=csv</code>: a planilha que o contador abre</h2>
 
-<p>JSON é ótimo para programas e péssimo para o contador. Ele quer abrir no LibreOffice e ver colunas. Para isso existe o CSV ("comma-separated values", valores separados por vírgula): texto puro, uma linha de cabeçalho com os nomes das colunas e uma linha por documento. A troca é que o CSV é <strong>burro</strong>: só sabe texto. Quem escolhe o que vai em cada coluna é você, na opção <code>--fields</code>.</p>
+<p>JSON é ótimo para programas e péssimo para o contador, que quer colunas no LibreOffice. Para isso existe o CSV ("comma-separated values", valores separados por vírgula): texto puro, uma linha de cabeçalho e uma por documento. A troca é que o CSV só sabe texto — quem escolhe as colunas é você, em <code>--fields</code>.</p>
 
 <pre class="file" data-file="terminal">mongoexport --uri="mongodb://127.0.0.1:27017/loja" --collection=produtos --type=csv --fields=nome,preco,estoque --out=produtos.csv</pre>
 
 <dl class="anatomy">
   <dt>--type=csv</dt><dd>o <strong>formato de saída</strong>. O padrão é <code>json</code>; aqui você pede a planilha. Só existem esses dois valores — <code>xml</code>, por exemplo, é recusado com <code>invalid output type</code>.</dd>
   <dt>--fields=nome,preco,estoque</dt><dd>a <strong>lista de colunas</strong>, separada por vírgula e <strong>sem espaço</strong>. A ordem em que você escreve é a ordem das colunas no arquivo. É obrigatório no CSV: sem ele, o programa para com <code>CSV mode requires a field list</code> (seção 8). Note que <code>_id</code> e <code>categoria</code> ficaram de fora: o CSV leva só o que você listou.</dd>
-  <dt>--out=produtos.csv</dt><dd>o arquivo de destino. Como no JSON, sem <code>--out</code> a planilha sai na tela — o que é ótimo para conferir antes de mandar para alguém.</dd>
+  <dt>--out=produtos.csv</dt><dd>o arquivo de destino. Sem <code>--out</code>, a planilha sai na tela — ótimo para conferir antes de mandar.</dd>
 </dl>
 
 <pre class="term">$ mongoexport --uri="mongodb://127.0.0.1:27017/loja" --collection=produtos --type=csv --fields=nome,preco,estoque --out=produtos.csv
@@ -131,7 +131,7 @@ Adesivo,5,100
 
 <p>A primeira linha é o <strong>cabeçalho</strong>, criado a partir do <code>--fields</code>. As outras três são os documentos. Números saem sem aspas; textos saem sem aspas enquanto não tiverem vírgula ou aspas dentro. E aqui está a perda: o CSV não guarda o <strong>tipo</strong> de cada valor. <code>49.9</code> no arquivo é só um punhado de caracteres — quem decide se aquilo é número ou texto é o programa que for ler depois.</p>
 
-<p>Pior fica quando um campo é uma <strong>lista</strong> ou um documento dentro do outro. O MongoDB precisa espremer aquilo numa célula só, e o resultado é JSON com as aspas duplicadas (cada aspa interna vira <code>""</code>, a regra do CSV para "aspa dentro de texto"):</p>
+<p>Pior fica quando um campo é uma <strong>lista</strong>: o MongoDB espreme aquilo numa célula só, com cada aspa interna duplicada (a regra do CSV para "aspa dentro de texto"):</p>
 
 <pre class="term">$ mongoexport --uri="mongodb://127.0.0.1:27017/loja" --collection=pedidos --type=csv --fields=cliente,status,itens --out=pedidos.csv
 2026-11-25T20:03:20.036-0300	connected to: mongodb://127.0.0.1:27017/loja
@@ -142,7 +142,7 @@ Ana,entregue,"[{""produto"":""Camiseta"",""qtd"":1,""preco"":49.9}]"
 Bruno,pendente,"[{""produto"":""Caneca"",""qtd"":2,""preco"":29.9}]"
 </pre>
 
-<p>O campo <code>itens</code> é um <em>array</em> (lista) de itens do pedido. No CSV ele virou uma célula gigante entre aspas, com cada aspa interna dobrada. O contador consegue ler? Mais ou menos. O programa que for reimportar consegue? Só se souber desfazer isso. A regra prática: <strong>CSV é para dado plano</strong> (um valor por célula); documento com lista dentro pede JSON.</p>
+<p>O campo <code>itens</code> é um <em>array</em>: virou uma célula gigante entre aspas, com cada aspa dobrada. A regra prática: <strong>CSV é para dado plano</strong> (um valor por célula); documento com lista dentro pede JSON.</p>
 
 <hr>
 
@@ -178,7 +178,7 @@ Caneca,29.9
 
 <p>O primeiro comando filtra pelo campo <code>categoria</code> e leva só os dois produtos de casa. O segundo ordena por <code>nome</code> e, sem <code>--out</code>, imprime na tela: Adesivo, Camiseta, Caneca — em ordem alfabética, e não na ordem em que foram cadastrados (Camiseta era a primeira). É assim que você percebe que o <code>--sort</code> pegou.</p>
 
-<p>Sobre o custo: <code>--query</code> é executado <strong>no servidor</strong>, com o mesmo motor do <code>find()</code>. Se existir um índice para aquele campo (aula <a href="indices.html">O que é um Índice</a>), o filtro é rápido; se não existir, o servidor varre a coleção inteira — leitura de 3 milhões de documentos para exportar 12. Já o <code>--limit</code> alivia a saída, mas não a leitura: o servidor para de entregar quando o cliente já tem o bastante, o que ajuda, embora não substitua um filtro bem feito.</p>
+<p>Sobre o custo: <code>--query</code> roda <strong>no servidor</strong>, com o mesmo motor do <code>find()</code>. Com índice no campo (aula <a href="indices.html">O que é um Índice</a>) o filtro é rápido; sem índice, o servidor varre a coleção inteira — 3 milhões de documentos lidos para exportar 12. O <code>--limit</code> alivia a saída, não a leitura.</p>
 
 <div class="trymongosh" data-goal="cmd:countDocuments\(\s*\{\s*categoria out:2">
 <p class="try-task"><strong>Missão:</strong> antes de exportar, a Ana quer saber quantos produtos são da categoria <code>casa</code> — é esse número que o arquivo tem de ter. O código abaixo conta a coleção inteira: acrescente o filtro e clique em Rodar.</p>
@@ -211,9 +211,9 @@ Caneca,29.9
 2026-11-25T20:03:50.344-0300	3 document(s) imported successfully. 0 document(s) failed to import.
 </pre>
 
-<p>O resumo tem dois números porque a importação é <strong>tolerante</strong>: um documento torto não impede os outros. Os que passam entram; os que falham são contados e o log mostra o motivo (seção 8). Se você importar o mesmo arquivo duas vezes, nada é substituído: os documentos entram <strong>de novo</strong>, e aí o <code>_id</code> repetido provoca erro de chave duplicada — o assunto da seção 7.</p>
+<p>Dois números porque a importação é <strong>tolerante</strong>: um documento torto não impede os outros. Os que passam entram; os que falham são contados (seção 8). Importar o mesmo arquivo duas vezes insere <strong>de novo</strong> — e o <code>_id</code> repetido provoca erro de chave duplicada (seção 7).</p>
 
-<p>Conferindo pelo <code>mongosh</code> (aula <a href="mongosh.html">Abrindo o mongosh</a>):</p>
+<p>Conferindo no <code>mongosh</code>:</p>
 
 <pre class="term">$ mongosh
 test> use loja
@@ -232,16 +232,11 @@ loja> db.novidades.findOne()
 
 <p>Três documentos, e o <code>_id</code> veio do arquivo: era 1 na origem e continuou 1 no destino. Isso é intencional — o <code>_id</code> é a identidade da ficha (aula <a href="_id.html">O Campo _id</a>) e o <code>mongoimport</code> não inventa outro quando o arquivo já traz um.</p>
 
-<div class="tip">
-<strong>Arquivo grande? Não abra no editor</strong>
-<p>O <code>mongoimport</code> foi feito para arquivos de gigabytes. Ele lê em blocos e não carrega tudo na memória. Se você abrir um arquivo de 2 GB no editor de texto para "dar uma olhada", quem trava é a sua máquina. Use <code>head -n 5 arquivo.json</code> para espiar as primeiras linhas.</p>
-</div>
-
 <hr>
 
 <h2>6. Importar CSV: <code>--type=csv --headerline</code></h2>
 
-<p>O caso da Ana é este: a planilha do contador, salva como CSV, com a primeira linha dizendo os nomes das colunas. O <code>mongoimport</code> precisa saber que a primeira linha não é dado, e sim o <strong>cabeçalho</strong>. Quem avisa é a opção <code>--headerline</code>.</p>
+<p>O caso da Ana: a planilha do contador, salva como CSV, com a primeira linha dizendo os nomes das colunas. O <code>mongoimport</code> precisa saber que ela é <strong>cabeçalho</strong>, não dado. Quem avisa é <code>--headerline</code>.</p>
 
 <pre class="file" data-file="terminal">mongoimport --uri="mongodb://127.0.0.1:27017/loja" --collection=novidades --type=csv --headerline --file=novos.csv</pre>
 
@@ -280,7 +275,7 @@ loja> db.novidades.find()
 ]
 </pre>
 
-<p>Três coisas para observar nessa saída:</p>
+<p>Três detalhes dessa saída:</p>
 
 <ul>
   <li>o <code>_id</code> agora é um <code>ObjectId</code> (o identificador de 24 caracteres), porque o CSV não tinha coluna <code>_id</code> e o MongoDB criou um para cada documento;</li>
@@ -288,7 +283,7 @@ loja> db.novidades.find()
   <li>a ordem saiu <strong>diferente do arquivo</strong> (Boné antes de Moletom). O <code>mongoimport</code> insere em paralelo para ser rápido, e a ordem em que os documentos entram não é garantida. Se a ordem importa, ordene na leitura com <code>sort()</code> (aula <a href="sort.html">sort()</a>), nunca conte com a ordem de inserção.</li>
 </ul>
 
-<p>O custo do CSV é esse: o programa <strong>adivinha</strong> o tipo de cada célula. Uma data escrita <code>25/11/2026</code> vira o texto <code>"25/11/2026"</code>, não uma data do BSON — e aí <code>$gt</code> com data não funciona (aula <a href="op-numeros.html">$gt, $gte, $lt, $lte</a>). Se você precisa de datas e decimais de verdade, use <code>--columnsHaveTypes</code> (que exige declarar o tipo de cada coluna) ou importe JSON.</p>
+<p>O custo: o programa <strong>adivinha</strong> o tipo de cada célula, e <code>25/11/2026</code> vira texto, não data do BSON. Para tipos de verdade, use <code>--columnsHaveTypes</code> ou JSON.</p>
 
 <div class="trymongosh" data-goal="outre:nome: 'Boné'">
 <p class="try-task"><strong>Missão:</strong> o arquivo <code>novos.csv</code> tinha duas linhas de dados. "Importe" as duas à mão na coleção <code>novidades</code> e termine com o <code>find()</code> que mostra só os nomes. O código abaixo já gravou o Moletom: falta o Boné.</p>
@@ -366,7 +361,7 @@ loja> db.produtos.find({ _id: 1 })
 <pre class="out">2026-11-25T20:03:50.488-0300	connected to: mongodb://127.0.0.1:27017/loja
 2026-11-25T20:03:50.497-0300	Failed: error processing document #1: invalid character '{' after object key:value pair</pre>
 <p>"error processing document #1" = "erro ao processar o documento número 1" — ele diz <em>qual linha</em> está errada. "invalid character '{' after object key:value pair" = "caractere inválido <code>{</code> depois de um par chave:valor": o leitor esperava <code>}</code> ou uma vírgula e achou outra abertura de objeto. A linha era <code>{"nome": "Caneca", "preco": 29.9</code>, sem o <code>}</code> final. Com o arquivo inteiro torto, o resumo é <code>0 document(s) imported successfully</code>.</p>
-<p>Dica de conserto: um documento por linha, e cada linha com <code>{ … }</code> completo. Para validar sem importar, abra só a linha suspeita no editor e use a tecla de formatar JSON.</p>
+<p>Conserto: um documento por linha, cada linha com <code>{ … }</code> completo.</p>
 </div>
 
 <div class="cenario">
@@ -391,7 +386,7 @@ test> db.novidades.countDocuments()
 
 <div class="note">
 <strong>Mais duas mensagens que você vai encontrar</strong>
-<p><code>Failed: open naoexiste.json: no such file or directory</code> — o arquivo não está no diretório em que o terminal está (ele procura no diretório atual, não no seu "Documentos"). E <code>Failed: cannot decode array into a primitive.D</code> — o arquivo é um único array <code>[ {...}, {...} ]</code>; nesse caso use <code>--jsonArray</code>, ou converta para uma linha por documento.</p>
+<p><code>Failed: open naoexiste.json: no such file or directory</code> — o arquivo não está no diretório do terminal. E <code>Failed: cannot decode array into a primitive.D</code> — o arquivo é um array <code>[ {...} ]</code>; use <code>--jsonArray</code>.</p>
 </div>
 
 <hr>
@@ -412,7 +407,7 @@ test> db.novidades.countDocuments()
 </table>
 </div>
 
-<p>Se o objetivo é "não perder dados", a ferramenta é o <code>mongodump</code> — a aula <a href="mongodump.html">mongodump</a> mostra o comando inteiro, e <a href="mongorestore.html">mongorestore</a> mostra a volta. Guarde a frase: <strong>exportar é tirar uma foto; backup é ter o negativo</strong>. A foto serve para mostrar; o negativo serve para revelar de novo, igualzinho.</p>
+<p>Se o objetivo é "não perder dados", use o <code>mongodump</code> (aula <a href="mongodump.html">mongodump</a>) e o <a href="mongorestore.html">mongorestore</a>. A frase que resume: <strong>exportar é tirar uma foto; backup é ter o negativo</strong> — a foto mostra, o negativo revela igualzinho.</p>
 
 <hr>
 
@@ -436,7 +431,6 @@ db.produtos.find({}, { _id: 0, nome: 1, preco: 1 })</pre>
 <table class="ref">
 <tr><th>Situação</th><th>Ferramenta</th></tr>
 <tr><td>300 clientes na planilha do contador</td><td><code>mongoimport</code></td></tr>
-<tr><td>5 produtos que você acabou de inventar</td><td><code>insertMany()</code> no <code>mongosh</code></td></tr>
 <tr><td>Lista para o contador abrir no LibreOffice</td><td><code>mongoexport --type=csv</code></td></tr>
 <tr><td>Cópia fiel para outro servidor</td><td><code>mongodump</code> + <code>mongorestore</code></td></tr>
 <tr><td>Só conferir o que está na coleção</td><td><code>find()</code> no <code>mongosh</code></td></tr>
@@ -470,8 +464,6 @@ db.produtos.find({}, { _id: 0, nome: 1, preco: 1 })</pre>
 <tr><td><code>--mode=insert|upsert|merge</code></td><td>o que fazer quando o documento já existe</td></tr>
 <tr><td><code>--upsertFields=campo</code></td><td>campo que identifica o documento no <code>upsert</code>/<code>merge</code></td></tr>
 <tr><td><code>--drop</code></td><td>no import: apaga a coleção antes de inserir</td></tr>
-<tr><td><code>--jsonArray</code></td><td>no import: o arquivo é um único array JSON</td></tr>
-<tr><td><code>--gzip</code></td><td>no export/import: comprime/descomprime o arquivo</td></tr>
 </table>
 </div>
 

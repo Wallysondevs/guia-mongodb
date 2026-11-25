@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cluster e o mongos — sharding no MongoDB | Guia MongoDB</title>
+<meta name="description" content="Cluster sharded no MongoDB explicado do zero: mongos, config servers e shards, a chave de shard, o mapa no banco config e os erros reais de quem tenta shardar sem mongos.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Cluster e o <span class="hl">mongos</span></h1>
+
+<p class="intro">A lojinha da <strong>Ana</strong> cresceu. O banco <code>loja</code> já não cabe confortavelmente num servidor só: são 40 milhões de pedidos, o disco encheu e o relatório do contador demora 12 segundos. Comprar uma máquina maior resolve por seis meses; dividir os dados entre várias máquinas resolve por anos. Essa divisão se chama <strong>sharding</strong> (fragmentação) e o componente que faz a mágica de "parecer um banco só" é o <strong>mongos</strong>, o roteador. Nesta aula você entende os três papéis de um cluster, vê o que cada tipo de servidor responde de verdade e descobre por que quase todo mundo que tenta montar isso na pressa acaba com um erro na tela.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que dividir dados é diferente de ter cópias (replica set).</li>
+  <li>Os três papéis: <code>mongos</code> (roteador), config servers (o mapa) e shards (os dados).</li>
+  <li>Como reconhecer cada tipo de servidor pelo que ele responde.</li>
+  <li>O que é a <strong>chave de shard</strong> e por que ela decide tudo.</li>
+  <li>Chave por faixa (<em>range</em>) × chave por hash: o que muda na prática.</li>
+  <li>Onde o MongoDB guarda o mapa e o que são <code>config.shards</code> e <code>config.chunks</code>.</li>
+  <li>O roteiro real para ligar o sharding numa coleção.</li>
+  <li>Os erros reais de quem conecta no lugar errado, com a mensagem que aparece.</li>
+  <li>O custo: consultas sem a chave, o balancer, backup por shard e a complexidade.</li>
+  <li>O que tentar <strong>antes</strong> de partir para um cluster.</li>
+</ul>
+</div>
+
+<div class="note">
+<strong>O que foi e o que não foi executado</strong>
+<p>As saídas desta aula são reais, colhidas num <strong>MongoDB 8.0.4</strong> na máquina fictícia da Ana (<code>ana@notebook</code>, fuso <code>America/Sao_Paulo</code>): um servidor de configuração (<code>--configsvr</code>) e um shard (<code>--shardsvr</code>) foram iniciados de verdade, e os erros de conexão direta foram copiados do <code>mongosh</code>. O que <strong>não</strong> deu para executar aqui foi o <code>mongos</code>: o binário do roteador não está instalado nesta máquina. Onde o texto mostra um comando de <code>mongos</code>, ele está identificado como <em>roteiro</em> — a sintaxe é a documentada, e nenhuma saída foi inventada.</p>
+</div>
+
+<hr>
+
+<h2>1. A ideia: uma loja com vários caixas e um gerente</h2>
+
+<p>Imagine a lojinha da Ana num sábado de promoção. Há três caixas atendendo ao mesmo tempo, cada um com sua gaveta de dinheiro, e há um gerente no meio do salão. O cliente não escolhe o caixa pela gaveta: ele chega, e o gerente diz "seu pedido é no caixa 2". O cliente vê <strong>uma loja</strong>; por dentro, o dinheiro está em três gavetas.</p>
+
+<p>Um cluster sharded é isso. Os <strong>shards</strong> são os caixas: cada um guarda uma parte dos dados. Os <strong>config servers</strong> são o caderno do gerente: registram qual pedaço está em qual caixa. E o <strong>mongos</strong> é o gerente: recebe a consulta do cliente, olha o caderno, descobre onde estão os documentos e junta a resposta. A aplicação conversa <em>só</em> com o mongos — ela nunca precisa saber em qual shard está o dado.</p>
+
+<p>Repare na diferença para o <a href="replica-set.html">Replica Set</a> da aula anterior: réplica é <strong>cópia</strong> (três máquinas com os mesmos dados, para não perder nada); shard é <strong>divisão</strong> (três máquinas com pedaços diferentes, para caber mais). Um cluster de produção costuma ter as duas coisas: cada shard é, ele mesmo, um replica set de três nós. É por isso que cluster grande é caro — e por isso que ele só se justifica quando o volume passa do que uma máquina aguenta.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na loja</th><th>No cluster</th></tr>
+<tr><td>O gerente que direciona o cliente</td><td><code>mongos</code>, o roteador</td></tr>
+<tr><td>O caderno que diz onde está cada pedido</td><td>Os config servers (banco <code>config</code>)</td></tr>
+<tr><td>Os caixas com as gavetas</td><td>Os shards, cada um com parte dos documentos</td></tr>
+<tr><td>A regra que decide o caixa</td><td>A <strong>chave de shard</strong></td></tr>
+<tr><td>O cliente vendo uma loja só</td><td>A aplicação vendo um banco só</td></tr>
+<tr><td>Mais caixas no sábado</td><td>Adicionar shards quando o volume cresce</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Sharding não deixa nada mais rápido por si só</strong>
+<p>Ele divide <em>volume</em> e <em>carga de escrita</em>. Uma consulta que não usa a chave de shard precisa ser enviada a <strong>todos</strong> os shards e ter os resultados juntados — o famoso <em>scatter-gather</em>. Se a sua lentidão é uma consulta sem índice, sharding não resolve: resolve índice (aula <a href="indices.html">O que é um Índice</a>).</p>
+</div>
+
+<hr>
+
+<h2>2. Os três papéis, um por um</h2>
+
+<p>Antes de qualquer comando, fixe os papéis. Um cluster sharded tem três tipos de processo, e cada um recusa o trabalho do outro.</p>
+
+<pre class="file" data-file="terminal">mongod --configsvr --replSet cfg --port 27051 --dbpath /dados/config
+mongod --shardsvr  --replSet sh1 --port 27052 --dbpath /dados/shard1
+mongos --configdb cfg/127.0.0.1:27051 --port 27050</pre>
+
+<dl class="anatomy">
+  <dt>mongod --configsvr</dt><dd>o <strong>servidor de configuração</strong>: guarda o mapa (quais dados em quais shards), não os dados da aplicação. Roda como replica set (aqui chamado <code>cfg</code>) porque o mapa é crítico: sem ele o cluster não sabe onde nada está.</dd>
+  <dt>mongod --shardsvr</dt><dd>o <strong>shard</strong>: guarda uma parte dos documentos. Também é replica set, para que a perda de um nó não perca dado. A opção só muda o comportamento interno; para o cliente, ele não aceita ser o ponto de entrada do cluster.</dd>
+  <dt>mongos</dt><dd>o <strong>roteador</strong>: o único endereço que a aplicação conhece. Recebe a consulta, consulta o mapa no config server, manda o pedido aos shards certos e devolve o resultado como se fosse um banco só. Não guarda dados.</dd>
+  <dt>--configdb cfg/127.0.0.1:27051</dt><dd>onde o <strong>mongos encontra o mapa</strong>: o nome do replica set de configuração e o endereço de um membro. Se estiver errado, o mongos nem sobe.</dd>
+</dl>
+
+<p>O comando do <code>mongos</code> é o único do bloco que não foi executado nesta máquina (o binário não está instalado aqui). Os dois primeiros foram, e dá para perguntar a cada um <em>quem ele é</em> com o comando <code>db.hello()</code>, que todo servidor responde:</p>
+
+<pre class="term">$ mongosh --quiet --port 27051
+test> var h = db.hello()
+test> ({ msg: h.msg, configsvr: h.configsvr, setName: h.setName, isWritablePrimary: h.isWritablePrimary })
+{ msg: undefined, configsvr: 2, setName: 'cfg', isWritablePrimary: true }
+$ mongosh --quiet --port 27052
+test> var h = db.hello()
+test> ({ msg: h.msg, shardsvr: h.shardsvr, setName: h.setName, isWritablePrimary: h.isWritablePrimary })
+{ msg: undefined, shardsvr: undefined, setName: 'sh1', isWritablePrimary: true }
+</pre>
+
+<p>Duas leituras úteis. O config server se identifica com <code>configsvr: 2</code> — o número 2 quer dizer "servidor de configuração de um cluster sharded". O shard não grita "sou um shard" no <code>hello</code>: ele se parece com um replica set comum, e é exatamente isso que ele é por baixo. Já o <strong>mongos</strong> é o único que responde com <code>msg: 'isdbgrid'</code> — é assim que você descobre, em qualquer conexão, se está falando com o roteador ou com um servidor de dados. Se <code>msg</code> vier vazio, você <em>não</em> está no roteador.</p>
+
+<hr>
+
+<h2>3. O mapa: o banco <code>config</code></h2>
+
+<p>O config server guarda um banco chamado <code>config</code>. Ele não é segredo nenhum: dá para entrar e olhar. A lista de coleções internas de um config server recém-iniciado é esta:</p>
+
+<pre class="term">$ mongosh --quiet --port 27051
+test> db.getSiblingDB("config").getCollectionNames()
+[
+  'databases',
+  'system.preimages',
+  'settings',
+  'rangeDeletions',
+  'system.indexBuilds',
+  'sampledQueries',
+  'changelog',
+  'chunks',
+  'image_collection',
+  'placementHistory',
+  'shards',
+  'tags',
+  'analyzeShardKeySplitPoints',
+  'collections',
+  'reshardingOperations',
+  'transactions',
+  'version',
+  'sampledQueriesDiff'
+]
+</pre>
+
+<p>Três delas explicam o cluster inteiro: <code>shards</code> (quais shards existem), <code>collections</code> (quais coleções estão fragmentadas e com que chave) e <code>chunks</code> (quais faixas de valores moram em qual shard). Num cluster recém-criado, sem nenhum shard adicionado, a lista está vazia:</p>
+
+<pre class="term">test> db.getSiblingDB("config").shards.find().toArray()
+[]
+</pre>
+
+<p>O <code>[]</code> é a fotografia do começo: o mapa existe, mas está em branco. Depois de <code>sh.addShard()</code>, cada shard aparece ali com nome e endereço; depois de <code>sh.shardCollection()</code>, a coleção aparece em <code>config.collections</code> com a chave escolhida. Você não deve <strong>escrever</strong> nessas coleções: quem mantém o mapa é o próprio cluster.</p>
+
+<div class="note">
+<strong>O que acontece se você escrever no config server</strong>
+<p>Nada impede tecnicamente — no teste, um <code>insertOne</code> direto no config server foi aceito: <code>{ acknowledged: true, insertedId: ObjectId('…') }</code>. Mas o dado que você gravar ali fica fora do controle do cluster e pode confundir o roteamento. Trate o banco <code>config</code> como painel de leitura.</p>
+</div>
+
+<hr>
+
+<h2>4. O <code>mongos</code>: o endereço que a aplicação conhece</h2>
+
+<p>A aplicação (o site da Ana, escrito em Node) não fala com shard nenhum: fala com o <code>mongos</code>, na mesma string de conexão de sempre. É o mongos que decide o caminho de cada consulta. Por isso, quando alguém diz "o cluster está na porta 27017", está falando do roteador — os shards ficam em portas internas que ninguém de fora precisa conhecer.</p>
+
+<p>O roteiro de montagem, do zero, tem esta ordem. Os quatro primeiros passos são de infraestrutura (subir os processos); os três últimos são comandos rodados <strong>no mongos</strong>:</p>
+
+<ol>
+  <li>subir o replica set de configuração (<code>--configsvr</code>) e rodar <code>rs.initiate()</code>;</li>
+  <li>subir cada shard (<code>--shardsvr</code>) e rodar <code>rs.initiate()</code> em cada um;</li>
+  <li>subir o <code>mongos</code> apontando para o config (<code>--configdb</code>);</li>
+  <li>conectar no <strong>mongos</strong> (e não nos shards);</li>
+  <li><code>sh.addShard("sh1/127.0.0.1:27052")</code> para cada shard;</li>
+  <li><code>sh.enableSharding("loja")</code> para habilitar o banco;</li>
+  <li><code>sh.shardCollection("loja.pedidos", { cliente: "hashed" })</code> para escolher a chave.</li>
+</ol>
+
+<p>Os três comandos da segunda metade existem no <code>mongosh</code> como métodos do objeto <code>sh</code>. A própria ajuda do shell lista o que dá para fazer:</p>
+
+<pre class="term">test> sh.help()
+  The Shard Class:
+
+    enableSharding                             Enables sharding on a specific database. Uses the enableSharding command
+    shardCollection                            Enables sharding for a collection. Uses the shardCollection command
+    status                                     Prints a formatted report of the sharding configuration and the information regarding existing chunks…
+    addShard                                   Adds a shard to a sharded cluster. Uses the addShard command
+    splitAt                                    Divides an existing chunk into two chunks using a specific value of the shard key as the dividing point…
+    moveChunk                                  Moves the chunk that contains the document specified by the query to the destination shard…
+    balancerCollectionStatus                   Returns information on whether the chunks of a sharded collection are balanced…
+</pre>
+
+<p>Note que o <code>mongosh</code> mostra isso mesmo conectado a um <code>mongod</code> comum: a lista de métodos é do shell, não do servidor. Quem vai recusar o comando é o servidor — e é aí que a aula fica interessante (seção 8).</p>
+
+<div class="trymongosh" data-goal="cmd:aggregate\(\s*\[\s*\{\s*\$group outre:_id: 'Bruno'">
+<p class="try-task"><strong>Missão:</strong> antes de escolher a chave de shard, a Ana quer saber como os pedidos se distribuem por cliente. O código abaixo conta todos: agrupe por <code>cliente</code> e mostre quantos cada um tem.</p>
+<pre class="script" data-file="mongosh">db.pedidos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.aggregate([
+  { $group: { _id: "$cliente", total: { $sum: 1 } } },
+  { $sort: { _id: 1 } }
+])</pre>
+</div>
+
+<hr>
+
+<h2>5. A chave de shard: a decisão que não tem volta fácil</h2>
+
+<p>A <strong>chave de shard</strong> é o campo (ou par de campos) que decide onde cada documento mora. Escolher a chave é a decisão mais importante do cluster: ela vale para a coleção inteira, mudá-la depois exige <em>resharding</em> (caro e demorado) e ela determina quais consultas são rápidas.</p>
+
+<p>Existem dois sabores:</p>
+
+<ul>
+  <li><strong>por faixa (range)</strong>: os valores são divididos em intervalos — de <code>"A"</code> a <code>"F"</code> num shard, de <code>"F"</code> a <code>"M"</code> noutro. Bom para consultas por intervalo (<code>data</code> entre dois dias) e para dados que crescem em ordem (pedidos por mês). Ruim quando todas as escritas novas caem sempre no mesmo intervalo — o shard do "fim da fila" vira gargalo (<em>hot spot</em>).</li>
+  <li><strong>por hash</strong>: o MongoDB calcula um hash do valor e espalha. A distribuição fica uniforme, ótima para escrita em volume. Ruim para consultas por intervalo: <code>{ data: { $gte: … } }</code> deixa de ser direcionada e passa a bater em todos os shards.</li>
+</ul>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th>Chave por faixa (<em>range</em>)</th><th>Chave por hash</th></tr>
+<tr><td>Distribuição de escrita</td><td>pode concentrar (hot spot)</td><td>uniforme</td></tr>
+<tr><td>Consulta por igualdade</td><td>direcionada</td><td>direcionada</td></tr>
+<tr><td>Consulta por intervalo</td><td>direcionada (poucos shards)</td><td>espalhada por todos</td></tr>
+<tr><td>Ordenação natural</td><td>preservada</td><td>perdida</td></tr>
+<tr><td>Bom para</td><td>relatórios por período, dados históricos</td><td>cadastro, pedidos, alto volume de escrita</td></tr>
+</table>
+</div>
+
+<pre class="file" data-file="mongosh">sh.shardCollection("loja.pedidos", { cliente: "hashed" })</pre>
+
+<dl class="anatomy">
+  <dt>sh</dt><dd>o objeto do <code>mongosh</code> com os comandos de sharding. Só funciona de verdade quando a conexão é com um <strong>mongos</strong>.</dd>
+  <dt>.shardCollection</dt><dd>o comando que <strong>fragmenta uma coleção</strong>. Antes dele, a coleção vive inteira no primário do cluster (o "shard primário"). Depois, os documentos passam a ser divididos em <em>chunks</em> e distribuídos pelo balancer.</dd>
+  <dt>"loja.pedidos"</dt><dd>o <strong>nome completo</strong> (banco.coleção), como texto. Note o ponto dentro das aspas — não é <code>loja</code> ponto <code>pedidos</code> em código, é uma string só.</dd>
+  <dt>{ cliente: "hashed" }</dt><dd>a <strong>chave de shard</strong>: campo <code>cliente</code>, espalhado por hash. Com <code>1</code> no lugar de <code>"hashed"</code>, seria por faixa, em ordem crescente. A chave precisa de um <strong>índice</strong> que comece por ela (ou ser o <code>_id</code>) — crie com <code>createIndex</code> antes.</dd>
+</dl>
+
+<p>O custo da chave mal escolhida aparece devagar: primeiro uma consulta mais lenta, depois um shard com o disco cheio enquanto os outros dormem, depois um rebalanceamento que dura a noite inteira. É por isso que a recomendação é <strong>começar com uma chave que apareça em quase todas as consultas</strong> e que tenha muitos valores distintos — nunca um campo com três valores possíveis, como <code>status</code>.</p>
+
+<div class="trymongosh" data-goal="outre:name: 'cliente_1'">
+<p class="try-task"><strong>Missão:</strong> o sharding exige um índice que comece pela chave de shard. Crie o índice em <code>cliente</code> na coleção de pedidos e liste os índices para vê-lo. O código abaixo só mostra os índices atuais.</p>
+<pre class="script" data-file="mongosh">db.pedidos.getIndexes()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.createIndex({ cliente: 1 })
+db.pedidos.getIndexes()</pre>
+</div>
+
+<hr>
+
+<h2>6. Como o roteador decide: <em>chunks</em> e consultas direcionadas</h2>
+
+<p>O mapa não guarda "documento por documento": seria grande demais. Ele guarda <strong>faixas</strong> de valores da chave, chamadas de <em>chunks</em>. Cada chunk tem um intervalo (<code>min</code> e <code>max</code>) e um shard dono. Quando chega uma consulta com a chave, o mongos faz a conta: "cliente <code>Ana</code> cai no chunk que vai de <code>"A"</code> a <code>"F"</code>, que está no shard 2" — e manda o pedido só para lá. Isso é uma consulta <strong>direcionada</strong> (<em>targeted</em>).</p>
+
+<p>Sem a chave na consulta, o mongos não tem como saber: ele envia para <strong>todos</strong> os shards e junta os resultados. Funciona, mas custa tempo proporcional ao número de shards. Numa consulta de relatório, isso significa esperar o shard mais lento. É o mesmo princípio do índice: a informação que você tem no filtro decide quanto trabalho o banco faz.</p>
+
+<pre class="term">test> db.getSiblingDB("config").chunks.find().toArray()
+[]
+</pre>
+
+<p>De novo o <code>[]</code>: sem shards, sem chunks. Num cluster em produção esta coleção tem muitos documentos — e é normal. Você nunca precisa lê-la no dia a dia; o comando <code>sh.status()</code> formata esse conteúdo num relatório legível (no mongos, não no mongod).</p>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\s*\{\s*cliente out:1">
+<p class="try-task"><strong>Missão:</strong> uma consulta pela chave de shard (<code>cliente</code>) é direcionada a um shard só. Conte os pedidos do cliente <code>Ana</code> — o código abaixo conta todos (2).</p>
+<pre class="script" data-file="mongosh">db.pedidos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.countDocuments({ cliente: "Ana" })</pre>
+</div>
+
+<hr>
+
+<h2>7. Antes do cluster: o que tentar primeiro</h2>
+
+<p>Sharding é a última linha de defesa, não a primeira. Na ordem em que se deve tentar:</p>
+
+<ol>
+  <li><strong>índice</strong>: 90% das lentidões somem com o índice certo (aula <a href="indice-certo.html">Escolhendo o Índice Certo</a>);</li>
+  <li><strong>melhorar a consulta</strong>: projetar só os campos usados, filtrar no servidor, evitar trazer 50 mil documentos para a aplicação somar;</li>
+  <li><strong>replica set</strong>: distribui as leituras e protege contra queda — mas não aumenta a capacidade de escrita;</li>
+  <li><strong>arquivar e expurgar</strong>: pedidos de 2019 não precisam estar na coleção quente; uma coleção de histórico separada resolve muito;</li>
+  <li><strong>máquina maior</strong>: em nuvem é literalmente um clique; custa dinheiro e resolve até o próximo crescimento;</li>
+  <li><strong>sharding</strong>: quando o volume de escrita/dados passa do que uma máquina (mesmo grande) entrega.</li>
+</ol>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sintoma</th><th>Provável solução</th><th>Sharding resolve?</th></tr>
+<tr><td>consulta de 12 segundos</td><td>índice</td><td>não</td></tr>
+<tr><td>disco enchendo</td><td>arquivar dados antigos, mais disco</td><td>sim, temporariamente</td></tr>
+<tr><td>muitas escritas por segundo</td><td>índices enxutos, revisar modelagem</td><td>sim</td></tr>
+<tr><td>relatório lento num domingo</td><td>índice + projeção + agregação</td><td>não</td></tr>
+<tr><td>um nó caiu e o site parou</td><td>replica set</td><td>não</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<p>Os quatro casos abaixo acontecem com quem tenta comandar o cluster conectando no servidor errado. As mensagens foram copiadas do <code>mongosh</code>, conectado a um <code>mongod</code> com <code>--shardsvr</code>.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>sh.status()</code> num servidor comum</strong>
+<p>Você quer ver o mapa do cluster e conecta no shard em vez do mongos:</p>
+<pre class="file" data-file="terminal">mongosh --quiet --port 27052 loja --eval 'sh.status()'</pre>
+<pre class="out">Warning: MongoshWarning: [SHAPI-10003] You are not connected to a mongos. This command may not work as expected.
+MongoshInvalidInputError: [SHAPI-10003] This db does not have sharding enabled. Be sure you are connecting to a mongos from the shell and not to a mongod.</pre>
+<p>"You are not connected to a mongos" = "você não está conectado a um mongos"; "This db does not have sharding enabled" = "este banco não tem sharding habilitado". O aviso e o erro vêm do <strong>shell</strong> (por isso o nome <code>MongoshInvalidInputError</code>), não do servidor. Conserto: conectar na porta do mongos.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>sh.addShard()</code> e o comando que não existe</strong>
+<p>Agora é o servidor recusando. O comando de adicionar shard só existe no roteador:</p>
+<pre class="file" data-file="terminal">mongosh --quiet --port 27052 --eval 'sh.addShard("sh1/127.0.0.1:27052")'</pre>
+<pre class="out">Warning: MongoshWarning: [SHAPI-10003] You are not connected to a mongos. This command may not work as expected.
+MongoServerError: no such command: 'addShard'</pre>
+<p>"no such command: 'addShard'" = "não existe esse comando". O <code>mongod</code> não é um roteador: ele não sabe adicionar shard, não sabe habilitar banco, não sabe listar shards. Note que o nome do comando pode enganar — você chamou <code>sh.addShard()</code> no shell, e o shell traduziu para o comando <code>addShard</code> do servidor. A recusa é dele.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — habilitar sharding no lugar errado</strong>
+<p>E o caso mais didático, porque a mensagem do servidor faz a pergunta certa:</p>
+<pre class="file" data-file="terminal">mongosh --quiet --port 27052 --eval 'sh.enableSharding("loja")'</pre>
+<pre class="out">MongoServerError: no such command: 'enableSharding'. Are you connected to mongos?</pre>
+<p>"Are you connected to mongos?" = "você está conectado a um mongos?". O MongoDB não tem como habilitar sharding num servidor que não roteia nada. O mesmo acontece com <code>db.adminCommand({ listShards: 1 })</code>, que responde <code>MongoServerError: no such command: 'listShards'</code>. Antes de culpar a configuração, confirme <em>onde</em> você está: <code>db.hello().msg</code> tem de devolver <code>'isdbgrid'</code>.</p>
+</div>
+
+<div class="note">
+<strong>Escrever direto num shard também "funciona" — e é um problema</strong>
+<p>No teste, um <code>insertOne</code> feito direto no shard foi aceito e a contagem devolveu <code>1</code>. Isso não quer dizer que seja certo: num cluster de verdade, escrever direto no shard fura o roteamento e pode criar documento que o mongos não encontra como esperado. A regra é a mesma do config server: só o cluster escreve nos servidores internos.</p>
+</div>
+
+<hr>
+
+<h2>9. O custo real de shardar</h2>
+
+<p>Cluster sharded é o recurso mais caro de operar no MongoDB, e não é só dinheiro. A lista honesta:</p>
+
+<ul>
+  <li><strong>mais máquinas</strong>: cada shard é um replica set (mínimo 3 nós); com 3 shards, 9 servidores de dados + 3 de configuração + 2 roteadores;</li>
+  <li><strong>chave errada é dívida técnica</strong>: trocar exige resharding, que move dados e pode durar horas;</li>
+  <li><strong>consultas sem a chave ficam mais lentas</strong> do que eram num servidor só, porque agora batem em vários;</li>
+  <li><strong>índices multiplicados</strong>: cada shard tem os seus, e cada índice ocupa disco e desacelera escrita em cada um;</li>
+  <li><strong>backup</strong>: você precisa copiar cada shard (o <code>mongodump</code> aponta para o mongos e cuida disso, mas o tempo cresce com o cluster);</li>
+  <li><strong>balancer</strong>: o processo que move chunks entre shards consome rede e I/O; em horário de pico, pode atrapalhar.</li>
+</ul>
+
+<p>A conta que decide: se a sua carga de escrita cabe numa máquina e o disco ainda tem folga, sharding é complexidade sem retorno. Se você já está no limite de uma máquina grande e o crescimento é contínuo, o cluster passa a ser o caminho — e aí vale investir tempo escolhendo a chave com dados na mão (é o que a caixa da seção 4 treina).</p>
+
+<hr>
+
+<h2>10. Formas diferentes de crescer</h2>
+
+<pre class="file" data-file="formas.sh"># 1) máquina maior (vertical): um clique na nuvem
+#    resolve até o próximo crescimento; custa mais por hora
+
+# 2) replica set: cópias para disponibilidade e leitura distribuída
+mongod --replSet rs0 --dbpath /dados/loja
+
+# 3) sharding: divisão dos dados entre shards, com mongos na frente
+mongos --configdb cfg/127.0.0.1:27051 --port 27050
+
+# 4) arquivar o que não é mais consultado
+db.pedidos_2019.drop()   # depois de migrar para uma coleção fria</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estratégia</th><th>Ajuda em</th><th>Não ajuda em</th></tr>
+<tr><td>máquina maior</td><td>tudo, até o limite do hardware</td><td>disponibilidade (uma máquina só)</td></tr>
+<tr><td>replica set</td><td>queda de nó, leitura distribuída</td><td>volume de escrita</td></tr>
+<tr><td>sharding</td><td>volume de dados e de escrita</td><td>consulta sem índice ou sem a chave</td></tr>
+<tr><td>arquivamento</td><td>coleções que crescem para sempre</td><td>consulta que precisa do histórico inteiro</td></tr>
+<tr><td>índice melhor</td><td>consulta específica lenta</td><td>disco cheio ou escrita saturada</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando ou termo</th><th>O que é</th></tr>
+<tr><td><code>mongos</code></td><td>o roteador; único endereço que a aplicação conhece</td></tr>
+<tr><td><code>mongod --configsvr</code></td><td>servidor de configuração (o mapa), em replica set</td></tr>
+<tr><td><code>mongod --shardsvr</code></td><td>servidor de dados (um pedaço), em replica set</td></tr>
+<tr><td><code>sh.addShard("rs/host:porta")</code></td><td>adiciona um shard ao cluster (só no mongos)</td></tr>
+<tr><td><code>sh.enableSharding("banco")</code></td><td>habilita sharding no banco (só no mongos)</td></tr>
+<tr><td><code>sh.shardCollection("b.c", { campo: 1 })</code></td><td>fragmenta a coleção pela chave (faixa)</td></tr>
+<tr><td><code>sh.shardCollection("b.c", { campo: "hashed" })</code></td><td>fragmenta pela chave (hash)</td></tr>
+<tr><td><code>sh.status()</code></td><td>relatório do cluster e dos chunks (só no mongos)</td></tr>
+<tr><td><code>db.hello().msg</code></td><td><code>'isdbgrid'</code> quando você está no mongos</td></tr>
+<tr><td><code>config.shards</code></td><td>lista de shards registrados</td></tr>
+<tr><td><code>config.chunks</code></td><td>faixas de chave e o shard dono de cada uma</td></tr>
+<tr><td><code>config.collections</code></td><td>coleções fragmentadas e a chave de cada uma</td></tr>
+<tr><td>chunk</td><td>faixa de valores da chave; unidade de movimentação</td></tr>
+<tr><td>balancer</td><td>processo que move chunks para equilibrar os shards</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual é o papel do <code>mongos</code>?</p><label><input type="radio" name="q1"> guardar os documentos</label><label><input type="radio" name="q1"> guardar o mapa do cluster</label><label><input type="radio" name="q1"> receber a consulta e encaminhá-la aos shards certos</label><label><input type="radio" name="q1"> fazer backup automático</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. O que a chave de shard decide?</p><label><input type="radio" name="q2"> a senha do cluster</label><label><input type="radio" name="q2"> em qual shard cada documento mora</label><label><input type="radio" name="q2"> quantas réplicas existem</label><label><input type="radio" name="q2"> o horário do balancer</label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. Você rodou <code>sh.enableSharding("loja")</code> e recebeu <code>no such command: 'enableSharding'. Are you connected to mongos?</code>. O que houve?</p><label><input type="radio" name="q3"> o banco <code>loja</code> não existe</label><label><input type="radio" name="q3"> falta criar a chave de shard</label><label><input type="radio" name="q3"> o servidor está sem disco</label><label><input type="radio" name="q3"> você está conectado a um <code>mongod</code>, e não ao roteador</label></div>
+
+<div class="exercise"><h2>Complete o comando</h2><div class="ex-code">sh.shardCollection("loja.pedidos", { cliente: "<input data-answer="hashed">" })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Sharding <strong>divide</strong> os dados; replica set <strong>copia</strong> os dados. São problemas diferentes.</li>
+  <li>Os três papéis: <code>mongos</code> (roteador), config servers (mapa) e shards (dados). A aplicação só conhece o mongos.</li>
+  <li>O config server responde <code>configsvr: 2</code> no <code>db.hello()</code>; o mongos responde <code>msg: 'isdbgrid'</code>.</li>
+  <li>O mapa mora no banco <code>config</code>: <code>shards</code>, <code>collections</code> e <code>chunks</code>.</li>
+  <li>A <strong>chave de shard</strong> decide onde cada documento mora e precisa de índice que comece por ela; por faixa ou por hash.</li>
+  <li>Consulta com a chave é direcionada; sem a chave, o mongos pergunta a todos os shards.</li>
+  <li>Comandos <code>sh.*</code> só funcionam no mongos: em <code>mongod</code> comum vêm <code>no such command</code> e o aviso "You are not connected to a mongos".</li>
+  <li>Antes de shardar, tente índice, consulta melhor, réplica, arquivamento e máquina maior — nesta ordem.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

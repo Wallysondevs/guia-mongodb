@@ -334,7 +334,7 @@ loja> db.usuarios.getIndexes()
 2026-11-25T20:12:42.730-0300	3 document(s) restored successfully. 0 document(s) failed to restore.
 </pre>
 
-<p>A linha <code>restoring indexes for collection … from metadata</code> é a prova de que os índices voltaram. A linha seguinte é feia — <code>&amp;idx.IndexDocument{…}</code> é um pedaço de estrutura interna do programa vazando no log (Go, a linguagem das ferramentas) — mas ela diz o essencial: índice <code>cidade_1</code>, chave <code>cidade</code>, ordem <code>1</code>. Conferindo pelo <code>mongosh</code>:</p>
+<p>A linha <code>restoring indexes for collection … from metadata</code> prova que os índices voltaram. A seguinte é feia — <code>&amp;idx.IndexDocument{…}</code> é estrutura interna vazando no log —, mas diz o essencial: índice <code>cidade_1</code>, chave <code>cidade</code>, ordem <code>1</code>. Conferindo:</p>
 
 <pre class="term">$ mongosh
 test> use loja_idx
