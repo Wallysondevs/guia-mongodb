@@ -1,0 +1,508 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB mongorestore — devolvendo o backup ao banco | Guia MongoDB</title>
+<meta name="description" content="O mongorestore na prática para quem nunca restaurou um banco: --drop, --nsFrom/--nsTo, restaurar uma coleção só, gzip e archive, índices que voltam e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">mongorestore</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já tem a pasta <code>backup-2026-11-25</code> com os três arquivos <code>.bson</code> dentro. Só que backup parado numa pasta não devolve nada: o passo que importa é o <strong>outro</strong>. Nesta aula você vai desempacotar o armário — pegar aqueles arquivos binários e colocá-los de volta no servidor, inteiros ou só uma coleção, com o mesmo nome ou com outro. Vai ver também a mensagem que aparece quando alguém tenta restaurar em cima de dados que já existem (e por que ela é uma proteção, não um defeito), e o teste que separa um backup de verdade de uma esperança.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>mongorestore</code> faz e por que ele precisa da pasta (ou do arquivo) do <code>mongodump</code>.</li>
+  <li>A anatomia do comando: <code>--uri</code>, <code>--drop</code> e o caminho do backup.</li>
+  <li>Ler o log da restauração linha por linha — inclusive o <code>skipping prelude.json</code>.</li>
+  <li>Por que o <code>--drop</code> é quase sempre necessário e qual é o preço dele.</li>
+  <li>Restaurar num banco com <strong>outro nome</strong> com <code>--nsFrom</code> e <code>--nsTo</code>.</li>
+  <li>Restaurar uma coleção só, por arquivo ou por <code>--nsInclude</code>.</li>
+  <li>Combinar <code>--gzip</code> e <code>--archive</code> com o que o dump gravou.</li>
+  <li>Como os <strong>índices</strong> voltam do <code>.metadata.json</code> e quanto isso custa.</li>
+  <li>Os erros reais: chave duplicada, <code>.gz</code> sem <code>--gzip</code> e pasta que não existe.</li>
+  <li>O roteiro do ensaio de restauração, para fazer antes do desastre.</li>
+</ul>
+</div>
+
+<p>As saídas foram colhidas num <strong>MongoDB 8.0.4</strong> com as ferramentas <strong>100.12.0</strong>, na máquina fictícia da Ana (<code>ana@notebook</code>, <code>/home/ana</code>, fuso <code>America/Sao_Paulo</code>). O banco é o <code>loja</code> (3 usuários, 3 produtos, 2 pedidos) e o backup é o da aula <a href="mongodump.html">mongodump</a>, feito no mesmo dia.</p>
+
+<hr>
+
+<h2>1. A ideia: o ensaio do desempacotamento</h2>
+
+<p>Quem já mudou de casa sabe que a mudança tem dois dias. No primeiro, tudo é embalado e etiquetado; no segundo, as caixas são abertas e cada coisa volta ao lugar. O primeiro dia é emocionante; o segundo é o que resolve a vida. Backup é igual: fazer é a parte fácil, <strong>devolver</strong> é a parte que precisa de ensaio.</p>
+
+<p>O <code>mongorestore</code> é o segundo dia. Ele abre a pasta que o <code>mongodump</code> criou, lê cada <code>.bson</code>, reconstrói os documentos e os <strong>insere</strong> no servidor que você apontar. Como a inserção é feita com o mesmo <code>_id</code> que estava no arquivo, o banco resultante é uma cópia fiel — e é justamente esse detalhe que provoca o erro mais comum da aula: se o documento já existe lá, o insert falha com chave duplicada.</p>
+
+<p>Repare no que o <code>mongorestore</code> <strong>não</strong> é: ele não "desfaz" nada sozinho. Ele insere. Se você restaurar por cima de uma coleção que já tem os mesmos <code>_id</code>, os documentos do arquivo não entram — a menos que você mande <strong>apagar antes</strong> com <code>--drop</code>. Entender essa mecânica é o que separa "restaurei e voltou" de "restaurei e não mudou nada".</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No segundo dia da mudança</th><th>No <code>mongorestore</code></th></tr>
+<tr><td>Abrir a caixa etiquetada</td><td>Ler o arquivo <code>usuarios.bson</code></td></tr>
+<tr><td>Guardar no armário novo</td><td>Inserir os documentos no servidor do <code>--uri</code></td></tr>
+<tr><td>Recolocar as etiquetas nas gavetas</td><td>Recriar os índices a partir do <code>.metadata.json</code></td></tr>
+<tr><td>Esvaziar a gaveta antes de repor</td><td><code>--drop</code></td></tr>
+<tr><td>Montar uma casa igual, em outro endereço</td><td><code>--nsFrom</code> / <code>--nsTo</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Backup sem restore testado não é backup</strong>
+<p>Enquanto ninguém abriu a caixa, você não sabe se ela está molhada, se o arquivo foi cortado no meio ou se a versão do servidor é incompatível. A seção 9 traz o roteiro do ensaio — e ele deve ser feito no mesmo dia em que você cria o backup, não no dia do desastre.</p>
+</div>
+
+<hr>
+
+<h2>2. O comando mínimo, parte por parte</h2>
+
+<p>O <code>mongorestore</code> recebe o endereço do servidor de destino e o <strong>caminho da pasta</strong> do dump. Nada mais é obrigatório. O comando abaixo foi rodado logo depois de a Ana apagar as coleções por acidente (a história da seção 3):</p>
+
+<pre class="file" data-file="terminal">mongorestore --uri="mongodb://127.0.0.1:27017" --drop backup-2026-11-25</pre>
+
+<dl class="anatomy">
+  <dt>mongorestore</dt><dd>o <strong>programa</strong> que restaura. Roda no terminal, fora do <code>mongosh</code>, e ao contrário do <code>mongodump</code>, ele <strong>escreve</strong>: cada documento do arquivo vira um insert no servidor.</dd>
+  <dt>--uri</dt><dd>o <strong>destino</strong>. Aqui <em>não</em> se escolhe o banco: o nome vem de dentro do backup. Se o servidor de destino for outro (de teste, por exemplo), é só trocar o endereço — e usar <code>--nsFrom/--nsTo</code> se quiser trocar o nome do banco (seção 4).</dd>
+  <dt>--drop</dt><dd><strong>apaga</strong> cada coleção de destino antes de inserir os documentos daquela coleção. Sem ele, o <code>mongorestore</code> tenta inserir por cima do que existe e falha nos <code>_id</code> repetidos (seção 3).</dd>
+  <dt>backup-2026-11-25</dt><dd>o <strong>caminho do backup</strong>, o último argumento, sem nome de opção. Pode ser uma pasta (a que o <code>mongodump --out</code> criou) ou um único arquivo <code>.bson</code>.</dd>
+</dl>
+
+<pre class="term">$ mongorestore --uri="mongodb://127.0.0.1:27017" --drop backup-2026-11-25
+2026-11-25T20:13:12.386-0300	preparing collections to restore from
+2026-11-25T20:13:12.386-0300	don't know what to do with file "backup-2026-11-25/loja/prelude.json", skipping...
+2026-11-25T20:13:12.386-0300	reading metadata for loja.usuarios from backup-2026-11-25/loja/usuarios.metadata.json
+2026-11-25T20:13:12.387-0300	reading metadata for loja.pedidos from backup-2026-11-25/loja/pedidos.metadata.json
+2026-11-25T20:13:12.387-0300	reading metadata for loja.produtos from backup-2026-11-25/loja/produtos.metadata.json
+2026-11-25T20:13:12.391-0300	dropping collection loja.usuarios before restoring
+2026-11-25T20:13:12.391-0300	dropping collection loja.produtos before restoring
+2026-11-25T20:13:12.391-0300	dropping collection loja.pedidos before restoring
+2026-11-25T20:13:12.442-0300	restoring loja.pedidos from backup-2026-11-25/loja/pedidos.bson
+2026-11-25T20:13:12.443-0300	restoring loja.usuarios from backup-2026-11-25/loja/usuarios.bson
+2026-11-25T20:13:12.463-0300	finished restoring loja.usuarios (3 documents, 0 failures)
+2026-11-25T20:13:12.463-0300	finished restoring loja.pedidos (2 documents, 0 failures)
+2026-11-25T20:13:12.463-0300	restoring loja.produtos from backup-2026-11-25/loja/produtos.bson
+2026-11-25T20:13:12.479-0300	finished restoring loja.produtos (3 documents, 0 failures)
+2026-11-25T20:13:12.479-0300	no indexes to restore for collection loja.usuarios
+2026-11-25T20:13:12.479-0300	no indexes to restore for collection loja.pedidos
+2026-11-25T20:13:12.479-0300	no indexes to restore for collection loja.produtos
+2026-11-25T20:13:12.479-0300	8 document(s) restored successfully. 0 document(s) failed to restore.
+</pre>
+
+<p>Vale ler esse log com calma, porque é ele que você vai encarar no dia do susto:</p>
+
+<ul>
+  <li><code>preparing collections to restore from</code> — "preparando as coleções de onde restaurar": ele está varrendo a pasta para montar a lista.</li>
+  <li><code>don't know what to do with file "…/prelude.json", skipping...</code> — "não sei o que fazer com o prelude.json, pulando". É <strong>esperado</strong>: aquele arquivo só registra versões, não tem dados. Não é erro.</li>
+  <li><code>reading metadata for loja.usuarios</code> — leu o <code>.metadata.json</code>, onde estão os índices. Sem esse arquivo, os índices não voltam (seção 7).</li>
+  <li><code>dropping collection loja.usuarios before restoring</code> — o <code>--drop</code> em ação: a coleção antiga foi apagada antes da inserção.</li>
+  <li><code>finished restoring loja.usuarios (3 documents, 0 failures)</code> — o número que interessa: 3 documentos, nenhuma falha.</li>
+  <li><code>no indexes to restore for collection loja.usuarios</code> — não havia índice além do <code>_id_</code> para recriar. Se houvesse um índice em <code>cidade</code>, você veria <code>restoring indexes…</code> (seção 7).</li>
+  <li><code>8 document(s) restored successfully. 0 document(s) failed to restore.</code> — o resumo geral: 3 + 2 + 3 = 8.</li>
+</ul>
+
+<p>Conferindo no <code>mongosh</code>, do jeito que você já sabe:</p>
+
+<pre class="term">$ mongosh
+test> use loja
+switched to db loja
+loja> db.getCollectionNames()
+[ 'usuarios', 'pedidos', 'produtos' ]
+loja> db.produtos.countDocuments()
+3
+</pre>
+
+<div class="trymongosh" data-goal="out:3">
+<p class="try-task"><strong>Missão:</strong> o restore terminou dizendo <code>3 documents</code> para os produtos. Confirme isso contando a coleção inteira — o código abaixo conta só a categoria <code>roupa</code>. Clique em Rodar quando estiver certo.</p>
+<pre class="script" data-file="mongosh">db.produtos.countDocuments({ categoria: "roupa" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>3. <code>--drop</code>: por que quase sempre, e o que ele custa</h2>
+
+<p>Tirado o <code>--drop</code>, o <code>mongorestore</code> não apaga nada: ele tenta <strong>inserir</strong> os documentos do arquivo na coleção que já está lá. Como o <code>_id</code> é único, cada documento que já existe provoca um erro — e o programa, educado, continua nos próximos e conta as falhas no fim:</p>
+
+<pre class="term">$ mongorestore --uri="mongodb://127.0.0.1:27017" --nsFrom='loja.*' --nsTo='loja_restauro.*' backup-2026-11-25
+… (as primeiras linhas são iguais às da seção 2) …
+2026-11-25T20:06:39.322-0300	restoring to existing collection loja_restauro.usuarios without dropping
+2026-11-25T20:06:39.322-0300	restoring loja_restauro.usuarios from backup-2026-11-25/loja/usuarios.bson
+2026-11-25T20:06:39.335-0300	continuing through error: E11000 duplicate key error collection: loja_restauro.usuarios index: _id_ dup key: { _id: 1 }
+2026-11-25T20:06:39.335-0300	continuing through error: E11000 duplicate key error collection: loja_restauro.usuarios index: _id_ dup key: { _id: 2 }
+2026-11-25T20:06:39.335-0300	continuing through error: E11000 duplicate key error collection: loja_restauro.usuarios index: _id_ dup key: { _id: 3 }
+2026-11-25T20:06:39.335-0300	finished restoring loja_restauro.usuarios (0 documents, 3 failures)
+… (o mesmo para pedidos e produtos) …
+2026-11-25T20:06:39.346-0300	0 document(s) restored successfully. 8 document(s) failed to restore.
+</pre>
+
+<p>A linha <code>restoring to existing collection … without dropping</code> é o aviso: "estou restaurando numa coleção que já existe, sem apagar". Depois vem o erro <code>E11000 duplicate key error</code> — o código E11000 é o erro de chave duplicada do MongoDB, e <code>dup key: { _id: 1 }</code> diz <em>qual</em> valor já estava lá. O resumo final é cruel e claro: <strong>0 restaurados, 8 falharam</strong>.</p>
+
+<p>Com <code>--drop</code>, o mesmo comando funciona: a coleção é apagada, os documentos entram do zero. No log da seção 2 você viu as linhas <code>dropping collection … before restoring</code>. Esse é o caminho normal de uma recuperação.</p>
+
+<p>E o custo? O <code>--drop</code> <strong>apaga dados de verdade</strong>. Se a sua coleção de destino tem documentos que <em>não</em> estão no backup, eles somem sem cópia. É por isso que a ordem mental correta é: <em>"o backup é a fonte da verdade? então <code>--drop</code>"</em>. Se a resposta for "não, eu só quero acrescentar o que falta", então <strong>não</strong> use <code>--drop</code> e aceite as falhas de duplicata como "já estava lá".</p>
+
+<div class="note">
+<strong>O <code>--drop</code> apaga a coleção inteira, não só os documentos do arquivo</strong>
+<p>Ele faz <code>drop()</code> na coleção de destino e depois recria. Isso significa que os <strong>índices</strong> também somem e voltam só os que estão no <code>.metadata.json</code>. Índice que você criou depois do backup não volta.</p>
+</div>
+
+<div class="trymongosh" data-goal="cmd:insertMany\(\s*\[ out:Adesivo">
+<p class="try-task"><strong>Missão:</strong> o <code>--drop</code> apagou os produtos. Refaça à mão o que o <code>mongorestore</code> faz: insira os três documentos do backup nesta coleção vazia e mostre os nomes. O código abaixo só apaga e conta — complete com o <code>insertMany()</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.deleteMany({})
+db.produtos.find({}, { _id: 0, nome: 1 })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.deleteMany({})
+db.produtos.insertMany([
+  { _id: 1, nome: "Camiseta", preco: 49.9, estoque: 10, categoria: "roupa" },
+  { _id: 2, nome: "Caneca", preco: 29.9, estoque: 0, categoria: "casa" },
+  { _id: 3, nome: "Adesivo", preco: 5, estoque: 100, categoria: "casa" }
+])
+db.produtos.find({}, { _id: 0, nome: 1 })</pre>
+</div>
+
+<hr>
+
+<h2>4. Restaurar com outro nome: <code>--nsFrom</code> e <code>--nsTo</code></h2>
+
+<p>Situação comum: você quer <strong>conferir</strong> o backup sem estragar o banco que está no ar. A solução é restaurar num banco novo, com outro nome, e olhar lá. Quem troca o nome é o par <code>--nsFrom</code>/<code>--nsTo</code> — <em>ns</em> é abreviação de <em>namespace</em>, o "banco.coleção" de cada arquivo.</p>
+
+<pre class="file" data-file="terminal">mongorestore --uri="mongodb://127.0.0.1:27017" --nsFrom='loja.*' --nsTo='loja_restauro.*' backup-2026-11-25</pre>
+
+<dl class="anatomy">
+  <dt>--nsFrom='loja.*'</dt><dd>o <strong>nome que está no arquivo</strong>. O asterisco é curinga: "qualquer coleção do banco <code>loja</code>". Entre aspas simples porque o terminal trataria o <code>*</code> como "todos os arquivos desta pasta" — e aí o comando quebra antes de começar.</dd>
+  <dt>--nsTo='loja_restauro.*'</dt><dd>o <strong>nome que vai ser usado no destino</strong>. O <code>*</code> mantém o nome da coleção: <code>usuarios</code> continua <code>usuarios</code>, só muda o banco. Renomear <em>a coleção</em> é outro trabalho: restaure o arquivo <code>.bson</code> com <code>--db</code> e <code>--collection</code> (seção 5).</dd>
+  <dt>os dois juntos</dt><dd>formam uma <strong>regra de tradução</strong>: "todo arquivo que se chama <code>loja.algo</code> vira <code>loja_restauro.algo</code>". Sem os dois, o restore usa o nome original do arquivo.</dd>
+</dl>
+
+<pre class="term">$ mongorestore --uri="mongodb://127.0.0.1:27017" --nsFrom='loja.*' --nsTo='loja_restauro.*' backup-2026-11-25
+2026-11-25T20:06:36.438-0300	preparing collections to restore from
+2026-11-25T20:06:36.438-0300	don't know what to do with file "backup-2026-11-25/loja/prelude.json", skipping...
+2026-11-25T20:06:36.438-0300	reading metadata for loja_restauro.pedidos from backup-2026-11-25/loja/pedidos.metadata.json
+2026-11-25T20:06:36.438-0300	reading metadata for loja_restauro.produtos from backup-2026-11-25/loja/produtos.metadata.json
+2026-11-25T20:06:36.438-0300	reading metadata for loja_restauro.usuarios from backup-2026-11-25/loja/usuarios.metadata.json
+2026-11-25T20:06:36.460-0300	restoring loja_restauro.usuarios from backup-2026-11-25/loja/usuarios.bson
+2026-11-25T20:06:36.481-0300	finished restoring loja_restauro.usuarios (3 documents, 0 failures)
+2026-11-25T20:06:36.483-0300	restoring loja_restauro.produtos from backup-2026-11-25/loja/produtos.bson
+2026-11-25T20:06:36.497-0300	finished restoring loja_restauro.produtos (3 documents, 0 failures)
+2026-11-25T20:06:36.499-0300	restoring loja_restauro.pedidos from backup-2026-11-25/loja/pedidos.bson
+2026-11-25T20:06:36.539-0300	finished restoring loja_restauro.pedidos (2 documents, 0 failures)
+2026-11-25T20:06:36.539-0300	no indexes to restore for collection loja_restauro.pedidos
+2026-11-25T20:06:36.539-0300	no indexes to restore for collection loja_restauro.produtos
+2026-11-25T20:06:36.539-0300	no indexes to restore for collection loja_restauro.usuarios
+2026-11-25T20:06:36.539-0300	8 document(s) restored successfully. 0 document(s) failed to restore.
+</pre>
+
+<p>Repare que o log fala em <code>loja_restauro.usuarios</code> ao restaurar, mas continua lendo de <code>backup-2026-11-25/loja/usuarios.bson</code>. A tradução acontece só no destino. Conferindo:</p>
+
+<pre class="term">$ mongosh
+test> use loja_restauro
+switched to db loja_restauro
+loja_restauro> db.getCollectionNames()
+[ 'pedidos', 'produtos', 'usuarios' ]
+loja_restauro> db.usuarios.countDocuments()
+3
+</pre>
+
+<p>Esse é o jeito <strong>seguro</strong> de testar um backup: restaurar num banco paralelo, comparar com o de produção e, quando estiver convencido, apagar o paralelo (<code>db.getSiblingDB("loja_restauro").dropDatabase()</code>). Custa espaço em disco e tempo de CPU — restaurar 10 GB não é instantâneo —, mas é o único teste que não arrisca o banco bom.</p>
+
+<hr>
+
+<h2>5. Restaurar só um pedaço</h2>
+
+<p>Três recortes diferentes, para três necessidades diferentes.</p>
+
+<p><strong>1) Um arquivo <code>.bson</code> só.</strong> Se você só quer a coleção de produtos, aponte o <code>mongorestore</code> para o arquivo dela e diga o destino com <code>--db</code> e <code>--collection</code>:</p>
+
+<pre class="file" data-file="terminal">mongorestore --uri="mongodb://127.0.0.1:27017" --db=loja --collection=produtos_copia backup-2026-11-25/loja/produtos.bson</pre>
+
+<pre class="term">$ mongorestore --uri="mongodb://127.0.0.1:27017" --db=loja --collection=produtos_copia backup-2026-11-25/loja/produtos.bson
+2026-11-25T20:06:39.656-0300	checking for collection data in backup-2026-11-25/loja/produtos.bson
+2026-11-25T20:06:39.656-0300	reading metadata for loja.produtos_copia from backup-2026-11-25/loja/produtos.metadata.json
+2026-11-25T20:06:39.685-0300	restoring loja.produtos_copia from backup-2026-11-25/loja/produtos.bson
+2026-11-25T20:06:39.727-0300	finished restoring loja.produtos_copia (3 documents, 0 failures)
+2026-11-25T20:06:39.727-0300	no indexes to restore for collection loja.produtos_copia
+2026-11-25T20:06:39.727-0300	3 document(s) restored successfully. 0 document(s) failed to restore.
+</pre>
+
+<p>Note que ele achou o <code>.metadata.json</code> sozinho, na mesma pasta do <code>.bson</code> — os dois andam juntos. E a coleção nasceu com nome novo (<code>produtos_copia</code>) ao lado da original, que ficou intacta. É a maneira mais cirúrgica de "volta só essa gaveta".</p>
+
+<p><strong>2) Filtrar por nome de coleção</strong> dentro da pasta inteira, com <code>--nsInclude</code>:</p>
+
+<pre class="file" data-file="terminal">mongorestore --uri="mongodb://127.0.0.1:27017" --drop --nsInclude='loja.produtos' backup-2026-11-25</pre>
+
+<pre class="term">$ mongorestore --uri="mongodb://127.0.0.1:27017" --drop --nsInclude='loja.produtos' backup-2026-11-25
+2026-11-25T20:12:52.588-0300	preparing collections to restore from
+2026-11-25T20:12:52.588-0300	don't know what to do with file "backup-2026-11-25/loja/prelude.json", skipping...
+2026-11-25T20:12:52.588-0300	reading metadata for loja.produtos from backup-2026-11-25/loja/produtos.metadata.json
+2026-11-25T20:12:52.589-0300	dropping collection loja.produtos before restoring
+2026-11-25T20:12:52.597-0300	restoring loja.produtos from backup-2026-11-25/loja/produtos.bson
+2026-11-25T20:12:52.608-0300	finished restoring loja.produtos (3 documents, 0 failures)
+2026-11-25T20:12:52.608-0300	no indexes to restore for collection loja.produtos
+2026-11-25T20:12:52.608-0300	3 document(s) restored successfully. 0 document(s) failed to restore.
+</pre>
+
+<p>Aqui a Ana tinha apagado os produtos de verdade (<code>db.produtos.deleteMany({})</code> deixou a coleção com zero documentos) e restaurou <strong>só</strong> os produtos, sem tocar em usuários e pedidos. O <code>--nsInclude</code> aceita padrões: <code>'loja.*'</code> é tudo do banco, <code>'*.usuarios'</code> é a coleção <code>usuarios</code> em qualquer banco, e dá para repetir a opção.</p>
+
+<p><strong>3) Excluir uma coleção</strong> do restore, com <code>--nsExclude</code>. Útil quando a pasta tem uma coleção de log gigante e você não quer esperar por ela. A lógica é a mesma, invertida.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Use</th><th>Efeito</th></tr>
+<tr><td>tudo, com os mesmos nomes</td><td>o caminho da pasta</td><td>restaura cada <code>.bson</code> com o nome original</td></tr>
+<tr><td>tudo, em outro banco</td><td><code>--nsFrom</code> + <code>--nsTo</code></td><td>traduz <code>loja.*</code> para <code>outro.*</code></td></tr>
+<tr><td>uma coleção, com nome novo</td><td><code>--db</code> + <code>--collection</code> + arquivo <code>.bson</code></td><td>restaura só aquele arquivo</td></tr>
+<tr><td>uma coleção, com nome original</td><td><code>--nsInclude='loja.produtos'</code></td><td>filtra a pasta pela coleção</td></tr>
+<tr><td>tudo menos uma coleção</td><td><code>--nsExclude='loja.logs'</code></td><td>pula aquela coleção</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. <code>--gzip</code> e <code>--archive</code>: casando com o dump</h2>
+
+<p>Se o backup foi comprimido, o restore precisa saber. E se foi feito num arquivo único, o caminho de entrada é outro. A regra é simples: <strong>o restore repete as opções de formato do dump</strong>.</p>
+
+<pre class="file" data-file="terminal">mongorestore --uri="mongodb://127.0.0.1:27017" --gzip --nsFrom='loja.*' --nsTo='loja_gz.*' backup-gz
+
+mongorestore --uri="mongodb://127.0.0.1:27017" --gzip --archive=loja-2026-11-25.archive --nsFrom='loja.*' --nsTo='loja_arq.*'</pre>
+
+<dl class="anatomy">
+  <dt>--gzip</dt><dd>diz que os arquivos estão <strong>comprimidos</strong>. Sem isso, o programa lê o cabeçalho, não reconhece o formato e pula o arquivo — sem erro vermelho, só um <code>skipping</code> (seção 8).</dd>
+  <dt>--archive=arquivo</dt><dd>lê de um <strong>arquivo único</strong> em vez de uma pasta. Já <code>--archive</code> sozinho lê da entrada padrão, o que permite <code>mongodump --archive | mongorestore --archive</code> de um servidor para outro.</dd>
+  <dt>--nsFrom / --nsTo</dt><dd>funcionam igual nos dois casos: são regras sobre <em>nomes</em>, não sobre o formato do arquivo.</dd>
+</dl>
+
+<pre class="term">$ mongorestore --uri="mongodb://127.0.0.1:27017" --gzip --nsFrom='loja.*' --nsTo='loja_gz.*' backup-gz
+2026-11-25T20:06:48.709-0300	no indexes to restore for collection loja_gz.pedidos
+2026-11-25T20:06:48.709-0300	no indexes to restore for collection loja_gz.produtos
+2026-11-25T20:06:48.709-0300	no indexes to restore for collection loja_gz.usuarios
+2026-11-25T20:06:48.709-0300	8 document(s) restored successfully. 0 document(s) failed to restore.
+$ mongorestore --uri="mongodb://127.0.0.1:27017" --gzip --archive=loja-2026-11-25.archive --nsFrom='loja.*' --nsTo='loja_arq.*'
+2026-11-25T20:06:49.105-0300	no indexes to restore for collection loja_arq.usuarios
+2026-11-25T20:06:49.105-0300	no indexes to restore for collection loja_arq.pedidos
+2026-11-25T20:06:49.105-0300	no indexes to restore for collection loja_arq.produtos
+2026-11-25T20:06:49.105-0300	8 document(s) restored successfully. 0 document(s) failed to restore.
+</pre>
+
+<p>Os dois caminhos dão no mesmo: 8 documentos. A diferença é o que você tem em mãos — uma pasta (que dá para inspecionar com <code>bsondump</code>) ou um arquivo só (que dá para copiar de uma vez). O custo do <code>--gzip</code> aparece no tempo: descomprimir consome CPU, e restaurar N gigabytes comprimidos demora mais do que os mesmos N gigabytes crus — quanto mais, maior a coleção.</p>
+
+<hr>
+
+<h2>7. Os índices voltam — e isso tem preço</h2>
+
+<p>No primeiro exemplo, o log disse <code>no indexes to restore</code> porque a coleção só tinha o índice automático <code>_id_</code>. Vamos ver o caso em que há um índice de verdade: a Ana criou um índice em <code>cidade</code>, fez o dump, restaurou noutro banco e conferiu.</p>
+
+<pre class="file" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })</pre>
+
+<pre class="term">loja> db.usuarios.createIndex({ cidade: 1 })
+cidade_1
+loja> db.usuarios.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { cidade: 1 }, name: 'cidade_1' }
+]
+</pre>
+
+<p>Agora o <code>.metadata.json</code> que o dump gravou passou a listar os dois índices:</p>
+
+<pre class="term">$ cat bk-idx/loja/usuarios.metadata.json
+{"indexes":[{"v":{"$numberInt":"2"},"key":{"_id":{"$numberInt":"1"}},"name":"_id_"},{"v":{"$numberInt":"2"},"key":{"cidade":{"$numberInt":"1"}},"name":"cidade_1"}],"uuid":"eab5fa0776f84d108361ee7e07b4dd10","collectionName":"usuarios","type":"collection"}
+</pre>
+
+<p>E na restauração esse conteúdo é usado de verdade:</p>
+
+<pre class="term">$ mongorestore --uri="mongodb://127.0.0.1:27017" --nsFrom='loja.*' --nsTo='loja_idx.*' bk-idx
+2026-11-25T20:12:42.611-0300	preparing collections to restore from
+2026-11-25T20:12:42.612-0300	don't know what to do with file "bk-idx/loja/prelude.json", skipping...
+2026-11-25T20:12:42.612-0300	reading metadata for loja_idx.usuarios from bk-idx/loja/usuarios.metadata.json
+2026-11-25T20:12:42.620-0300	restoring loja_idx.usuarios from bk-idx/loja/usuarios.bson
+2026-11-25T20:12:42.631-0300	finished restoring loja_idx.usuarios (3 documents, 0 failures)
+2026-11-25T20:12:42.631-0300	restoring indexes for collection loja_idx.usuarios from metadata
+2026-11-25T20:12:42.631-0300	index: &amp;idx.IndexDocument{Options:primitive.M{"name":"cidade_1", "v":2}, Key:primitive.D{primitive.E{Key:"cidade", Value:1}}, PartialFilterExpression:primitive.D(nil)}
+2026-11-25T20:12:42.730-0300	3 document(s) restored successfully. 0 document(s) failed to restore.
+</pre>
+
+<p>A linha <code>restoring indexes for collection … from metadata</code> é a prova de que os índices voltaram. A linha seguinte é feia — <code>&amp;idx.IndexDocument{…}</code> é um pedaço de estrutura interna do programa vazando no log (Go, a linguagem das ferramentas) — mas ela diz o essencial: índice <code>cidade_1</code>, chave <code>cidade</code>, ordem <code>1</code>. Conferindo pelo <code>mongosh</code>:</p>
+
+<pre class="term">$ mongosh
+test> use loja_idx
+switched to db loja_idx
+loja_idx> db.usuarios.getIndexes()
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  { v: 2, key: { cidade: 1 }, name: 'cidade_1' }
+]
+</pre>
+
+<p>O custo de restaurar índices é real: cada índice é <strong>construído do zero</strong> depois que os documentos entram. Numa coleção de 10 milhões de documentos, o restore dos dados pode levar 5 minutos e a construção dos índices mais 10. É por isso que restaurar demora mais do que parece — e por isso vale a pena conferir no fim com <code>getIndexes()</code> se os índices que importam voltaram.</p>
+
+<div class="trymongosh" data-goal="outre:name: 'cidade_1'">
+<p class="try-task"><strong>Missão:</strong> o restore trouxe os documentos, mas a Ana desconfia que o índice sumiu. O código abaixo lista os índices existentes: crie o índice em <code>cidade</code> e liste de novo, para ver a diferença.</p>
+<pre class="script" data-file="mongosh">db.usuarios.getIndexes()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ cidade: 1 })
+db.usuarios.getIndexes()</pre>
+</div>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — chave duplicada: o restore "não fez nada"</strong>
+<p>Você restaura sem <code>--drop</code> numa coleção que já tem os documentos. O programa continua até o fim e resume com <code>0 document(s) restored successfully</code>:</p>
+<pre class="file" data-file="terminal">mongorestore --uri="mongodb://127.0.0.1:27017" --nsFrom='loja.*' --nsTo='loja_restauro.*' backup-2026-11-25</pre>
+<pre class="out">2026-11-25T20:06:39.322-0300	restoring to existing collection loja_restauro.usuarios without dropping
+2026-11-25T20:06:39.335-0300	continuing through error: E11000 duplicate key error collection: loja_restauro.usuarios index: _id_ dup key: { _id: 1 }
+2026-11-25T20:06:39.346-0300	0 document(s) restored successfully. 8 document(s) failed to restore.</pre>
+<p>"E11000 duplicate key error" = erro de chave duplicada; "dup key: { _id: 1 }" = o valor 1 já existe no índice <code>_id_</code>. Conserto: <code>--drop</code> se o backup é a verdade; ou apagar só os documentos que quer repor com <code>deleteMany()</code> antes de restaurar.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — restaurar pasta comprimida sem <code>--gzip</code></strong>
+<p>O backup foi feito com <code>--gzip</code> (arquivos <code>.gz</code>) e você esquece a opção no restore. Nada é restaurado e nenhuma linha fica vermelha:</p>
+<pre class="file" data-file="terminal">mongorestore --uri="mongodb://127.0.0.1:27017" --nsFrom='loja.*' --nsTo='loja_gz.*' backup-gz</pre>
+<pre class="out">2026-11-25T20:06:48.556-0300	preparing collections to restore from
+2026-11-25T20:06:48.556-0300	don't know what to do with file "backup-gz/loja/pedidos.bson.gz", skipping...
+2026-11-25T20:06:48.556-0300	don't know what to do with file "backup-gz/loja/pedidos.metadata.json.gz", skipping...
+… (uma linha de skipping para cada arquivo) …
+2026-11-25T20:06:48.556-0300	0 document(s) restored successfully. 0 document(s) failed to restore.</pre>
+<p>"don't know what to do with file … skipping" = "não sei o que fazer com este arquivo, pulando". Ele não conhece a extensão <code>.gz</code> sem a opção. Conserto: repetir <code>--gzip</code>, igual ao dump que gerou a pasta.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o caminho do backup não existe</strong>
+<p>Um espaço a mais, uma pasta digitada errado, e o programa nem chega a conectar de verdade:</p>
+<pre class="file" data-file="terminal">mongorestore --uri="mongodb://127.0.0.1:27017" backup-nao-existe</pre>
+<pre class="out">2026-11-25T20:06:49.302-0300	Failed: mongorestore target 'backup-nao-existe' invalid: stat backup-nao-existe: no such file or directory
+2026-11-25T20:06:49.302-0300	0 document(s) restored successfully. 0 document(s) failed to restore.</pre>
+<p>"no such file or directory" = "arquivo ou diretório não encontrado": o caminho é relativo ao diretório em que o terminal está. Confira com <code>ls</code> antes. E existe um gêmeo desse erro para o arquivo único: <code>Failed: stream or file does not appear to be a mongodump archive</code> — que é o que aparece quando você aponta <code>--archive</code> para um <code>.archive</code> comprimido e esquece o <code>--gzip</code>.</p>
+</div>
+
+<hr>
+
+<h2>9. O ensaio geral: o roteiro do teste de restauração</h2>
+
+<p>Este é o trecho que vale imprimir e colar na parede. Fazer uma vez, de preferência no mesmo dia do primeiro backup, e repetir a cada mudança de servidor ou de versão.</p>
+
+<ol>
+  <li><strong>Escolha um banco de teste</strong>, nunca o de produção: <code>--nsFrom='loja.*' --nsTo='loja_teste.*'</code>.</li>
+  <li><strong>Restaure</strong> e leia o resumo: <code>N document(s) restored successfully. 0 document(s) failed to restore.</code> Se houver falhas, pare aqui e investigue.</li>
+  <li><strong>Conte</strong> cada coleção no banco de teste e compare com a origem: <code>db.usuarios.countDocuments()</code> nos dois.</li>
+  <li><strong>Confira um documento conhecido</strong> pelo <code>_id</code>: o <code>findOne({ _id: 1 })</code> tem de devolver os mesmos campos e valores.</li>
+  <li><strong>Confira os índices</strong> com <code>getIndexes()</code> — em especial os únicos, que garantem a regra de negócio.</li>
+  <li><strong>Rode uma consulta de verdade</strong> no banco restaurado (a do relatório do contador, por exemplo) e veja se o resultado faz sentido.</li>
+  <li><strong>Anote o tempo</strong> que levou. No dia do desastre, esse número é o seu prazo.</li>
+  <li><strong>Apague o banco de teste</strong> com <code>dropDatabase()</code> — senão ele vira lixo ocupando disco.</li>
+</ol>
+
+<pre class="file" data-file="terminal">mongorestore --uri="mongodb://127.0.0.1:27017" --nsFrom='loja.*' --nsTo='loja_teste.*' backup-2026-11-25</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Pergunta do ensaio</th><th>Comando no <code>mongosh</code></th><th>O que é bom ver</th></tr>
+<tr><td>Quantas coleções vieram?</td><td><code>db.getCollectionNames()</code></td><td>as mesmas da origem</td></tr>
+<tr><td>Quantos documentos?</td><td><code>db.usuarios.countDocuments()</code></td><td>igual ao número do log</td></tr>
+<tr><td>O conteúdo está certo?</td><td><code>db.usuarios.findOne({ _id: 1 })</code></td><td>os campos e valores originais</td></tr>
+<tr><td>Os índices voltaram?</td><td><code>db.usuarios.getIndexes()</code></td><td>os mesmos nomes de índice</td></tr>
+<tr><td>Quanto tempo levou?</td><td>o relógio do log</td><td>um número que você possa citar</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de trazer os dados de volta</h2>
+
+<p>Restaurar não é a única maneira de repor dados, mas é a única que devolve <strong>o que era</strong>. As outras trazem <em>o que está no arquivo</em>, que pode ser diferente.</p>
+
+<pre class="file" data-file="formas.sh"># 1) voltar ao estado do backup, com índices (o desta aula)
+mongorestore --uri="mongodb://127.0.0.1:27017" --drop backup-2026-11-25
+
+# 2) trazer só os documentos de um arquivo JSON (sem índices, sem byte a byte)
+mongoimport --uri="mongodb://127.0.0.1:27017/loja" --collection=produtos --mode=upsert --file=produtos.json
+
+# 3) copiar a coleção dentro do próprio servidor, sem arquivo
+db.produtos.aggregate([{ $match: {} }, { $out: "produtos_copia" }])
+
+# 4) desfazer um delete específico, à mão
+db.produtos.insertMany([{ _id: 2, nome: "Caneca", preco: 29.9, estoque: 0, categoria: "casa" }])</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>Caminho</th><th>Por quê</th></tr>
+<tr><td>o banco sumiu / corrompeu</td><td><code>mongorestore</code></td><td>devolve dados e índices</td></tr>
+<tr><td>preciso de uma coleção de volta</td><td><code>mongorestore --nsInclude</code></td><td>cirúrgico</td></tr>
+<tr><td>trazer dados de outra pessoa</td><td><code>mongoimport</code></td><td>o arquivo é texto, não backup</td></tr>
+<tr><td>testar o restore sem risco</td><td><code>--nsFrom/--nsTo</code></td><td>banco paralelo</td></tr>
+<tr><td>copiar uma coleção no mesmo servidor</td><td><code>$out</code> na agregação</td><td>rápido, sem arquivo</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção</th><th>O que faz</th></tr>
+<tr><td><code>--uri="mongodb://…"</code></td><td>servidor de destino (o banco vem do backup)</td></tr>
+<tr><td><code>--drop</code></td><td>apaga cada coleção de destino antes de restaurar</td></tr>
+<tr><td><code>--nsFrom='loja.*'</code></td><td>nome de origem a ser traduzido</td></tr>
+<tr><td><code>--nsTo='outro.*'</code></td><td>nome de destino da tradução</td></tr>
+<tr><td><code>--nsInclude='loja.produtos'</code></td><td>restaura só os nomes que casam (aceita <code>*</code>)</td></tr>
+<tr><td><code>--nsExclude='loja.logs'</code></td><td>pula os nomes que casam</td></tr>
+<tr><td><code>--db</code> + <code>--collection</code></td><td>destino explícito ao restaurar um arquivo <code>.bson</code></td></tr>
+<tr><td><code>--gzip</code></td><td>os arquivos estão comprimidos</td></tr>
+<tr><td><code>--archive=arquivo</code></td><td>lê de um arquivo único (sem valor: entrada padrão)</td></tr>
+<tr><td><code>--oplogReplay</code></td><td>reaplica o <code>oplog.bson</code> do dump com <code>--oplog</code></td></tr>
+<tr><td><code>--numParallelCollections=N</code></td><td>quantas coleções restaurar ao mesmo tempo</td></tr>
+<tr><td><code>--quiet</code></td><td>esconde o log, deixando só o resultado final</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Para que serve o <code>--drop</code> no <code>mongorestore</code>?</p><label><input type="radio" name="q1"> para apagar o backup depois de restaurar</label><label><input type="radio" name="q1"> para apagar a coleção de destino antes de inserir os documentos do backup</label><label><input type="radio" name="q1"> para pular documentos com erro</label><label><input type="radio" name="q1"> para restaurar só os índices</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Você quer testar um backup sem risco para o banco em produção. O que usa?</p><label><input type="radio" name="q2"> <code>--drop</code> no banco de produção</label><label><input type="radio" name="q2"> <code>mongoimport --mode=merge</code></label><label><input type="radio" name="q2"> <code>--nsFrom='loja.*' --nsTo='loja_teste.*'</code></label><label><input type="radio" name="q2"> <code>bsondump</code> no arquivo e conferir a olho</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O log mostrou <code>don't know what to do with file "…/usuarios.bson.gz", skipping...</code>. O que faltou?</p><label><input type="radio" name="q3"> <code>--gzip</code> no restore</label><label><input type="radio" name="q3"> <code>--drop</code></label><label><input type="radio" name="q3"> <code>--nsInclude</code></label><label><input type="radio" name="q3"> nada, é o comportamento normal</label></div>
+
+<div class="exercise"><h2>Complete o comando</h2><div class="ex-code">mongorestore --uri="mongodb://127.0.0.1:27017" --<input data-answer="drop"> backup-2026-11-25</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>mongorestore</code> lê a pasta (ou o arquivo) do <code>mongodump</code> e <strong>insere</strong> os documentos no servidor do <code>--uri</code>.</li>
+  <li>Sem <code>--drop</code>, documentos com <code>_id</code> já existente falham com <code>E11000 duplicate key error</code> — e o resumo termina em <code>0 document(s) restored</code>.</li>
+  <li><code>--drop</code> apaga a coleção de destino inteira antes: é o caminho normal da recuperação, com o custo de perder o que não estava no backup.</li>
+  <li><code>--nsFrom</code>/<code>--nsTo</code> restauram com outro nome de banco — o jeito seguro de testar.</li>
+  <li>Dá para restaurar um arquivo <code>.bson</code> só (<code>--db</code> + <code>--collection</code>) ou filtrar a pasta com <code>--nsInclude</code>.</li>
+  <li>O restore repete o formato do dump: <code>--gzip</code> para arquivos <code>.gz</code>, <code>--archive</code> para o arquivo único.</li>
+  <li>Os <strong>índices</strong> voltam do <code>.metadata.json</code>; construí-los de novo é a parte lenta do restore.</li>
+  <li>Backup só é backup depois de um ensaio de restauração concluído — em banco separado, com contagem e índices conferidos.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
