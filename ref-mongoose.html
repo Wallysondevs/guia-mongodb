@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mongoose — referência de Schema, Model e consultas | Guia MongoDB</title>
+<meta name="description" content="Referência do Mongoose para Node.js: tipos de Schema, validadores, métodos de Model, populate, middleware e lean. Com as mensagens de erro reais do Mongoose 8.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1><span class="hl">Mongoose</span></h1>
+
+<p class="intro">O <strong>Mongoose</strong> é uma biblioteca para Node.js que põe um <strong>formulário</strong> na frente do MongoDB. Sem ele, a Ana escreve <code>db.usuarios.insertOne({ … })</code> e o banco aceita qualquer coisa — campo faltando, preço como texto, idade negativa. Com o Mongoose, ela declara antes <em>como</em> o documento deve ser (o <strong>Schema</strong>), e toda escrita passa por essa peneira. Esta página é a referência: os tipos, os validadores, os métodos, o <code>populate()</code>, o middleware e as mensagens de erro. Tudo rodado de verdade com o Mongoose 8.24 sobre o MongoDB 8.0.4 da Ana.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o Mongoose acrescenta ao driver puro do MongoDB — e o que ele custa.</li>
+  <li>Como conectar e o que significa o estado da conexão (0 a 3).</li>
+  <li>A anatomia de um <code>Schema</code> com tipo, obrigatoriedade e padrão.</li>
+  <li>A tabela dos tipos de Schema, com o tipo BSON que cada um vira.</li>
+  <li>Os sete validadores e a mensagem real de cada um.</li>
+  <li>Por que <code>unique: true</code> <strong>não</strong> é validação.</li>
+  <li>Os métodos de <code>Model</code>: <code>create</code>, <code>find</code>, <code>updateOne</code>, <code>findOneAndUpdate</code>…</li>
+  <li><code>populate()</code>: como o Mongoose junta coleções sem <code>$lookup</code>.</li>
+  <li>Middleware (<code>pre</code>/<code>post</code>), virtuals e o atalho <code>lean()</code>.</li>
+  <li>Os erros reais: <code>ValidationError</code>, <code>CastError</code> e <code>E11000</code>.</li>
+</ul>
+</div>
+
+<hr>
+
+<h2>1. O que o Mongoose acrescenta (e o que ele custa)</h2>
+
+<p>O MongoDB é <em>schemaless</em>: cada documento pode ter campos diferentes. Isso é flexível e é um perigo. Em um programa de verdade, alguém vai gravar <code>preco: "49,90"</code> (texto, com vírgula) no meio de mil documentos com <code>preco: 49.9</code> (número), e o relatório de vendas vai ignorar esse registro sem avisar.</p>
+
+<p>O Mongoose resolve isso com quatro recursos. O <strong>Schema</strong> descreve os campos e tipos permitidos. O <strong>Model</strong> é a classe que você usa para consultar e gravar, já sabendo do Schema. A <strong>validação</strong> recusa documento fora do formato antes de enviar. E o <strong>casting</strong> converte o que dá para converter: <code>"49.9"</code> vira <code>49.9</code>, e <code>"abc"</code> vira erro.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Sem Mongoose (driver puro)</th><th>Com Mongoose</th><th>Ganho</th></tr>
+<tr><td><code>db.collection("usuarios").insertOne(…)</code></td><td><code>Usuario.create(…)</code></td><td>validação antes de enviar</td></tr>
+<tr><td>erro de campo faltando só aparece na leitura</td><td><code>ValidationError</code> na escrita</td><td>o dado errado não entra</td></tr>
+<tr><td><code>{"preco": "49.9"}</code> gravado como texto</td><td><code>49.9</code> convertido para número</td><td>casting automático</td></tr>
+<tr><td>junção manual com <code>$lookup</code></td><td><code>.populate("cliente")</code></td><td>uma linha em vez de um pipeline</td></tr>
+<tr><td>nenhum gancho na gravação</td><td><code>pre("save")</code>, <code>post("save")</code></td><td>padronizar e auditar</td></tr>
+<tr><td>documento é objeto simples</td><td>documento é instância com métodos</td><td><code>.save()</code>, virtuals, <code>.toJSON()</code></td></tr>
+</table>
+</div>
+
+<p>O custo também é real. O Mongoose é uma camada a mais: cada operação passa por código dele antes de virar comando do MongoDB. Em consultas de milhões de linhas, ele pode ser 10% a 30% mais lento que o driver puro — e o <code>lean()</code> existe justamente para reduzir isso. Além disso, Schema rígido atrapalha quando os documentos realmente variam (catálogo com campos diferentes por categoria); nesse caso, o tipo <code>Mixed</code> ou <code>strict: false</code> abre a porta, ao preço de perder a validação.</p>
+
+<hr>
+
+<h2>2. Conectar: o mínimo que funciona</h2>
+
+<p>Todo programa Mongoose tem três partes: o <code>require</code>, a conexão e o modelo. A conexão é assíncrona e devolve uma promessa — sem <code>await</code>, o primeiro comando pode rodar antes de o banco responder.</p>
+
+<pre class="file" data-file="app.js">const mongoose = require("mongoose");
+
+async function main() {
+  await mongoose.connect("mongodb://127.0.0.1:27017/loja");
+  console.log("conectado, estado:", mongoose.connection.readyState);
+  await mongoose.disconnect();
+  console.log("desconectado, estado:", mongoose.connection.readyState);
+}
+
+main().catch((erro) =&gt; console.error("falhou:", erro.message));</pre>
+
+<dl class="anatomy">
+  <dt>require("mongoose")</dt><dd>carrega a biblioteca. Ela precisa estar instalada no projeto (<code>npm install mongoose</code>) — o <code>mongosh</code> não a tem.</dd>
+  <dt>mongoose.connect(…)</dt><dd>abre a conexão. Devolve uma <strong>promessa</strong>: sem <code>await</code>, o código seguinte roda antes de a conexão existir.</dd>
+  <dt>"mongodb://…"</dt><dd>a URL de conexão. <code>127.0.0.1</code> é a própria máquina, <code>27017</code> a porta padrão, <code>/loja</code> o banco.</dd>
+  <dt>readyState</dt><dd>o estado da conexão em número: <code>0</code> desconectado, <code>1</code> conectado, <code>2</code> conectando, <code>3</code> desconectando.</dd>
+  <dt>disconnect()</dt><dd>fecha a conexão e libera recursos. Um programa Node que não fecha fica pendurado, sem terminar.</dd>
+  <dt>.catch(…)</dt><dd>trata a falha de conexão. Sem isso, o erro vira "unhandled rejection" e o programa morre com mensagem confusa.</dd>
+</dl>
+
+<pre class="term">$ node app.js
+conectado, estado: 1
+desconectado, estado: 0</pre>
+
+<p>O estado <code>1</code> é o único que permite consultar. Se você chamar <code>Model.find()</code> com estado <code>0</code>, o Mongoose <strong>enfileira</strong> a operação e espera a conexão voltar — o que, em programa mal configurado, vira um travamento silencioso: o comando nunca resolve e nenhum erro aparece. É o famoso "meu Node ficou parado". O estado é a primeira coisa a imprimir quando isso acontece.</p>
+
+<hr>
+
+<h2>3. A anatomia de um Schema</h2>
+
+<p>O Schema é o formulário impresso: define os campos, os tipos e as regras. Ele não cria nada no banco — é só uma descrição usada pelo Model.</p>
+
+<pre class="file" data-file="produto.js">const produtoSchema = new mongoose.Schema({
+  nome: { type: String, required: true, trim: true },
+  preco: { type: Number, min: 0 },
+  categoria: { type: String, enum: [ "roupa", "casa" ] },
+  estoque: { type: Number, default: 0 },
+  criadoEm: { type: Date, default: Date.now }
+});
+
+const Produto = mongoose.model("Produto", produtoSchema);</pre>
+
+<dl class="anatomy">
+  <dt>new mongoose.Schema</dt><dd>cria o formulário. O <code>new</code> é obrigatório: sem ele, você chama a função como se fosse comum e recebe um erro.</dd>
+  <dt>( { … } )</dt><dd>o objeto com os campos. Cada chave é um campo; cada valor é o tipo ou um objeto de opções.</dd>
+  <dt>type: String</dt><dd>o tipo do campo. <code>String</code>, <code>Number</code>, <code>Date</code>, <code>Boolean</code> e <code>mongoose.Schema.Types.ObjectId</code> são os mais usados.</dd>
+  <dt>required: true</dt><dd>o campo passa a ser obrigatório <strong>na validação do Mongoose</strong>. Sem ele, o documento é salvo — o MongoDB não exige nada.</dd>
+  <dt>enum: [ … ]</dt><dd>só aceita um dos valores da lista. Ótimo para status e categoria; ruim quando a lista muda toda semana.</dd>
+  <dt>default: 0</dt><dd>valor usado quando o campo não vem. Pode ser função (<code>Date.now</code>), que é avaliada a cada documento.</dd>
+  <dt>mongoose.model("Produto", …)</dt><dd>cria o Model. O primeiro argumento é o nome <strong>singular e com maiúscula</strong>: o Mongoose pluraliza e passa para minúscula, procurando a coleção <code>produtos</code>.</dd>
+</dl>
+
+<pre class="term">$ node app.js
+criado: Camiseta 49.9 10 true
+lista: [{"nome":"Camiseta","preco":49.9}]
+contagem: 1</pre>
+
+<p>O <code>true</code> no fim da primeira linha é o resultado de <code>p.criadoEm instanceof Date</code>: o <code>default: Date.now</code> preencheu a data, e ela é um objeto <code>Date</code> de verdade — no banco, um tipo BSON <code>date</code>. A segunda linha mostra o efeito de <code>.select("nome preco -_id").lean()</code>: só os campos escolhidos, sem <code>_id</code>, como objeto puro.</p>
+
+<div class="tip">
+<strong>O nome do modelo define o nome da coleção</strong>
+<p><code>model("Produto", …)</code> usa a coleção <code>produtos</code>. <code>model("PedidoItem", …)</code> usa <code>pedidoitems</code> (tudo junto, minúsculo). Se a coleção já existir com outro nome, passe o terceiro argumento: <code>mongoose.model("Produto", schema, "minha_colecao")</code>. Errar isso cria uma coleção nova e vazia — e o clássico "meus dados sumiram".</p>
+</div>
+
+<hr>
+
+<h2>4. Os tipos de Schema</h2>
+
+<p>Cada tipo de Schema vira um tipo BSON na gravação. A tabela mostra os principais, com o que aceitam e o cuidado de cada um.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Tipo no Schema</th><th>Vira no BSON</th><th>Aceita</th><th>Cuidado</th></tr>
+<tr><td><code>String</code></td><td>string</td><td>texto; converte número em texto</td><td>não valida formato sem <code>match</code></td></tr>
+<tr><td><code>Number</code></td><td>double</td><td>inteiro e decimal; converte texto numérico</td><td>dinheiro precisa de <code>Decimal128</code></td></tr>
+<tr><td><code>Boolean</code></td><td>bool</td><td><code>true</code>, <code>false</code>, <code>0</code>, <code>1</code>, <code>"true"</code></td><td><code>"false"</code> vira <code>false</code>; <code>"nao"</code> é erro</td></tr>
+<tr><td><code>Date</code></td><td>date</td><td>data, texto ISO, número (ms)</td><td>texto brasileiro (<code>15/03/2024</code>) é ambíguo</td></tr>
+<tr><td><code>mongoose.Schema.Types.ObjectId</code></td><td>objectId</td><td>string de 24 hex ou <code>ObjectId</code></td><td>é o tipo usado nas referências (<code>ref</code>)</td></tr>
+<tr><td><code>Array</code></td><td>array</td><td>lista de qualquer tipo</td><td>declare o conteúdo: <code>[ String ]</code></td></tr>
+<tr><td><code>mongoose.Schema.Types.Decimal128</code></td><td>decimal</td><td>texto decimal exato</td><td>compare com <code>NumberDecimal</code>, não com <code>49.9</code></td></tr>
+<tr><td><code>mongoose.Schema.Types.Mixed</code></td><td>qualquer</td><td>objeto livre</td><td>sem validação; <code>markModified()</code> após alterar</td></tr>
+<tr><td><code>Map</code></td><td>object</td><td>pares chave/valor dinâmicos</td><td>útil para atributos variáveis</td></tr>
+<tr><td><code>mongoose.Schema.Types.UUID</code></td><td>binData (subtipo 4)</td><td>UUID de outro sistema</td><td>não é o <code>_id</code> padrão</td></tr>
+<tr><td><code>Buffer</code></td><td>binData</td><td>bytes</td><td>limite de 16 MB por documento</td></tr>
+</table>
+</div>
+
+<p>Duas armadilhas merecem destaque. A primeira é o <code>Number</code>: ele vira <code>double</code>, com todos os problemas de precisão da aula <a href="ref-tipos.html">Tipos BSON</a>. Para preço, use <code>Decimal128</code> e passe <em>string</em> na criação: <code>preco: mongoose.Types.Decimal128.fromString("49.90")</code>. A segunda é o <code>Mixed</code>: o Mongoose não consegue detectar alterações dentro dele, então depois de mexer num campo <code>Mixed</code> você precisa chamar <code>doc.markModified("campo")</code> antes do <code>save()</code> — sem isso, a alteração não é gravada e nenhum erro aparece.</p>
+
+<hr>
+
+<h2>5. Validação: os sete validadores</h2>
+
+<p>Validador é uma regra que roda <strong>antes</strong> do envio ao banco, na camada do Mongoose. Se falhar, o documento não é gravado e você recebe um <code>ValidationError</code> com um item por campo com problema.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Validador</th><th>O que exige</th><th>Exemplo</th><th>Mensagem real (trecho)</th></tr>
+<tr><td><code>required</code></td><td>o campo tem de vir</td><td><code>{ type: String, required: true }</code></td><td>Path `nome` is required.</td></tr>
+<tr><td><code>min</code> / <code>max</code></td><td>valor numérico ou data dentro da faixa</td><td><code>{ type: Number, min: 0 }</code></td><td>Path `preco` (-5) is less than minimum allowed value (0).</td></tr>
+<tr><td><code>enum</code></td><td>um dos valores da lista</td><td><code>enum: [ "roupa", "casa" ]</code></td><td>`brinquedo` is not a valid enum value for path `categoria`.</td></tr>
+<tr><td><code>match</code></td><td>o texto casa com uma regex</td><td><code>match: /^[^@]+@[^@]+$/</code></td><td>Path `email` is invalid (…).</td></tr>
+<tr><td><code>minlength</code> / <code>maxlength</code></td><td>tamanho do texto</td><td><code>{ type: String, minlength: 3 }</code></td><td>Path `nome` (`ab`) is shorter than the minimum allowed length (3).</td></tr>
+<tr><td><code>validate</code></td><td>função sua devolve <code>true</code></td><td><code>validate: (v) =&gt; v % 2 === 0</code></td><td>Validator failed for path `numero` with value `7`.</td></tr>
+<tr><td><code>unique</code></td><td><strong>não é validador</strong> — cria índice único no banco</td><td><code>{ type: String, unique: true }</code></td><td>E11000 duplicate key error… (vem do servidor)</td></tr>
+</table>
+</div>
+
+<pre class="term">$ node app.js
+name: ValidationError
+message: Teste validation failed: nome: Path `nome` is required.
+erros: [ 'nome' ]
+min: Teste validation failed: preco: Path `preco` (-5) is less than minimum allowed value (0).
+enum: Teste validation failed: categoria: `brinquedo` is not a valid enum value for path `categoria`.
+cast: ValidationError: Teste validation failed: preco: Cast to Number failed for value "abc" (type string) at path "preco"</pre>
+
+<p>Leia a estrutura da mensagem: <code>Teste validation failed:</code>, depois o campo (<code>nome:</code>) e depois a frase. O <code>e.name</code> é <code>ValidationError</code> e <code>e.errors</code> é um objeto com uma chave por campo com problema — é ele que você percorre para montar a resposta de um formulário: <code>Object.keys(e.errors)</code> devolve <code>[ 'nome' ]</code>.</p>
+
+<p>A última linha é o <strong>casting</strong> falhando dentro da validação: <code>"abc"</code> não vira número, e o erro aparece como um item de <code>errors</code> do tipo <code>CastError</code> embrulhado. Isso significa que você trata de um jeito só: sempre <code>ValidationError</code> na escrita via <code>create()</code> ou <code>save()</code>. Já numa consulta, o casting falha direto como <code>CastError</code> (seção 12).</p>
+
+<div class="note">
+<strong><code>unique</code> não é validação</strong>
+<p>Apesar de morar no Schema, <code>unique: true</code> não roda na validação do Mongoose: ele pede ao MongoDB que crie um <strong>índice único</strong>. Consequência prática: a validação não vê a duplicata, e o erro chega como <code>MongoServerError</code> com <code>code: 11000</code>, não como <code>ValidationError</code>. E se o índice ainda não foi construído, dois documentos iguais passam. O Mongoose cria índices na primeira conexão, de forma assíncrona; em script que precisa de garantia, chame <code>await Modelo.init()</code> antes de gravar.</p>
+</div>
+
+<hr>
+
+<h2>6. O Model: os métodos</h2>
+
+<p>O Model é o objeto que você usa no dia a dia. Ele tem os mesmos nomes do <code>mongosh</code>, com a diferença de que tudo devolve promessa (ou aceita callback, no estilo antigo).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Método</th><th>O que faz</th><th>Devolve</th><th>Resultado real</th></tr>
+<tr><td><code>create()</code></td><td>valida e grava um ou vários</td><td>documento(s) com <code>_id</code></td><td><code>Camiseta 49.9 10 true</code></td></tr>
+<tr><td><code>find()</code></td><td>busca, devolve lista de documentos</td><td>array (sempre)</td><td><code>[{"nome":"Camiseta","preco":49.9}]</code></td></tr>
+<tr><td><code>findOne()</code></td><td>o primeiro ou <code>null</code></td><td>documento ou <code>null</code></td><td><code>Ana</code></td></tr>
+<tr><td><code>findById()</code></td><td>busca pelo <code>_id</code></td><td>documento ou <code>null</code></td><td>erro de cast se o id for inválido</td></tr>
+<tr><td><code>updateOne()</code></td><td>atualiza o primeiro que casar</td><td>relatório</td><td><code>{"acknowledged":true,"modifiedCount":1,…}</code></td></tr>
+<tr><td><code>updateMany()</code></td><td>atualiza todos</td><td>relatório</td><td><code>modifiedCount</code> com o total</td></tr>
+<tr><td><code>findOneAndUpdate()</code></td><td>atualiza e devolve o documento</td><td>documento antigo, ou novo com <code>{ new: true }</code></td><td><code>29.9</code> e depois <code>31.9</code></td></tr>
+<tr><td><code>deleteOne()</code> / <code>deleteMany()</code></td><td>apaga</td><td>relatório com <code>deletedCount</code></td><td><code>{"acknowledged":true,"deletedCount":0}</code></td></tr>
+<tr><td><code>countDocuments()</code></td><td>conta com filtro</td><td>número</td><td><code>1</code></td></tr>
+<tr><td><code>aggregate()</code></td><td>roda pipeline (sem validação)</td><td>array de objetos puros</td><td><code>[{"_id":null,"media":45.9}]</code></td></tr>
+<tr><td><code>distinct()</code></td><td>valores únicos</td><td>array</td><td><code>[ 'roupa' ]</code></td></tr>
+<tr><td><code>save()</code></td><td>grava um documento já instanciado</td><td>o próprio documento</td><td>dispara <code>pre("save")</code></td></tr>
+</table>
+</div>
+
+<pre class="term">$ node app.js
+updateOne: {"acknowledged":true,"modifiedCount":1,"upsertedId":null,"upsertedCount":0,"matchedCount":1}
+findOneAndUpdate sem new: 29.9
+findOneAndUpdate com new: 31.9</pre>
+
+<p>O <code>findOneAndUpdate</code> é a fonte de um bug clássico: <strong>sem</strong> <code>{ new: true }</code>, ele devolve o documento <em>antes</em> da alteração. O valor <code>29.9</code> da segunda linha é o preço antigo da Caneca; o <code>31.9</code> é o novo, depois do segundo incremento. Quem não sabe disso escreve um programa que atualiza e mostra o valor velho na tela, e passa horas achando que o <code>$inc</code> não funcionou.</p>
+
+<div class="trymongosh" data-goal="cmd:countDocuments outre:^2\s*$">
+<p class="try-task"><strong>Missão:</strong> no Mongoose seria <code>Produto.countDocuments({ categoria: "casa" })</code>. O código abaixo conta <strong>todos</strong> os produtos. Conte só os da categoria <code>casa</code> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.countDocuments({})</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.countDocuments({ categoria: "casa" })</pre>
+</div>
+
+<p>Repare também que <code>aggregate()</code> devolve <strong>objetos puros</strong>, não documentos de Model — porque o pipeline pode inventar campos que não existem no Schema. Não dá para chamar <code>.save()</code> no resultado de uma agregação.</p>
+
+<hr>
+
+<h2>7. <code>populate()</code>: juntando coleções</h2>
+
+<p>No MongoDB, referência é guardar o <code>_id</code> de outro documento (<code>embed-vs-ref</code>). O <code>populate()</code> é o Mongoose fazendo o <code>$lookup</code> por você: ele vê que o campo tem <code>ref</code>, busca o documento na outra coleção e troca o id pelo objeto.</p>
+
+<pre class="file" data-file="pedido.js">const pedidoSchema = new mongoose.Schema({
+  cliente: { type: mongoose.Schema.Types.ObjectId, ref: "Cliente" },
+  total: Number
+});</pre>
+
+<pre class="term">$ node app.js
+populate: Ana | tipo: model
+sem populate é ObjectId? true</pre>
+
+<p>A primeira linha mostra o <code>p.cliente.nome</code> funcionando: o campo, que era um id, virou um documento com todos os campos — inclusive o virtual <code>resumo</code>. A segunda confirma o "antes": sem <code>populate</code>, <code>p.cliente</code> é um <code>ObjectId</code>, e <code>p.cliente.nome</code> seria <code>undefined</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>O que faz</th><th>Quando usar</th></tr>
+<tr><td><code>.populate("cliente")</code></td><td>traz o documento inteiro</td><td>quando você precisa de vários campos</td></tr>
+<tr><td><code>.populate("cliente", "nome")</code></td><td>traz só alguns campos</td><td>quase sempre: menos dados na rede</td></tr>
+<tr><td><code>.populate({ path: "cliente", match: { vip: true } })</code></td><td>só popula se casar</td><td>quando a referência pode não valer</td></tr>
+<tr><td><code>.populate({ path: "cliente", populate: { path: "cidade" } })</code></td><td>popula em dois níveis</td><td>referência de referência (caro!)</td></tr>
+<tr><td><code>.populate("cliente").lean()</code></td><td>popula e devolve objeto puro</td><td>leitura para API/JSON</td></tr>
+</table>
+</div>
+
+<p>O custo do <code>populate</code> é uma <strong>consulta extra por coleção</strong> (não por documento, felizmente). Em lista de 10.000 pedidos, o Mongoose faz uma consulta em <code>pedidos</code> e uma em <code>clientes</code> com os ids coletados — não 10.000 consultas. Ainda assim, é mais lento que o <code>$lookup</code> dentro de uma agregação, porque são duas idas ao servidor em vez de uma. E populate em dois níveis multiplica esse número: use com parcimônia.</p>
+
+<hr>
+
+<h2>8. Middleware e virtuals</h2>
+
+<p>Middleware (ou <em>hook</em>) é código que roda antes (<code>pre</code>) ou depois (<code>post</code>) de uma operação. Virtual é um campo que existe no documento em memória mas não no banco.</p>
+
+<pre class="file" data-file="cliente.js">clienteSchema.virtual("resumo").get(function () {
+  return this.nome + " (" + this.cidade + ")";
+});
+
+clienteSchema.pre("save", function () {
+  this.nome = this.nome.trim();
+});</pre>
+
+<pre class="term">$ node app.js
+nome apos pre.save: "Ana"
+virtual: Ana (São Paulo)
+toJSON tem virtual? false</pre>
+
+<p>As três linhas contam uma história completa. O <code>pre("save")</code> aparou os espaços de <code>"  Ana  "</code> antes de gravar — por isso a saída é <code>"Ana"</code>, sem espaços. O virtual <code>resumo</code> foi calculado na leitura, juntando <code>nome</code> e <code>cidade</code>. E o <code>toJSON()</code> <strong>não</strong> incluiu o virtual, porque por padrão os virtuals não entram na conversão para JSON: se você precisa dele na resposta da API, ligue <code>{ toJSON: { virtuals: true } }</code> nas opções do Schema.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Hook</th><th>Roda quando</th><th>Uso típico</th><th>Cuidado</th></tr>
+<tr><td><code>pre("save")</code></td><td>antes de gravar documento novo ou alterado</td><td>aparar texto, gerar slug, validar regra de negócio</td><td>não roda em <code>updateOne</code></td></tr>
+<tr><td><code>pre("validate")</code></td><td>antes da validação</td><td>normalizar dado para a validação passar</td><td>roda também em update com <code>runValidators</code></td></tr>
+<tr><td><code>post("save")</code></td><td>depois de gravar</td><td>enviar e-mail, registrar log</td><td>o documento já está no banco</td></tr>
+<tr><td><code>pre("find")</code></td><td>antes de qualquer busca</td><td>filtrar registros apagados (soft delete)</td><td>afeta <strong>todas</strong> as buscas do modelo</td></tr>
+<tr><td><code>pre("remove")</code></td><td>antes de remover</td><td>limpar referências em outras coleções</td><td>não roda em <code>deleteMany</code> sem <code>document</code></td></tr>
+</table>
+</div>
+
+<p>O detalhe mais importante da tabela: <strong>hooks de <code>save</code> não rodam em <code>updateOne</code></strong>. Muita gente escreve <code>pre("save")</code> para gerar um campo e depois atualiza com <code>updateOne</code> — o campo nunca é gerado, e não há erro. Se a regra precisa valer para atualização, use <code>pre("findOneAndUpdate")</code> ou <code>pre("updateOne")</code>, que existem para isso.</p>
+
+<hr>
+
+<h2>9. <code>lean()</code>: o atalho de desempenho</h2>
+
+<p>Por padrão, <code>find()</code> devolve <strong>documentos do Model</strong>: objetos com métodos (<code>save</code>, <code>toJSON</code>, virtuals) e com o Schema aplicado. Isso tem custo — cada documento é instanciado. Quando você só quer ler e mandar para o JSON, <code>lean()</code> devolve objetos puros.</p>
+
+<pre class="term">$ node app.js
+doc é do Model? true | lean é objeto puro? true</pre>
+
+<p>A diferença aparece quando você mede. Em uma leitura de 10.000 documentos, <code>lean()</code> costuma ser de 2 a 5 vezes mais rápido, porque pula a construção de 10.000 instâncias. O que você perde: métodos (<code>.save()</code> não existe), virtuals e getters. Para API que só serializa, é o ganho mais fácil do Mongoose.</p>
+
+<div class="tip">
+<strong>A dupla que resolve a maioria das leituras</strong>
+<p><code>.select("nome preco").lean()</code>: escolhe só os campos necessários e devolve objeto puro. Menos dados saindo do banco, menos objetos criados no Node. Use documento completo só quando for <strong>alterar</strong> o registro.</p>
+</div>
+
+<hr>
+
+<h2>10. Estados da conexão e reconexão</h2>
+
+<p>O Mongoose mantém a conexão e tenta reconectar sozinho. Entender os quatro estados evita o "o programa está rodando mas não faz nada".</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estado</th><th>Nome</th><th>Significa</th><th>O que acontece com seus comandos</th></tr>
+<tr><td><code>0</code></td><td>disconnected</td><td>sem conexão</td><td>ficam na fila, aguardando</td></tr>
+<tr><td><code>1</code></td><td>connected</td><td>conectado e pronto</td><td>rodam normalmente</td></tr>
+<tr><td><code>2</code></td><td>connecting</td><td>conectando ou reconectando</td><td>ficam na fila até <code>1</code></td></tr>
+<tr><td><code>3</code></td><td>disconnecting</td><td>fechando</td><td>podem falhar</td></tr>
+</table>
+</div>
+
+<pre class="term">$ node app.js
+antes de conectar, estado: 0
+depois de conectar, estado: 1
+depois de desconectar, estado: 0</pre>
+
+<p>Quando a conexão não abre, o erro tem nome próprio: <code>MongooseServerSelectionError</code>, com a mensagem <code>connect ECONNREFUSED 127.0.0.1:27999</code>. É o mesmo problema da página de <a href="ref-erros.html">Erros Comuns</a>: servidor parado ou porta errada. O nome "server selection" vem do driver tentando escolher um servidor disponível entre os da URL — com um servidor só, ele tenta até o tempo limite (<code>serverSelectionTimeoutMS</code>, padrão 30 segundos) e desiste.</p>
+
+<p>Em produção, três configurações evitam surpresa: <code>serverSelectionTimeoutMS</code> menor (5 segundos), <code>socketTimeoutMS</code> para não ficar pendurado numa conexão morta e um ouvinte de <code>mongoose.connection.on("error", …)</code> para registrar a falha em log. Sem isso, a reconexão acontece em silêncio e você só descobre pelo relatório de erro cinco minutos depois.</p>
+
+<hr>
+
+<h2>11. Quando dá errado</h2>
+
+<p>Quatro erros reais do Mongoose 8, com a saída que o Node imprimiu. Todos foram provocados de propósito no MongoDB 8.0.4 da Ana.</p>
+
+<div class="cenario">
+<strong>Erro 1 — <code>ValidationError</code> na escrita</strong>
+<p>Faltando o campo obrigatório:</p>
+<pre class="file" data-file="errado.js">await Produto.create({ preco: 10 })</pre>
+<pre class="out">ValidationError: Teste validation failed: nome: Path `nome` is required.</pre>
+<p><em>Path `nome` is required</em> é "o caminho <code>nome</code> é obrigatório". O prefixo <code>Teste validation failed</code> traz o nome do modelo — se o seu programa tem vários modelos, isso já aponta de onde veio. Conserto: mandar o campo, ou tornar o campo opcional no Schema. E lembre: <strong>este erro nunca vem do MongoDB</strong>; é o Mongoose recusando antes de enviar.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — <code>CastError</code> em consulta</strong>
+<p>Buscar por id que não é um <code>ObjectId</code> válido:</p>
+<pre class="file" data-file="errado2.js">await Produto.findById("nao-e-um-id")</pre>
+<pre class="out">CastError: Cast to ObjectId failed for value "nao-e-um-id" (type string) at path "_id" for model "Teste4"</pre>
+<p><em>Cast to ObjectId failed</em> é "a conversão para ObjectId falhou". O <code>_id</code> do Schema é <code>ObjectId</code>, e o Mongoose tenta converter a string antes de consultar. Conserto: validar o id antes (<code>mongoose.isValidObjectId(id)</code>) e devolver 400 ao cliente. Note que este erro é <code>CastError</code> puro, não embrulhado em <code>ValidationError</code> — porque não houve validação de documento, houve conversão de consulta.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — <code>E11000</code>: o <code>unique</code> em ação</strong>
+<p>Duas vezes o mesmo e-mail, num Schema com <code>unique: true</code>:</p>
+<pre class="file" data-file="errado3.js">await Usuario.create({ email: "ana@exemplo.com" });
+await Usuario.create({ email: "ana@exemplo.com" });</pre>
+<pre class="out">MongoServerError: E11000 duplicate key error collection: loja.mg_unico index: email_1 dup key: { email: "ana@exemplo.com" }</pre>
+<p><em>duplicate key error</em> é "erro de chave duplicada" — o mesmo da página de erros do MongoDB. A diferença é onde tratar: no Mongoose, o objeto tem <code>e.name === "MongoServerError"</code> e <code>e.code === 11000</code>. Não é <code>ValidationError</code>, e o campo culpado não está em <code>e.errors</code>: está na mensagem. Conserto: checar antes (<code>findOne({ email })</code>) ou tratar o 11000 e devolver "e-mail já cadastrado".</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — conexão recusada</strong>
+<p>URL apontando para porta sem servidor:</p>
+<pre class="file" data-file="errado4.js">await mongoose.connect("mongodb://127.0.0.1:27999/loja", { serverSelectionTimeoutMS: 1500 })</pre>
+<pre class="out">MongooseServerSelectionError: connect ECONNREFUSED 127.0.0.1:27999</pre>
+<p><em>ECONNREFUSED</em> é "conexão recusada": não há <code>mongod</code> escutando nessa porta. O <code>MongooseServerSelectionError</code> é um embrulho do driver: ele tenta, tenta e desiste. Conserto: subir o servidor, corrigir a porta ou a URL. Em código, sempre trate o <code>catch</code> da conexão e encerre o processo — um programa que segue sem banco só acumula erros confusos.</p>
+</div>
+
+<hr>
+
+<h2>12. Tabela de bolso do Mongoose</h2>
+
+<p>Um resumo por tarefa, para consulta rápida. A coluna "cuidado" é o que costuma custar uma tarde.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>A Ana quer…</th><th>Código</th><th>Cuidado</th></tr>
+<tr><td>declarar um campo obrigatório</td><td><code>{ type: String, required: true }</code></td><td>só vale na escrita via Model</td></tr>
+<tr><td>valor padrão</td><td><code>{ type: Number, default: 0 }</code></td><td>função roda por documento; valor fixo é compartilhado</td></tr>
+<tr><td>garantir e-mail único</td><td><code>{ type: String, unique: true }</code> + <code>await Model.init()</code></td><td>o erro é <code>E11000</code>, não <code>ValidationError</code></td></tr>
+<tr><td>guardar dinheiro exato</td><td><code>Schema.Types.Decimal128</code></td><td>passe string; compare com <code>Decimal128</code></td></tr>
+<tr><td>gravar e validar</td><td><code>Model.create({ … })</code></td><td>trate <code>ValidationError</code></td></tr>
+<tr><td>ler rápido, só alguns campos</td><td><code>Model.find(f).select("a b").lean()</code></td><td>sem <code>lean</code>, cada documento é instanciado</td></tr>
+<tr><td>atualizar e receber o novo</td><td><code>findOneAndUpdate(f, u, { new: true })</code></td><td>sem <code>new</code>, vem o antigo</td></tr>
+<tr><td>validar no update</td><td><code>{ runValidators: true }</code></td><td>não é padrão em <code>updateOne</code></td></tr>
+<tr><td>trazer o documento referenciado</td><td><code>.populate("cliente", "nome")</code></td><td>consulta extra por coleção</td></tr>
+<tr><td>rodar agregação</td><td><code>Model.aggregate([ … ])</code></td><td>devolve objeto puro, sem Schema</td></tr>
+<tr><td>aparar texto antes de salvar</td><td><code>pre("save", function () { … })</code></td><td>não roda em <code>updateOne</code></td></tr>
+<tr><td>campo calculado na leitura</td><td><code>schema.virtual("x").get(…)</code></td><td>não sai no <code>toJSON</code> por padrão</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:nome:\s*1 outre:nome: 'Caneca'">
+<p class="try-task"><strong>Missão:</strong> no Mongoose isto seria <code>.select("nome")</code>. No shell, o código abaixo traz os produtos de <code>casa</code> com todos os campos. Acrescente a projeção para trazer <strong>só o nome</strong> (sem <code>_id</code>) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.find({ categoria: "casa" })</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.find({ categoria: "casa" }, { nome: 1, _id: 0 })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. <code>unique: true</code> no Schema é…</p><label><input type="radio" name="q1"> um validador que roda antes de gravar</label><label><input type="radio" name="q1"> um pedido de índice único ao MongoDB, que falha com <code>E11000</code></label><label><input type="radio" name="q1"> uma opção sem efeito</label><label><input type="radio" name="q1"> o mesmo que <code>required</code></label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">2. Você alterou um documento e quer o valor <strong>novo</strong> de volta. O que fazer?</p><label><input type="radio" name="q2"> usar <code>updateOne</code></label><label><input type="radio" name="q2"> chamar <code>.save()</code> duas vezes</label><label><input type="radio" name="q2"> usar <code>find()</code> antes</label><label><input type="radio" name="q2"> usar <code>findOneAndUpdate(…, { new: true })</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">3. Qual é o efeito de <code>.lean()</code>?</p><label><input type="radio" name="q3"> valida menos campos</label><label><input type="radio" name="q3"> usa menos índices</label><label><input type="radio" name="q3"> devolve objeto puro, mais rápido e sem métodos</label><label><input type="radio" name="q3"> remove o <code>_id</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const Produto = mongoose.<input data-answer="model">("Produto", produtoSchema);</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O Mongoose põe Schema, validação, casting, <code>populate</code> e middleware na frente do driver — ao custo de uma camada a mais.</li>
+  <li><code>mongoose.connect()</code> é assíncrono; <code>readyState</code> <code>1</code> é o único estado em que tudo funciona.</li>
+  <li>O nome do Model define a coleção: <code>model("Produto")</code> usa <code>produtos</code>.</li>
+  <li>Tipos: <code>String</code>, <code>Number</code> (double), <code>Date</code>, <code>Boolean</code>, <code>ObjectId</code>, <code>Array</code>, <code>Decimal128</code>, <code>Mixed</code>, <code>Map</code>.</li>
+  <li>Validadores: <code>required</code>, <code>min</code>/<code>max</code>, <code>enum</code>, <code>match</code>, <code>minlength</code>/<code>maxlength</code>, <code>validate</code>.</li>
+  <li><code>unique</code> não é validador: é índice único, e o erro chega como <code>E11000</code> com <code>code: 11000</code>.</li>
+  <li><code>findOneAndUpdate</code> devolve o documento <strong>antigo</strong> sem <code>{ new: true }</code>.</li>
+  <li><code>populate()</code> troca o id pelo documento; sempre limite os campos e evite dois níveis.</li>
+  <li><code>pre("save")</code> não roda em <code>updateOne</code>; para isso existem hooks próprios.</li>
+  <li><code>lean()</code> devolve objeto puro: mais rápido, sem métodos e sem virtuals.</li>
+  <li>Erros: <code>ValidationError</code> (regra do Schema), <code>CastError</code> (conversão de tipo), <code>MongoServerError</code> código 11000 (duplicata) e <code>MongooseServerSelectionError</code> (conexão).</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

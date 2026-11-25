@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQL × MongoDB — tabela de tradução dos comandos | Guia MongoDB</title>
+<meta name="description" content="De SQL para MongoDB: SELECT, WHERE, JOIN, GROUP BY, INSERT e CREATE TABLE traduzidos com exemplo e saída real do MongoDB. Mais o que não tem equivalente.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>SQL × <span class="hl">MongoDB</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já manteve a lojinha numa planilha e já viu um sistema em MySQL. Agora o banco é MongoDB, e a primeira pergunta é sempre a mesma: <em>"como eu faço o <code>SELECT</code>?"</em>. A resposta curta: não existe <code>SELECT</code> — mas quase todo comando SQL tem um equivalente em MongoDB, com nome e sintaxe diferentes. Esta página é a tabela de tradução, com a saída real de cada equivalente. O SQL aparece só como referência de leitura; as saídas mostradas são todas do MongoDB 8.0.4 da Ana.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A correspondência entre tabela, linha e coluna — e coleção, documento e campo.</li>
+  <li>A tabela mestra: cada comando SQL e o equivalente em MongoDB.</li>
+  <li>Como traduzir <code>SELECT</code>, <code>WHERE</code>, <code>ORDER BY</code> e <code>LIMIT</code>.</li>
+  <li>Como o <code>GROUP BY</code> e o <code>HAVING</code> viram <code>$group</code> e <code>$match</code>.</li>
+  <li>O <code>JOIN</code> e por que no MongoDB ele é a última opção.</li>
+  <li><code>INSERT</code>, <code>UPDATE</code> e <code>DELETE</code> com os relatórios de resposta.</li>
+  <li><code>CREATE TABLE</code> e as restrições do SQL viram <code>createCollection</code> com validador.</li>
+  <li>Os operadores de comparação: <code>=</code>, <code>LIKE</code>, <code>IN</code>, <code>IS NULL</code>, <code>BETWEEN</code>.</li>
+  <li>O que <strong>não</strong> tem equivalente direto e o que fazer no lugar.</li>
+</ul>
+</div>
+
+<div class="note">
+<strong>Como ler esta página</strong>
+<p>As caixas de código com <code>data-file="sql"</code> mostram a sintaxe SQL correspondente, para você reconhecer o comando que já conhece. As saídas em <code>pre.term</code> são todas do <code>mongosh</code> da Ana, rodando no MongoDB de verdade. Este laboratório não tem um banco SQL instalado, então nenhuma saída de MySQL, PostgreSQL ou SQLite é exibida — seria invenção.</p>
+</div>
+
+<hr>
+
+<h2>1. A mesma loja em dois mundos</h2>
+
+<p>No mundo SQL, a Ana teria uma tabela <code>usuarios</code> com as colunas <code>id</code>, <code>nome</code>, <code>idade</code> e <code>cidade</code>. Cada cliente seria uma <strong>linha</strong>. No MongoDB, ela tem uma coleção <code>usuarios</code> e cada cliente é um <strong>documento</strong> — um objeto com os mesmos dados, mais a liberdade de ter campos que os outros não têm.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Conceito SQL</th><th>Conceito MongoDB</th><th>Observação</th></tr>
+<tr><td>banco de dados</td><td>banco de dados</td><td>mesmo nome, mesma ideia</td></tr>
+<tr><td>tabela</td><td>coleção</td><td>a "gaveta" onde ficam as fichas</td></tr>
+<tr><td>linha / registro</td><td>documento</td><td>no MongoDB é um objeto BSON</td></tr>
+<tr><td>coluna</td><td>campo</td><td>o campo pode existir em um documento e não em outro</td></tr>
+<tr><td>chave primária</td><td><code>_id</code></td><td>único e obrigatório; gerado sozinho se você não informar</td></tr>
+<tr><td>chave estrangeira</td><td><code>ObjectId</code> com <code>ref</code> (ou nada)</td><td>o banco não garante a integridade; o programa garante</td></tr>
+<tr><td><code>CREATE TABLE</code></td><td>primeiro <code>insert</code>, ou <code>createCollection</code></td><td>coleção nasce no primeiro documento</td></tr>
+<tr><td>índice</td><td>índice</td><td>mesma ideia e mesmo nome</td></tr>
+<tr><td><em>view</em></td><td><em>view</em> (<code>createView</code>)</td><td>existe, com sintaxe própria</td></tr>
+<tr><td><em>stored procedure</em></td><td>não existe</td><td>a lógica fica no programa (Node, Python…)</td></tr>
+<tr><td><em>trigger</em></td><td>Change Streams (assíncrono)</td><td>não é o mesmo: não intercepta a escrita</td></tr>
+</table>
+</div>
+
+<p>A diferença que mais muda o dia a dia é a última linha da primeira metade: <strong>o MongoDB não tem esquema fixo</strong> (a menos que você imponha um, como veremos na seção 7). No SQL, inserir uma linha sem a coluna <code>nome</code> é erro. No MongoDB, é permitido — e o preço é que o seu programa precisa lidar com documentos de formatos diferentes.</p>
+
+<hr>
+
+<h2>2. A tabela mestra de tradução</h2>
+
+<p>Esta é a tabela de consulta. A coluna "MongoDB" mostra o comando equivalente mais direto; quando não há equivalente, a linha diz o que fazer no lugar. Guarde as cinco primeiras: são 80% do uso.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>SQL</th><th>MongoDB</th><th>Observação</th></tr>
+<tr><td><code>SELECT * FROM usuarios</code></td><td><code>db.usuarios.find()</code></td><td>sem filtro, devolve todos</td></tr>
+<tr><td><code>SELECT nome, cidade FROM usuarios</code></td><td><code>db.usuarios.find({}, { nome: 1, cidade: 1, _id: 0 })</code></td><td>segundo argumento é a projeção</td></tr>
+<tr><td><code>WHERE cidade = 'São Paulo'</code></td><td><code>{ cidade: "São Paulo" }</code></td><td>dois-pontos, nunca sinal de igual</td></tr>
+<tr><td><code>WHERE a = 1 AND b = 2</code></td><td><code>{ a: 1, b: 2 }</code></td><td>a vírgula já é o "E"</td></tr>
+<tr><td><code>WHERE a = 1 OR b = 2</code></td><td><code>{ $or: [ { a: 1 }, { b: 2 } ] }</code></td><td><code>$or</code> recebe lista</td></tr>
+<tr><td><code>ORDER BY idade DESC</code></td><td><code>.sort({ idade: -1 })</code></td><td>método de cursor</td></tr>
+<tr><td><code>LIMIT 2</code></td><td><code>.limit(2)</code></td><td>método de cursor</td></tr>
+<tr><td><code>LIMIT 1 OFFSET 1</code></td><td><code>.skip(1).limit(1)</code></td><td>pule antes de limitar</td></tr>
+<tr><td><code>SELECT COUNT(*) FROM usuarios</code></td><td><code>db.usuarios.countDocuments()</code></td><td>aceita filtro</td></tr>
+<tr><td><code>SELECT DISTINCT cidade FROM usuarios</code></td><td><code>db.usuarios.distinct("cidade")</code></td><td>devolve lista de valores</td></tr>
+<tr><td><code>GROUP BY cidade</code></td><td><code>{ $group: { _id: "$cidade", n: { $sum: 1 } } }</code></td><td>estágio de pipeline</td></tr>
+<tr><td><code>HAVING COUNT(*) &gt;= 2</code></td><td><code>{ $match: { n: { $gte: 2 } } }</code></td><td><code>$match</code> <strong>depois</strong> do <code>$group</code></td></tr>
+<tr><td><code>JOIN pedidos ON …</code></td><td><code>{ $lookup: { from: "pedidos", … } }</code></td><td>ou, melhor: embutir o dado</td></tr>
+<tr><td><code>INSERT INTO usuarios VALUES (…)</code></td><td><code>db.usuarios.insertOne({ … })</code></td><td>devolve <code>insertedId</code></td></tr>
+<tr><td><code>UPDATE … SET cidade = 'X'</code></td><td><code>db.usuarios.updateOne(filtro, { $set: { cidade: "X" } })</code></td><td>sem <code>$set</code> dá erro</td></tr>
+<tr><td><code>DELETE FROM usuarios WHERE …</code></td><td><code>db.usuarios.deleteOne(filtro)</code></td><td>devolve <code>deletedCount</code></td></tr>
+<tr><td><code>CREATE TABLE …</code></td><td><code>db.createCollection("x", { validator: … })</code></td><td>ou simplesmente o primeiro insert</td></tr>
+<tr><td><code>CREATE INDEX …</code></td><td><code>db.usuarios.createIndex({ email: 1 })</code></td><td>mesma ideia</td></tr>
+<tr><td><code>DROP TABLE usuarios</code></td><td><code>db.usuarios.drop()</code></td><td>sem confirmação</td></tr>
+<tr><td><code>TRUNCATE TABLE</code></td><td><code>db.usuarios.deleteMany({})</code></td><td>mantém a coleção e os índices</td></tr>
+<tr><td><code>BEGIN … COMMIT</code></td><td><code>session.startTransaction()</code></td><td>só em replica set</td></tr>
+<tr><td><code>SHOW TABLES</code></td><td><code>show collections</code></td><td>comando do shell</td></tr>
+</table>
+</div>
+
+<p>Uma observação sobre a linha do <code>GROUP BY</code>: no SQL, agrupar é parte de um comando maior; no MongoDB, é um <strong>estágio</strong> de um pipeline, e você encadeia o que precisa. Isso dá mais poder (dá para agrupar o resultado de outra agregação) e exige mais planejamento (a ordem dos estágios importa).</p>
+
+<hr>
+
+<h2>3. Consultar: o <code>SELECT</code> virou <code>find()</code></h2>
+
+<p>A tradução do <code>SELECT</code> não é linha por linha: o comando SQL tem cláusulas fixas, e o MongoDB distribui essas cláusulas entre o método e os métodos de cursor encadeados.</p>
+
+<pre class="file" data-file="sql">-- o que a Ana escreveria em SQL
+SELECT nome, cidade FROM usuarios WHERE cidade = 'São Paulo' ORDER BY idade DESC LIMIT 2;</pre>
+
+<dl class="anatomy">
+  <dt>db.usuarios</dt><dd>o equivalente ao <code>FROM usuarios</code>: a coleção onde a busca acontece.</dd>
+  <dt>.find(</dt><dd>o método que equivale ao <code>SELECT</code>. Ele sempre devolve uma lista de documentos.</dd>
+  <dt>{ cidade: "São Paulo" }</dt><dd>o <code>WHERE</code>. O objeto de filtro vem no <strong>primeiro</strong> argumento; sem ele, todos os documentos entram.</dd>
+  <dt>, { nome: 1, cidade: 1, _id: 0 }</dt><dd>o <code>SELECT nome, cidade</code>. O <strong>segundo</strong> argumento é a projeção: <code>1</code> inclui, <code>0</code> exclui, e o <code>_id: 0</code> é o único que pode ser misturado.</dd>
+  <dt>)</dt><dd>fecha a chamada do <code>find</code>. O que vier depois é método de cursor, não parte da busca.</dd>
+  <dt>.sort({ idade: -1 })</dt><dd>o <code>ORDER BY idade DESC</code>. <code>1</code> é crescente, <code>-1</code> é decrescente.</dd>
+  <dt>.limit(2)</dt><dd>o <code>LIMIT 2</code>. Vem sempre depois do <code>sort</code>, senão corta documentos arbitrários.</dd>
+</dl>
+
+<pre class="term">loja> db.usuarios.find({ cidade: "São Paulo" }, { nome: 1, cidade: 1, _id: 0 })
+[ { nome: 'Ana', cidade: 'São Paulo' }, { nome: 'Carla', cidade: 'São Paulo' } ]
+loja> db.usuarios.find({}, { nome: 1, _id: 0 }).sort({ idade: -1 }).limit(2)
+[ { nome: 'Bruno' }, { nome: 'Ana' } ]</pre>
+
+<p>Repare que a saída da primeira busca traz <code>cidade</code> porque a projeção pediu; a segunda pediu só <code>nome</code>, ordenou por idade decrescente e cortou em dois. As cláusulas viraram pedaços: <code>WHERE</code> → primeiro argumento, <code>SELECT</code> → segundo argumento, <code>ORDER BY</code> → <code>.sort()</code>, <code>LIMIT</code> → <code>.limit()</code>.</p>
+
+<p>Uma diferença conceitual importante: em SQL, a ordem de escrita é fixa (<code>SELECT … FROM … WHERE … GROUP BY … HAVING … ORDER BY … LIMIT</code>) e o banco decide a ordem de execução. No MongoDB, você escreve a ordem de execução — e por isso colocar <code>limit()</code> antes de <code>sort()</code> muda o resultado, como já vimos na página de <a href="ref-comandos.html">Comandos do mongosh</a>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Cláusula SQL</th><th>Onde vai no MongoDB</th><th>Exemplo</th></tr>
+<tr><td><code>FROM usuarios</code></td><td>na coleção, antes do método</td><td><code>db.usuarios</code></td></tr>
+<tr><td><code>WHERE …</code></td><td>primeiro argumento do <code>find</code></td><td><code>find({ cidade: "São Paulo" })</code></td></tr>
+<tr><td><code>SELECT nome, cidade</code></td><td>segundo argumento (projeção)</td><td><code>find({}, { nome: 1, cidade: 1 })</code></td></tr>
+<tr><td><code>ORDER BY …</code></td><td>método de cursor <code>.sort()</code></td><td><code>.sort({ idade: -1 })</code></td></tr>
+<tr><td><code>LIMIT n</code></td><td>método de cursor <code>.limit()</code></td><td><code>.limit(2)</code></td></tr>
+<tr><td><code>OFFSET n</code></td><td>método de cursor <code>.skip()</code></td><td><code>.skip(1)</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. Agrupar: <code>GROUP BY</code> e <code>HAVING</code></h2>
+
+<p>No SQL, <code>GROUP BY</code> é uma cláusula e o <code>HAVING</code> filtra o resultado do agrupamento. No MongoDB, são dois estágios em sequência: <code>$group</code> e depois <code>$match</code>. A ordem é obrigatória — filtrar antes de agrupar é outra pergunta.</p>
+
+<pre class="file" data-file="sql">-- SQL
+SELECT cidade, COUNT(*) AS total FROM usuarios GROUP BY cidade HAVING COUNT(*) &gt;= 2;</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $sum: 1 } } }, { $sort: { _id: 1 } } ])
+[ { _id: 'Rio de Janeiro', total: 1 }, { _id: 'São Paulo', total: 2 } ]
+loja> db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $sum: 1 } } }, { $match: { total: { $gte: 2 } } } ])
+[ { _id: 'São Paulo', total: 2 } ]</pre>
+
+<p>A segunda linha é o <code>HAVING</code>: agrupa, depois filtra pelo campo calculado <code>total</code>. Repare que o filtro usa <code>total</code>, um campo que <strong>não existe</strong> nos documentos originais — ele foi criado pelo <code>$group</code>. Isso só é possível porque o <code>$match</code> vem depois. Se você tentar filtrar por <code>total</code> antes do <code>$group</code>, o resultado é vazio, porque nenhum documento tem esse campo.</p>
+
+<div class="trymongosh" data-goal="cmd:\$match outre:'São Paulo'">
+<p class="try-task"><strong>Missão:</strong> traduza o <code>HAVING COUNT(*) &gt;= 2</code>. O pipeline abaixo agrupa por cidade e mostra todas. Acrescente o estágio de filtro que deixa só os grupos com <code>total</code> maior ou igual a 2 e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $sum: 1 } } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $sum: 1 } } }, { $match: { total: { $gte: 2 } } } ])</pre>
+</div>
+
+<p>No SQL, o agrupamento devolve uma tabela com a coluna <code>cidade</code>. No MongoDB, o campo agrupado se chama <code>_id</code>, sempre — mesmo que você esteja agrupando por cidade. É a maior fonte de confusão de quem vem do SQL: <code>_id: "$cidade"</code> quer dizer "o valor de cidade deste grupo". Para renomear, use um <code>$project</code> depois: <code>{ $project: { _id: 0, cidade: "$_id", total: 1 } }</code>.</p>
+
+<hr>
+
+<h2>5. Juntar: <code>JOIN</code> é a última opção</h2>
+
+<p>Esta é a diferença mais profunda entre os dois mundos, e a que mais muda a modelagem. No SQL, você <strong>normaliza</strong>: os dados repetidos saem para outra tabela e voltam no <code>JOIN</code>. No MongoDB, o padrão é o contrário: você <strong>embute</strong> o dado que é lido junto, e só referencia quando ele é grande ou compartilhado.</p>
+
+<pre class="file" data-file="sql">-- SQL: juntar pedidos com clientes
+SELECT u.nome, COUNT(p.id) FROM usuarios u
+  JOIN pedidos p ON p.cliente = u.nome
+  GROUP BY u.nome;</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $lookup: { from: "pedidos", localField: "nome", foreignField: "cliente", as: "p" } }, { $match: { "p.0": { $exists: true } } }, { $project: { nome: 1, _id: 0 } } ])
+[ { nome: 'Ana' }, { nome: 'Bruno' } ]</pre>
+
+<p>O <code>$lookup</code> faz o papel do <code>JOIN</code>: para cada usuário, busca os pedidos com <code>cliente</code> igual ao <code>nome</code> e põe a lista no campo <code>p</code>. O <code>$match</code> com <code>"p.0"</code> existe porque o MongoDB não tem <code>INNER JOIN</code>: o <code>$lookup</code> devolve lista vazia quando não encontra, e esse filtro imita o comportamento do <code>INNER</code>. Sem ele, a Carla apareceria com lista vazia (que é o comportamento de <code>LEFT JOIN</code>).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>SQL</th><th>MongoDB</th><th>Custo</th></tr>
+<tr><td>dado que é lido sempre junto</td><td><code>JOIN</code></td><td>embutir o documento</td><td>zero: já está no documento</td></tr>
+<tr><td>dado de outra coleção, poucas linhas</td><td><code>JOIN</code></td><td><code>$lookup</code> com índice no destino</td><td>uma busca por documento</td></tr>
+<tr><td>dado grande e compartilhado</td><td><code>JOIN</code></td><td>referência (<code>ObjectId</code>) + <code>$lookup</code> ou consulta no programa</td><td>duas idas ao servidor</td></tr>
+<tr><td>todos com, pelo menos, um relacionamento</td><td><code>INNER JOIN</code></td><td><code>$lookup</code> + <code>$match</code> no array</td><td>como acima</td></tr>
+<tr><td>todos, mesmo sem relacionamento</td><td><code>LEFT JOIN</code></td><td><code>$lookup</code> sem o <code>$match</code></td><td>como acima</td></tr>
+</table>
+</div>
+
+<p>O conselho prático: <strong>se você desenhou o modelo pensando em <code>JOIN</code>, o modelo está errado para MongoDB</strong>. A aula <a href="embed-vs-ref.html">Embutir × Referenciar</a> mostra os critérios. O <code>$lookup</code> existe e funciona; ele só é mais lento que ler um campo que já está no documento.</p>
+
+<hr>
+
+<h2>6. Escrever: <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code></h2>
+
+<p>As três operações de escrita têm equivalente direto, com uma diferença importante: toda resposta vem com um <strong>relatório</strong> de quantos documentos foram tocados. No SQL, você recebe "1 row affected"; no MongoDB, recebe contagens separadas.</p>
+
+<pre class="term">loja> db.usuarios.insertOne({ _id: 4, nome: "Zeca", idade: 40, cidade: "Santos" })
+{ acknowledged: true, insertedId: 4 }
+loja> db.usuarios.updateOne({ nome: "Zeca" }, { $set: { cidade: "São Vicente" } })
+{
+  acknowledged: true,
+  insertedId: null,
+  matchedCount: 1,
+  modifiedCount: 1,
+  upsertedCount: 0
+}
+loja> db.usuarios.deleteOne({ _id: 4 })
+{ acknowledged: true, deletedCount: 1 }</pre>
+
+<p>A diferença entre <code>matchedCount</code> e <code>modifiedCount</code> não existe em SQL e é muito útil: <code>matchedCount</code> conta quantos casaram com o filtro; <code>modifiedCount</code>, quantos realmente mudaram. Se você mandar <code>$set</code> do mesmo valor que já está lá, o primeiro será 1 e o segundo 0 — o banco está dizendo "achei, mas não havia nada a fazer".</p>
+
+<p>Outra diferença: no SQL, <code>UPDATE</code> sem <code>WHERE</code> atualiza a tabela inteira; no MongoDB, <code>updateOne</code> sem filtro atualiza <strong>um</strong> documento, o primeiro que aparecer. Para todos, existe <code>updateMany</code>. O mesmo vale para <code>deleteOne</code> e <code>deleteMany</code> — e é bom que seja assim: apagar tudo exige escrever o comando que apaga tudo.</p>
+
+<pre class="file" data-file="sql">-- equivalentes em SQL
+INSERT INTO usuarios (id, nome, idade, cidade) VALUES (4, 'Zeca', 40, 'Santos');
+UPDATE usuarios SET cidade = 'São Vicente' WHERE nome = 'Zeca';
+DELETE FROM usuarios WHERE id = 4;</pre>
+
+<div class="tip">
+<strong>O que o SQL faz sozinho e o MongoDB não</strong>
+<p>No SQL, <code>UPDATE usuarios SET idade = idade + 1</code> funciona porque a coluna existe. No MongoDB, <code>$inc</code> em campo inexistente <strong>cria</strong> o campo com o valor do incremento — não dá erro. E <code>UPDATE</code> em campo de texto com <code>$inc</code> dá erro de tipo. O banco não sabe o que é "coluna"; ele sabe o que é "este documento tem este campo com este tipo".</p>
+</div>
+
+<hr>
+
+<h2>7. Criar estrutura: <code>CREATE TABLE</code> e as restrições</h2>
+
+<p>No SQL, a estrutura vem antes dos dados: sem <code>CREATE TABLE</code>, não há onde inserir. No MongoDB é o contrário — a coleção nasce no primeiro <code>insert</code>, sem esquema. Quando você <strong>quer</strong> as garantias do SQL, cria a coleção com um validador.</p>
+
+<pre class="file" data-file="sql">-- SQL: a tabela e suas restrições
+CREATE TABLE vinhos (
+  id    INT PRIMARY KEY,
+  nome  VARCHAR(100) NOT NULL,
+  safra INT NOT NULL CHECK (safra &gt;= 1900)
+);</pre>
+
+<pre class="file" data-file="mongosh">db.createCollection("vinhos", { validator: { $jsonSchema: {
+  bsonType: "object",
+  required: [ "nome", "safra" ],
+  properties: {
+    nome:  { bsonType: "string" },
+    safra: { bsonType: "int", minimum: 1900 }
+  }
+} } })</pre>
+
+<pre class="term">loja> db.createCollection("vinhos", { validator: { $jsonSchema: { … } } })
+{ ok: 1 }
+loja> db.vinhos.insertOne({ nome: "Cabernet", safra: "2019" })
+MongoServerError: Document failed validation</pre>
+
+<p>A mensagem <code>Document failed validation</code> é seca: diz que falhou, não diz onde. O detalhe só aparece no comando cru, com <code>db.runCommand</code>:</p>
+
+<pre class="term">loja> db.runCommand({ insert: "vinhos", documents: [ { nome: "Cabernet", safra: "2019" } ] })
+{
+  n: 0,
+  writeErrors: [
+    {
+      index: 0,
+      code: 121,
+      errmsg: 'Document failed validation',
+      errInfo: {
+        failingDocumentId: ObjectId('6b0770a846eadc1198575e0b'),
+        details: {
+          operatorName: '$jsonSchema',
+          schemaRulesNotSatisfied: [
+            {
+              operatorName: 'properties',
+              propertiesNotSatisfied: [Array]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  ok: 1
+}</pre>
+
+<p>O código <code>121</code> é o "documento inválido" do MongoDB. O <code>errInfo</code> diz qual regra falhou (<code>$jsonSchema</code> → <code>properties</code>), e o <code>[Array]</code> aparece porque o shell limita a profundidade da impressão — para ver, use <code>printjson()</code> com <code>EJSON.stringify</code> ou consulte a coleção <code>system.validator</code> do banco. A aula <a href="json-schema.html">Validação com JSON Schema</a> mostra as regras uma por uma.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Restrição SQL</th><th>Equivalente no MongoDB</th><th>Quem garante</th></tr>
+<tr><td><code>NOT NULL</code></td><td><code>required: [ "campo" ]</code> no validador</td><td>o servidor (na escrita)</td></tr>
+<tr><td><code>UNIQUE</code></td><td><code>createIndex({ campo: 1 }, { unique: true })</code></td><td>o índice</td></tr>
+<tr><td><code>CHECK</code></td><td><code>minimum</code>, <code>maximum</code>, <code>enum</code> no <code>$jsonSchema</code></td><td>o validador</td></tr>
+<tr><td><code>PRIMARY KEY</code></td><td><code>_id</code> (sempre único)</td><td>o banco, sempre</td></tr>
+<tr><td><code>FOREIGN KEY</code></td><td>não existe</td><td>o seu programa</td></tr>
+<tr><td><code>DEFAULT</code></td><td><code>default</code> no Schema do Mongoose</td><td>a biblioteca, não o banco</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>8. Os operadores, lado a lado</h2>
+
+<p>A sintaxe do filtro é a parte que mais se traduz fácil. A tabela mostra o operador SQL e o equivalente no MongoDB — todos com o mesmo sentido.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>SQL</th><th>MongoDB</th><th>Exemplo real de retorno</th></tr>
+<tr><td><code>=</code></td><td><code>{ campo: valor }</code></td><td><code>[ { nome: 'Ana' }, { nome: 'Carla' } ]</code></td></tr>
+<tr><td><code>&lt;&gt;</code> / <code>!=</code></td><td><code>{ campo: { $ne: valor } }</code></td><td>Bruno e Carla (idade ≠ 28)</td></tr>
+<tr><td><code>&gt;</code> <code>&gt;=</code> <code>&lt;</code> <code>&lt;=</code></td><td><code>$gt</code> <code>$gte</code> <code>$lt</code> <code>$lte</code></td><td><code>[ { nome: 'Ana', idade: 28 }, { nome: 'Bruno', idade: 34 } ]</code></td></tr>
+<tr><td><code>IN (…)</code></td><td><code>{ $in: [ … ] }</code></td><td><code>[ { nome: 'Ana' }, { nome: 'Carla' } ]</code></td></tr>
+<tr><td><code>NOT IN (…)</code></td><td><code>{ $nin: [ … ] }</code></td><td><code>[ { nome: 'Bruno' } ]</code></td></tr>
+<tr><td><code>LIKE 'A%'</code></td><td><code>{ $regex: "^A" }</code></td><td><code>[ { nome: 'Ana' } ]</code></td></tr>
+<tr><td><code>LIKE '%ana%'</code></td><td><code>{ $regex: "ana" }</code></td><td>funciona, mas <strong>sem</strong> índice</td></tr>
+<tr><td><code>IS NULL</code></td><td><code>{ campo: null }</code></td><td>traz nulos <strong>e</strong> ausentes</td></tr>
+<tr><td><code>IS NOT NULL</code></td><td><code>{ campo: { $exists: true } }</code></td><td><code>[ { nome: 'Ana', vip: true } ]</code></td></tr>
+<tr><td><code>BETWEEN a AND b</code></td><td><code>{ campo: { $gte: a, $lte: b } }</code></td><td>mesma faixa, dois operadores</td></tr>
+<tr><td><code>AND</code></td><td>vírgula no mesmo objeto</td><td><code>{ cidade: "São Paulo", idade: 28 }</code></td></tr>
+<tr><td><code>OR</code></td><td><code>$or: [ … ]</code></td><td><code>[ { nome: 'Ana' }, { nome: 'Bruno' }, { nome: 'Carla' } ]</code></td></tr>
+<tr><td><code>NOT</code></td><td><code>$not</code> ou <code>$nor</code></td><td><code>[ { nome: 'Bruno' }, { nome: 'Carla' } ]</code></td></tr>
+</table>
+</div>
+
+<pre class="term">loja> db.usuarios.find({ nome: { $regex: "^A" } }, { nome: 1, _id: 0 })
+[ { nome: 'Ana' } ]
+loja> db.usuarios.find({ vip: { $exists: false } }, { nome: 1, _id: 0 })
+[ { nome: 'Bruno' }, { nome: 'Carla' } ]
+loja> db.usuarios.distinct("cidade")
+[ 'Rio de Janeiro', 'São Paulo' ]</pre>
+
+<p>A segunda linha é o <code>IS NOT NULL</code> invertido: <code>$exists: false</code> traz quem <strong>não tem</strong> o campo. É o único jeito de distinguir "campo ausente" de "campo com valor nulo" — distinção que o SQL não tem, porque a coluna existe em todas as linhas.</p>
+
+<hr>
+
+<h2>9. O que não tem equivalente direto</h2>
+
+<p>Fingir que tudo tem tradução leva a decisões ruins. Estas cinco coisas do mundo SQL não existem no MongoDB, e a coluna "no lugar" diz o que a Ana faz.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Recurso SQL</th><th>Situação no MongoDB</th><th>No lugar</th></tr>
+<tr><td><em>stored procedure</em></td><td>não existe</td><td>a lógica fica no programa (Node, Python); agregação para o que é cálculo de dados</td></tr>
+<tr><td><em>trigger</em> de tabela</td><td>não existe na escrita</td><td>Change Streams (assíncrono, exige replica set); ou middleware do Mongoose</td></tr>
+<tr><td><em>foreign key</em></td><td>não existe</td><td>validação no programa; <code>$lookup</code> para ler</td></tr>
+<tr><td><code>AUTO_INCREMENT</code></td><td>não existe</td><td><code>ObjectId</code>, ou uma coleção de contadores com <code>findOneAndUpdate</code> + <code>$inc</code></td></tr>
+<tr><td><em>view</em> materializada</td><td>existe <em>view</em> (não materializada)</td><td><code>$out</code>/<code>$merge</code> numa coleção, rodando por agenda</td></tr>
+</table>
+</div>
+
+<p>O caso da <em>foreign key</em> merece um parágrafo. No SQL, o banco impede que exista um pedido apontando para um cliente que não existe. No MongoDB, não há essa checagem: se o programa gravar um <code>clienteId</code> inválido, o documento fica lá, órfão, e só aparece quando alguém faz o <code>$lookup</code> e recebe lista vazia. Quem vem do SQL sente falta disso. A compensação é que o MongoDB permite embutir o cliente no pedido — e aí não há como apontar para algo inexistente, porque o dado está copiado ali.</p>
+
+<p>O contador com <code>$inc</code> é outro exemplo de "você mesmo faz": em SQL, <code>AUTO_INCREMENT</code> é do banco; no MongoDB, você cria uma coleção <code>contadores</code> e usa <code>findOneAndUpdate({ _id: "pedido" }, { $inc: { seq: 1 } }, { new: true })</code> — atômico, mas sob sua responsabilidade. A aula <a href="modelagem.html">Modelagem</a> mostra esse padrão.</p>
+
+<hr>
+
+<h2>10. Quando dá errado: SQL no lugar errado</h2>
+
+<p>Quem vem do SQL tenta, no primeiro dia, escrever SQL no <code>mongosh</code>. As mensagens abaixo são reais e mostram que o shell é um interpretador de JavaScript — ele reclama como JavaScript.</p>
+
+<div class="cenario">
+<strong>Erro 1 — a frase SQL digitada no shell</strong>
+<pre class="file" data-file="errado.js">SELECT * FROM usuarios;</pre>
+<pre class="out">Uncaught:
+SyntaxError: Missing semicolon. (1:13)</pre>
+<p><em>Missing semicolon</em> é "falta ponto e vírgula". O shell tentou ler <code>SELECT * FROM usuarios</code> como JavaScript: <code>SELECT</code> seria uma variável, <code>*</code> uma multiplicação, <code>FROM</code> outra variável — e a sequência não faz sentido. O <code>(1:13)</code> aponta a coluna onde desistiu. Conserto: usar <code>db.usuarios.find()</code>. Não existe tradutor de SQL no <code>mongosh</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o filtro como texto</strong>
+<pre class="file" data-file="errado2.js">db.usuarios.find("SELECT * FROM usuarios")</pre>
+<pre class="out">MongoInvalidArgumentError: Query filter must be a plain object or ObjectId</pre>
+<p><em>Query filter must be a plain object</em> é "o filtro da consulta tem de ser um objeto simples". O <code>find</code> aceita objeto (ou <code>ObjectId</code>), não texto. Conserto: <code>find({ cidade: "São Paulo" })</code>. É a mesma mensagem que aparece quando se esquece as chaves.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — método que não existe</strong>
+<pre class="file" data-file="errado3.js">db.usuarios.select("*")</pre>
+<pre class="out">TypeError: db.usuarios.select is not a function</pre>
+<p><em>is not a function</em> é "não é uma função". <code>select</code> é de SQL (e do Mongoose, como método de consulta). No <code>mongosh</code>, a projeção é o <strong>segundo argumento</strong> do <code>find</code>: <code>find({}, { nome: 1 })</code>. Note que o erro é do JavaScript, antes de chegar ao servidor.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — a restrição que o banco não tem</strong>
+<pre class="file" data-file="errado4.js">db.usuarios.insertOne({ nome: "X", safra: 2019 })</pre>
+<pre class="out">{ acknowledged: true, insertedId: ObjectId('6b0770b1cff4b7d97b89b03d') }</pre>
+<p>Não há erro — e é justamente o problema. <code>safra</code> não tem nada a ver com <code>usuarios</code>, mas o MongoDB aceita, porque a coleção não tem validador. No SQL, a linha seria recusada por não ter as colunas obrigatórias. Conserto: criar a coleção com <code>validator</code> (seção 7) ou usar um Schema do Mongoose (aula <a href="ref-mongoose.html">Mongoose</a>). Este é o "erro silencioso" clássico de quem chega do SQL.</p>
+</div>
+
+<hr>
+
+<h2>11. Qual escolher</h2>
+
+<p>Não é uma disputa: os dois resolvem problemas diferentes, e a escolha depende do formato do dado e do tipo de consulta. A tabela é o resumo honesto.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Situação</th><th>SQL tende a ganhar</th><th>MongoDB tende a ganhar</th></tr>
+<tr><td>dado muito relacional, com muitas junções</td><td>sim: <code>JOIN</code> é nativo e otimizado</td><td><code>$lookup</code> encadeado fica caro</td></tr>
+<tr><td>relatórios com agregação complexa</td><td>sim: SQL é feito para isso</td><td>bom, mas pipeline exige mais planejamento</td></tr>
+<tr><td>documento com estrutura variável</td><td>precisa de colunas extras ou tabela auxiliar</td><td>sim: cada documento tem o que precisa</td></tr>
+<tr><td>leitura de um documento inteiro (catálogo, perfil)</td><td>várias junções</td><td>sim: uma leitura, um documento</td></tr>
+<tr><td>grande volume de escrita simples</td><td>depende do servidor</td><td>sim: escrita distribuída por shard</td></tr>
+<tr><td>integridade garantida pelo banco</td><td>sim: chaves e restrições</td><td>você garante no programa ou no validador</td></tr>
+<tr><td>transação em várias tabelas</td><td>sim, maduro</td><td>existe, mas exige replica set e é mais lento</td></tr>
+</table>
+</div>
+
+<p>Para a lojinha da Ana, o MongoDB é confortável: o pedido tem uma lista de itens, cada item tem produto e preço, e o documento inteiro é lido de uma vez. Em um sistema de folha de pagamento com 40 tabelas e regras fiscais, um banco relacional provavelmente seria a escolha melhor. A pergunta certa não é "qual é melhor", é "qual formato tem o meu dado e como eu vou consultá-lo".</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Bruno'">
+<p class="try-task"><strong>Missão:</strong> traduza este <code>SELECT</code> para o shell: <em>nome dos usuários com idade maior ou igual a 30, do mais velho para o mais novo</em>. O código abaixo traz os paulistas; troque pelo filtro de idade e ordene. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.find({ cidade: "São Paulo" }, { nome: 1, _id: 0 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find({ idade: { $gte: 30 } }, { nome: 1, _id: 0 }).sort({ idade: -1 })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Qual é o equivalente de <code>SELECT nome FROM usuarios WHERE idade &gt; 30</code>?</p><label><input type="radio" name="q1"> <code>db.usuarios.find({ nome: 1 }, { idade: 30 })</code></label><label><input type="radio" name="q1"> <code>db.usuarios.find({ idade: { $gt: 30 } }, { nome: 1, _id: 0 })</code></label><label><input type="radio" name="q1"> <code>db.usuarios.where("idade &gt; 30")</code></label><label><input type="radio" name="q1"> <code>db.usuarios.select("nome").where("idade", 30)</code></label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">2. O <code>HAVING COUNT(*) &gt;= 2</code> vira qual estágio, e onde ele fica?</p><label><input type="radio" name="q2"> <code>$match</code> antes do <code>$group</code></label><label><input type="radio" name="q2"> <code>$sort</code> depois do <code>$group</code></label><label><input type="radio" name="q2"> <code>$project</code> antes do <code>$group</code></label><label><input type="radio" name="q2"> <code>$match</code> depois do <code>$group</code></label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">3. O que <strong>não</strong> existe no MongoDB?</p><label><input type="radio" name="q3"> índice</label><label><input type="radio" name="q3"> agregação com <code>$group</code></label><label><input type="radio" name="q3"> chave estrangeira verificada pelo banco</label><label><input type="radio" name="q3"> projeção de campos</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.<input data-answer="find">({ cidade: "São Paulo" })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>Tabela ↔ coleção, linha ↔ documento, coluna ↔ campo, chave primária ↔ <code>_id</code>.</li>
+  <li><code>SELECT</code> vira <code>find()</code>: o <code>WHERE</code> é o primeiro argumento, o <code>SELECT campos</code> é o segundo.</li>
+  <li><code>ORDER BY</code>, <code>LIMIT</code> e <code>OFFSET</code> são métodos de cursor: <code>.sort()</code>, <code>.limit()</code>, <code>.skip()</code>.</li>
+  <li><code>GROUP BY</code> vira <code>$group</code> (com <code>_id</code> obrigatório); <code>HAVING</code> vira <code>$match</code> <strong>depois</strong> do <code>$group</code>.</li>
+  <li><code>JOIN</code> vira <code>$lookup</code>, mas o certo no MongoDB é embutir o dado lido junto.</li>
+  <li><code>INSERT</code>/<code>UPDATE</code>/<code>DELETE</code> viram <code>insertOne</code>/<code>updateOne</code> (com <code>$set</code>)/<code>deleteOne</code>.</li>
+  <li><code>CREATE TABLE</code> vira o primeiro <code>insert</code>, ou <code>createCollection</code> com <code>validator</code>.</li>
+  <li><code>NOT NULL</code>, <code>CHECK</code> e <code>UNIQUE</code> têm equivalente (validador e índice); <code>FOREIGN KEY</code> não tem.</li>
+  <li><code>LIKE</code> vira <code>$regex</code>; <code>IN</code> vira <code>$in</code>; <code>IS NULL</code> vira <code>null</code> (que também pega ausente).</li>
+  <li><em>Stored procedure</em> e <em>trigger</em> não existem: a lógica fica no programa, e Change Streams cobrem o aviso de mudança.</li>
+  <li>Sem esquema, o banco aceita campos errados sem avisar — validador ou Mongoose resolvem.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
