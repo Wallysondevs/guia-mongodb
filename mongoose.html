@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mongoose — o que é e para que serve | Guia MongoDB</title>
+<meta name="description" content="O que é o Mongoose para quem nunca usou banco: a biblioteca que fica entre o seu JavaScript e o MongoDB, com Schema, Model, conexão, casting e os erros reais explicados.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>Mongoose <span class="hl">o que é</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já sabe conversar com o banco pelo <code>mongosh</code>: ela abre o terminal, digita <code>db.clientes.find()</code> e vê as fichas. O problema começou quando o site da lojinha de camisetas passou a gravar sozinho. Um programa em Node não digita comandos num terminal: ele precisa de uma <strong>biblioteca</strong> que fale com o MongoDB no lugar dele. Essa biblioteca é o <strong>Mongoose</strong>. Ela fica no meio do caminho, entre o seu código JavaScript e o banco, e faz três coisas que o driver puro não faz: <strong>descreve</strong> o formato dos documentos, <strong>confere</strong> os dados antes de gravar e <strong>converte</strong> os tipos para você. Nesta aula você vê o que ele é, o que ele acrescenta e onde ele cobra o preço.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o Mongoose e por que ele é chamado de <strong>ODM</strong> (mapeador de objetos para documentos).</li>
+  <li>Como instalar, como conectar com <code>mongoose.connect()</code> e o que cada pedaço da URI significa.</li>
+  <li>O que é um <strong>Schema</strong> e o que é um <strong>Model</strong> — e por que os dois existem.</li>
+  <li>A diferença entre usar o Mongoose e usar o driver oficial <code>mongodb</code>, com a mesma consulta nos dois.</li>
+  <li>O que é <strong>casting</strong>: como o Mongoose transforma <code>"28"</code> no número <code>28</code>.</li>
+  <li>O ciclo de vida da conexão: <code>readyState</code>, os eventos <code>connected</code> e <code>disconnected</code>.</li>
+  <li>Três formas de conectar e quando cada uma serve.</li>
+  <li>Os erros reais de quem está começando: consultar antes de conectar, usar depois de desconectar e esquecer o Schema.</li>
+  <li>O que o Mongoose <strong>não</strong> faz, para você não esperar mágica dele.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas rodando o <strong>Mongoose 8.24.11</strong> sobre o <strong>MongoDB 8.0</strong> de verdade, com o Node 22, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), no banco <code>loja</code>. Os programas ficam na pasta do projeto dela, <code>/home/ana/loja</code>. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no seu navegador e mostram o <em>lado do banco</em> daquilo que o Mongoose faz no lado do Node.</p>
+
+<hr>
+
+<h2>1. A ideia: o formulário impresso e o atendente</h2>
+
+<p>A Ana tem um bloco de formulários de pedido na lojinha. Todo formulário é igual: um espaço para o nome, um para o e-mail, um para a idade, um para a cidade e uma caixinha "cliente VIP". Ela nunca inventa um campo novo no meio do atendimento — se precisar de um campo, ela manda imprimir um bloco novo. Isso tem uma consequência boa: qualquer formulário do bloco serve para qualquer cliente, e o arquivo fica organizado.</p>
+
+<p>O <strong>Schema</strong> é esse formulário impresso. Ele não guarda dado nenhum: só diz <em>quais campos existem</em> e <em>que tipo de valor cabe em cada um</em> (texto, número, verdadeiro/falso, data). O <strong>Model</strong> é a pilha de formulários daquele tipo: o objeto com que você cria, busca e apaga pedidos. Um formulário já preenchido é um <strong>documento</strong>. E o <strong>Mongoose</strong> é o atendente: ele pega os dados que o seu programa entrega, encaixa no formulário certo, confere se está tudo preenchido e só então leva ao fichário — o MongoDB.</p>
+
+<p>Repare no que isso muda. Sem o Mongoose, o seu programa entrega um objeto JavaScript cru ao banco, e o banco grava exatamente aquilo: se você escrever <code>idade: "vinte e oito"</code>, é isso que fica guardado, e a busca por <code>{ idade: 28 }</code> nunca vai achar. Com o Mongoose, o atendente barra o valor antes de arquivar. O preço é uma camada a mais no caminho: cada documento passa por código JavaScript do seu programa antes de virar comando de banco, e o Mongoose só conhece os campos que estão no Schema — o que não está lá é <strong>descartado</strong> na gravação (esse comportamento se chama <em>strict mode</em>).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No balcão da lojinha</th><th>No Mongoose</th></tr>
+<tr><td>O bloco de formulários com os campos impressos</td><td>O <code>Schema</code></td></tr>
+<tr><td>A pilha de formulários daquele tipo, sempre à mão</td><td>O <code>Model</code></td></tr>
+<tr><td>Um formulário preenchido com os dados de um cliente</td><td>Um documento (a instância do Model)</td></tr>
+<tr><td>O atendente que confere antes de arquivar</td><td>O Mongoose (validação, casting, middleware)</td></tr>
+<tr><td>O fichário onde os formulários ficam guardados</td><td>O MongoDB, com suas coleções</td></tr>
+<tr><td>A chave do fichário que abre a gaveta certa</td><td>O driver oficial <code>mongodb</code>, que o Mongoose usa por baixo</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>ODM quer dizer o quê?</strong>
+<p>ODM é a sigla de <em>Object Document Mapper</em>, "mapeador de objetos para documentos". Mapear é traduzir: o seu programa pensa em objetos JavaScript (<code>cliente.nome</code>), o banco guarda documentos BSON. O Mongoose é o tradutor entre os dois. Em banco de tabelas o nome é ORM (<em>Object Relational Mapper</em>); a ideia é a mesma, mudando a palavra "tabela" por "documento".</p>
+</div>
+
+<hr>
+
+<h2>2. Instalar e conectar: o mínimo que funciona</h2>
+
+<p>Antes de qualquer coisa, o projeto da Ana precisa da biblioteca. Ela é um pacote do npm, como qualquer outro. O comando abaixo é rodado <strong>uma vez</strong>, na pasta do projeto, e cria a pasta <code>node_modules</code> com o Mongoose dentro:</p>
+
+<pre class="file" data-file="terminal">$ npm install mongoose</pre>
+
+<p>Nesta aula o pacote já estava instalado. Para conferir a versão sem abrir o arquivo <code>package.json</code>, dá para pedir ao próprio Node:</p>
+
+<pre class="file" data-file="terminal">$ node -e "console.log(require('mongoose').version)"
+8.24.11</pre>
+
+<p>Agora o programa mais curto que conversa com o banco. Ele faz três coisas: importa a biblioteca, conecta e lê os clientes.</p>
+
+<pre class="file" data-file="conectar.js">const mongoose = require('mongoose');
+
+async function main() {
+  await mongoose.connect('mongodb://127.0.0.1:27017/loja');
+
+  const clienteSchema = new mongoose.Schema({
+    nome: String,
+    email: String,
+    idade: Number,
+    cidade: String
+  });
+
+  const Cliente = mongoose.model('Cliente', clienteSchema);
+  const clientes = await Cliente.find({ cidade: 'São Paulo' });
+  console.log(clientes);
+
+  await mongoose.disconnect();
+}
+
+main().catch((erro) =&gt; console.log(erro.name + ': ' + erro.message));</pre>
+
+<dl class="anatomy">
+  <dt>mongoose</dt><dd>o objeto que a biblioteca exporta. É por ele que você chega a tudo: <code>mongoose.connect</code>, <code>mongoose.Schema</code>, <code>mongoose.model</code>. Ele é um só no programa inteiro (um <em>singleton</em>), e carrega a conexão padrão dentro dele.</dd>
+  <dt>.connect(…)</dt><dd>o método que abre a conexão. Ele devolve uma <strong>promessa</strong>: só depois do <code>await</code> é que o banco está realmente pronto. Se você esquecer o <code>await</code>, o programa segue correndo e as consultas entram na fila (seção 7).</dd>
+  <dt>'mongodb://127.0.0.1:27017/loja'</dt><dd>a <strong>URI de conexão</strong>, um endereço com quatro pedaços: o esquema <code>mongodb://</code>, o servidor <code>127.0.0.1</code> (a própria máquina), a porta <code>27017</code> (a padrão do MongoDB) e, no fim, o <strong>nome do banco</strong>, <code>loja</code>. Sem o nome no fim, o Mongoose conecta no banco <code>test</code> — e você grava no lugar errado sem ver erro nenhum.</dd>
+  <dt>main()</dt><dd>uma função <code>async</code> que embrulha tudo. Ela existe para que o <code>await</code> funcione e para que qualquer erro caia no <code>.catch</code> no fim do arquivo, em vez de virar uma promessa rejeitada sem dono.</dd>
+</dl>
+
+<pre class="term">$ node conectar.js
+[
+  {
+    _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c01'),
+    nome: 'Ana',
+    email: 'ana@lojinha.com',
+    idade: 28,
+    cidade: 'São Paulo',
+    vip: true
+  },
+  {
+    _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c03'),
+    nome: 'Carla',
+    email: 'carla@lojinha.com',
+    idade: 25,
+    cidade: 'São Paulo'
+  }
+]</pre>
+
+<p>Duas observações que economizam uma hora de susto. Primeiro: no terminal do Node o <code>_id</code> aparece como <code>new ObjectId('…')</code>, enquanto no <code>mongosh</code> o mesmo valor aparece como <code>ObjectId('…')</code>. É o mesmo dado, formatado por programas diferentes — não é um <code>_id</code> "diferente". Segundo: o campo <code>vip</code> apareceu no resultado mesmo <strong>não estando no Schema</strong>. Isso é esperado: o <em>strict</em> vale para gravar, não para ler. O que vem do banco é mostrado; o que você tenta gravar fora do Schema é descartado (aula <a href="schema.html">Schema</a>).</p>
+
+<div class="trymongosh" data-goal="outre:nome: 'Carla'">
+<p class="try-task"><strong>Missão:</strong> o Model <code>Cliente</code> do Mongoose aponta para a coleção <code>usuarios</code> — mas o código abaixo escreveu o nome no singular e recebeu uma lista vazia. Faça aparecer os três usuários e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuario.find()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.find()</pre>
+</div>
+
+<hr>
+
+<h2>3. O Schema: o formulário impresso</h2>
+
+<p>O Schema é um objeto JavaScript que descreve o formato. Cada chave é um campo; cada valor é o <strong>tipo</strong> daquele campo. Ele não cria nada no banco e não guarda dado: é só a descrição, guardada na memória do programa.</p>
+
+<pre class="file" data-file="conectar.js">const clienteSchema = new mongoose.Schema({
+  nome: String,
+  email: String,
+  idade: Number,
+  cidade: String,
+  vip: { type: Boolean, default: false }
+});</pre>
+
+<dl class="anatomy">
+  <dt>new</dt><dd>o Schema é construído com <code>new</code>, como um objeto comum. Sem o <code>new</code> o Mongoose até aceita, mas você perde a garantia de estar criando uma instância nova — e passa a duvidar do próprio código.</dd>
+  <dt>mongoose.Schema</dt><dd>o construtor do Schema. Ele vem da biblioteca, não do banco: é uma classe do JavaScript que guarda a descrição dos campos.</dd>
+  <dt>{ nome: String }</dt><dd>o formato curto: o nome do campo e o <strong>construtor</strong> do tipo (<code>String</code>, <code>Number</code>, <code>Boolean</code>, <code>Date</code>, <code>Array</code>…). É a forma que se lê melhor quando o campo não tem opções.</dd>
+  <dt>{ type: Boolean, default: false }</dt><dd>o formato longo, um objeto de opções. <code>type</code> é o tipo; <code>default</code> é o valor que entra quando você não informa nada. Toda opção (obrigatório, tamanho mínimo, lista de valores) mora aqui.</dd>
+  <dt>;</dt><dd>o ponto e vírgula fecha a instrução. Não muda o resultado, mas deixa claro onde o Schema termina.</dd>
+</dl>
+
+<p>Dá para inspecionar o Schema depois de criado. O mapa <code>schema.paths</code> tem uma entrada por campo, e cada entrada sabe o tipo e as opções:</p>
+
+<pre class="file" data-file="inspecionar.js">console.log(Object.keys(clienteSchema.paths));
+console.log(clienteSchema.path('idade').instance);
+console.log(clienteSchema.path('vip').defaultValue);</pre>
+
+<pre class="term">$ node inspecionar.js
+[ 'nome', 'email', 'idade', 'cidade', 'vip', '_id', '__v' ]
+Number
+false</pre>
+
+<p>Note os dois campos que você não escreveu: <code>_id</code> e <code>__v</code>. O primeiro é o identificador único que o MongoDB cria para todo documento (aula <a href="_id.html">O campo _id</a>); o segundo é o contador interno de versão do Mongoose, usado para avisar quando dois programas gravam o mesmo documento ao mesmo tempo. Os dois entram sozinhos e você quase nunca precisa mexer neles.</p>
+
+<hr>
+
+<h2>4. O Model: a pilha de formulários</h2>
+
+<p>Com o Schema na mão, o próximo passo é compilar o <strong>Model</strong>. Compilar aqui quer dizer "transformar a descrição em uma classe que sabe falar com a coleção". O Model é o que você usa no dia a dia: ele tem os métodos de criar, buscar, atualizar e apagar.</p>
+
+<pre class="file" data-file="conectar.js">const Cliente = mongoose.model('Cliente', clienteSchema);</pre>
+
+<dl class="anatomy">
+  <dt>mongoose.model</dt><dd>o método que compila e <strong>registra</strong> o Model. Ele guarda o resultado numa lista interna (<code>mongoose.models</code>) para que qualquer arquivo do programa pegue o mesmo Model de volta pelo nome.</dd>
+  <dt>'Cliente'</dt><dd>o nome do Model, <strong>no singular e com maiúscula</strong>. Desse nome o Mongoose deriva o nome da coleção: minúsculo e no plural, <code>clientes</code>. É por isso que o programador escreve <code>Cliente</code> e o banco guarda em <code>clientes</code>.</dd>
+  <dt>clienteSchema</dt><dd>o Schema que o Model vai usar. Sem ele, o Mongoose não sabe quais campos existem — e o erro é o <code>MissingSchemaError</code> da seção 9.</dd>
+  <dt>Cliente</dt><dd>a variável onde o Model fica guardado. Por convenção começa com maiúscula, porque é uma classe: você chama <code>new Cliente(…)</code> para criar um documento.</dd>
+</dl>
+
+<p>O Model é uma função (uma classe, tecnicamente) e cada resultado de busca é uma <strong>instância</strong> dele. Isso é o que permite chamar métodos do documento, como <code>salvar()</code> e <code>validar()</code>, e é a diferença mais visível em relação ao driver, que devolve objetos simples:</p>
+
+<pre class="file" data-file="tipos.js">const clientes = await Cliente.find({ cidade: 'São Paulo' });
+console.log(typeof Cliente);
+console.log(clientes[0] instanceof Cliente);
+console.log(Cliente.modelName, '-&gt;', Cliente.collection.name);</pre>
+
+<pre class="term">$ node tipos.js
+function
+true
+Cliente -&gt; clientes</pre>
+
+<p>Repare na última linha: o nome do Model é <code>Cliente</code>, mas a coleção no banco é <code>clientes</code>. Essa tradução automática (singular para plural, maiúscula para minúscula) é conveniência, e conveniência cobra pedágio quando você erra: um <code>mongoose.model('Cliente')</code> apontando para uma coleção que já existe com outro nome simplesmente não acha nada. A aula <a href="model.html">Model</a> mostra como fixar o nome da coleção quando ela já existe.</p>
+
+<hr>
+
+<h2>5. O que o Mongoose acrescenta ao driver</h2>
+
+<p>Por baixo do Mongoose existe o <strong>driver oficial</strong>, o pacote <code>mongodb</code>. Ele é quem abre o socket, manda o comando e traz a resposta. O Mongoose não substitui o driver: ele <em>usa</em> o driver e põe uma camada de JavaScript em cima. A mesma busca, escrita das duas formas:</p>
+
+<pre class="file" data-file="comparar.js">// com o driver oficial
+const { MongoClient } = require('mongodb');
+const cliente = new MongoClient('mongodb://127.0.0.1:27017');
+await cliente.connect();
+const bruto = await cliente.db('loja').collection('clientes')
+  .find({ cidade: 'São Paulo' }).toArray();
+console.log(bruto);
+await cliente.close();
+
+// com o Mongoose
+const paulistas = await Cliente.find({ cidade: 'São Paulo' });
+console.log(paulistas);</pre>
+
+<pre class="term">$ node comparar.js
+[
+  {
+    _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c01'),
+    nome: 'Ana',
+    email: 'ana@lojinha.com',
+    idade: 28,
+    cidade: 'São Paulo',
+    vip: true
+  },
+  {
+    _id: new ObjectId('664f1a2b3c4d5e6f7a8b9c03'),
+    nome: 'Carla',
+    email: 'carla@lojinha.com',
+    idade: 25,
+    cidade: 'São Paulo'
+  }
+]</pre>
+
+<p>O resultado é o mesmo documento; o que muda é o que vem junto. Com o driver você recebe objetos simples e precisa lembrar o nome da coleção, o nome do banco e o formato de cada campo em cada lugar do programa. Com o Mongoose você recebe <strong>documentos</strong> que conhecem o Schema, têm validação, têm valor padrão e podem ser salvos com <code>doc.save()</code>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Necessidade</th><th>Driver <code>mongodb</code></th><th>Mongoose</th></tr>
+<tr><td>Instalar</td><td><code>npm install mongodb</code></td><td><code>npm install mongoose</code></td></tr>
+<tr><td>Buscar</td><td><code>collection.find(filtro).toArray()</code></td><td><code>Model.find(filtro)</code></td></tr>
+<tr><td>Gravar</td><td><code>collection.insertOne(doc)</code></td><td><code>new Model(doc).save()</code> ou <code>Model.create(doc)</code></td></tr>
+<tr><td>Conferir os dados</td><td>você escreve a conferência</td><td><code>required</code>, <code>min</code>, <code>enum</code> no Schema</td></tr>
+<tr><td>Garantir tipo do campo</td><td>você converte na mão</td><td>casting automático</td></tr>
+<tr><td>Juntar coleções</td><td><code>$lookup</code> no <code>aggregate</code></td><td><code>.populate()</code> (duas consultas, aula <a href="populate.html">populate()</a>)</td></tr>
+<tr><td>Controle total do comando</td><td>sim, é o comando cru</td><td>não: o Mongoose monta o comando</td></tr>
+<tr><td>Custo</td><td>mais código, menos mágica</td><td>uma dependência a mais e uma camada de JavaScript por documento</td></tr>
+</table>
+</div>
+
+<p>Qual usar? Para um site ou API em Node com formatos de documento que se repetem, o Mongoose economiza muito código e evita uma classe inteira de bugs. Para scripts de manutenção, importação de dados enormes ou comandos que o Mongoose não cobre, o driver é mais direto. Os dois convivem no mesmo projeto, e o Mongoose até expõe o driver em <code>mongoose.connection.db</code>.</p>
+
+<hr>
+
+<h2>6. Casting: o Mongoose conserta o que você escreve</h2>
+
+<p><em>Casting</em> é conversão de tipo. Quando o valor que você entrega não é do tipo declarado no Schema, o Mongoose tenta converter antes de reclamar. Isso é conforto no começo e armadilha depois, então vale ver acontecendo:</p>
+
+<pre class="file" data-file="casting.js">const doc = new Cliente({ nome: '  Ana  ', idade: '28', vip: 'true' });
+console.log(doc.idade, typeof doc.idade);
+console.log(doc.vip, typeof doc.vip);
+console.log(JSON.stringify(doc.nome));</pre>
+
+<pre class="term">$ node casting.js
+28 number
+true boolean
+"Ana"</pre>
+
+<p>Três conversões de uma vez: o texto <code>'28'</code> virou o número <code>28</code>; o texto <code>'true'</code> virou o booleano <code>true</code>; e os espaços em volta do nome sumiram por causa da opção <code>trim</code> (que aparece na aula <a href="schema.html">Schema</a>). O que o Mongoose <strong>não</strong> consegue converter vira erro, com nome e sobrenome: <code>CastError</code>. É o assunto da aula <a href="consultas-mongoose.html">Consultando</a>.</p>
+
+<div class="note">
+<strong>Por que isso importa para quem vem de planilha</strong>
+<p>Numa planilha, "28" e 28 são a mesma célula, e você só descobre a diferença quando a fórmula de soma ignora metade dos valores. No MongoDB eles são tipos diferentes e a busca por número não acha texto. O Schema do Mongoose existe justamente para essa decisão ser tomada uma vez, na descrição, e não em cada linha do programa.</p>
+</div>
+
+<hr>
+
+<h2>7. A conexão tem estados (e eles explicam os erros)</h2>
+
+<p>A conexão não é um interruptor de liga/desliga: ela passa por estados, e o número em <code>mongoose.connection.readyState</code> diz em qual está. O próprio Mongoose publica a tabela:</p>
+
+<pre class="file" data-file="estados.js">console.log(mongoose.STATES);</pre>
+
+<pre class="term">$ node estados.js
+[Object: null prototype] {
+  '0': 'disconnected',
+  '1': 'connected',
+  '2': 'connecting',
+  '3': 'disconnecting',
+  '99': 'uninitialized',
+  disconnected: 0,
+  connected: 1,
+  connecting: 2,
+  disconnecting: 3,
+  uninitialized: 99
+}</pre>
+
+<p>O estado <code>1</code> é o único em que as consultas saem na hora. Enquanto está em <code>2</code>, o Mongoose <strong>enfileira</strong> os comandos (isso se chama <em>buffering</em>) esperando a conexão ficar pronta — é por isso que esquecer o <code>await</code> no <code>connect()</code> às vezes "funciona" e às vezes estoura, dependendo da velocidade da rede. E é por isso que o erro da seção 9 fala em <em>buffering timed out</em>.</p>
+
+<p>Além do número, a conexão emite eventos. Ouvi-los é a forma mais barata de descobrir por que o programa parou:</p>
+
+<pre class="file" data-file="eventos.js">mongoose.connection.on('connecting', () =&gt; console.log('evento: connecting'));
+mongoose.connection.on('connected', () =&gt; console.log('evento: connected'));
+mongoose.connection.on('disconnected', () =&gt; console.log('evento: disconnected'));
+
+const r = await mongoose.connect('mongodb://127.0.0.1:27017/loja');
+console.log('o connect devolve o proprio mongoose?', r === mongoose);
+console.log('readyState agora:', mongoose.connection.readyState);
+console.log('host:', mongoose.connection.host, 'porta:', mongoose.connection.port);
+await mongoose.disconnect();
+console.log('readyState depois do disconnect:', mongoose.connection.readyState);</pre>
+
+<pre class="term">$ node eventos.js
+evento: connecting
+evento: connected
+o connect devolve o proprio mongoose? true
+readyState agora: 1
+host: 127.0.0.1 porta: 27017
+evento: disconnected
+readyState depois do disconnect: 0</pre>
+
+<p>O <code>await mongoose.connect()</code> devolve o próprio objeto <code>mongoose</code> — detalhe bobo que confunde na leitura de código dos outros, porque muita gente escreve <code>const db = await mongoose.connect(…)</code> e depois usa <code>db.model()</code>. Funciona, mas o nome engana: não é uma conexão, é a biblioteca inteira.</p>
+
+<div class="trymongosh" data-goal="out:3">
+<p class="try-task"><strong>Missão:</strong> no Mongoose, <code>Cliente.countDocuments()</code> vira <code>countDocuments({})</code> no banco. O código abaixo conta só os paulistas e imprime 2. Faça contar os <strong>três</strong> usuários e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.countDocuments({ cidade: "São Paulo" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments({})</pre>
+</div>
+
+<hr>
+
+<h2>8. Três formas de conectar (e quando cada uma serve)</h2>
+
+<p>A forma desta aula é a <strong>conexão padrão</strong>: uma URI, um banco, e todo Model do programa usa essa conexão. Serve para a maioria dos projetos, inclusive o site da Ana. Mas existem outras duas, e saber que existem evita gambiarra:</p>
+
+<pre class="file" data-file="formas.js">// 1) conexão padrão (a mais comum)
+await mongoose.connect('mongodb://127.0.0.1:27017/loja');
+const Cliente = mongoose.model('Cliente', clienteSchema);
+
+// 2) conexões separadas, uma por banco
+const conexaoLoja = mongoose.createConnection('mongodb://127.0.0.1:27017/loja');
+const conexaoTeste = mongoose.createConnection('mongodb://127.0.0.1:27017/loja_teste');
+const ClienteLoja = conexaoLoja.model('Cliente', clienteSchema);
+const ClienteTeste = conexaoTeste.model('Cliente', clienteSchema);
+
+// 3) o driver puro, quando você quer o comando exato
+const { MongoClient } = require('mongodb');
+const cli = new MongoClient('mongodb://127.0.0.1:27017');
+await cli.connect();
+const cru = await cli.db('loja').collection('clientes').find({}).toArray();</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Quando usar</th><th>O que você perde</th></tr>
+<tr><td><code>mongoose.connect()</code></td><td>um banco só, o caso normal</td><td>nada; é o caminho mais curto</td></tr>
+<tr><td><code>mongoose.createConnection()</code></td><td>dois bancos ao mesmo tempo (produção e teste, por exemplo)</td><td>mais código: cada conexão tem seus próprios Models, e um Model não serve na conexão do outro</td></tr>
+<tr><td>driver <code>mongodb</code></td><td>comando que o Mongoose não cobre, importação em massa</td><td>validação, casting e <code>populate()</code> — você escreve tudo</td></tr>
+</table>
+</div>
+
+<p>Existe ainda a conexão por <strong>variável de ambiente</strong>, que é o que se faz em produção: a URI fica em <code>process.env.MONGODB_URI</code> e o código não carrega senha nenhuma. Se a variável não existir, o programa deve parar com uma mensagem clara — e não conectar em <code>localhost</code> por acidente.</p>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os quatro tropeços abaixo são os que mais aparecem em quem está começando com Mongoose. As mensagens foram copiadas do terminal, em inglês, como o Node e o Mongoose falam.</p>
+
+<div class="cenario">
+<strong>Erro 1 — consultar antes de conectar</strong>
+<p>O programa criou o Model e chamou <code>find()</code> sem nunca ter chamado <code>connect()</code>. O Mongoose enfileira o comando e espera; quando o tempo acaba, estoura:</p>
+<pre class="file" data-file="errado.js">const Cliente = mongoose.model('Cliente', new mongoose.Schema({ nome: String }));
+const docs = await Cliente.find({});   // nenhum connect antes</pre>
+<pre class="out">MongooseError: Operation `clientes.find()` buffering timed out after 2000ms</pre>
+<p>Leia a mensagem por partes. <code>Operation `clientes.find()`</code> diz <em>qual</em> comando ficou esperando — repare que já é o nome da coleção, não do Model. <em>buffering</em> é a fila de espera. <em>timed out after 2000ms</em> é o tempo esgotado (2 segundos, porque o programa ajustou <code>bufferTimeoutMS</code>; o padrão é 10 segundos). A correção é chamar <code>await mongoose.connect(…)</code> antes de qualquer consulta.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — usar o Model depois de desconectar</strong>
+<p>Parece o contrário do anterior, e é: o programa conectou, desconectou e só então consultou. Aqui não há fila: o cliente do driver já foi fechado e reclama na hora.</p>
+<pre class="file" data-file="errado2.js">await mongoose.connect('mongodb://127.0.0.1:27017/loja');
+await mongoose.disconnect();
+const docs = await Cliente.find({});</pre>
+<pre class="out">MongoNotConnectedError: Client must be connected before running operations</pre>
+<p>"Client must be connected before running operations" é literal: o cliente precisa estar conectado antes de rodar operações. Esse erro costuma aparecer em script de linha de comando onde o <code>disconnect()</code> foi colocado cedo demais, ou dentro de um <code>finally</code> que roda antes da última consulta.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — esquecer o Schema</strong>
+<p>Chamar <code>mongoose.model('Cliente')</code> com um argumento só faz o Mongoose procurar um Model já registrado com esse nome. Se não houver, ele não tem como adivinhar os campos:</p>
+<pre class="file" data-file="errado3.js">const Cliente = mongoose.model('Cliente');</pre>
+<pre class="out">MissingSchemaError: Schema hasn't been registered for model "Cliente".
+Use mongoose.model(name, schema)</pre>
+<p>"Schema hasn't been registered for model" quer dizer "não há Schema registrado para esse Model", e a segunda linha é a própria biblioteca ensinando a forma certa: <code>mongoose.model(name, schema)</code>. O mesmo erro aparece quando o nome do Model é digitado diferente do que foi registrado — <code>Cliente</code> e <code>cliente</code> são Models distintos.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 4 — o servidor não está no ar</strong>
+<p>Aqui o problema não é o seu código: é o <code>mongod</code> desligado ou em outra porta. O driver tenta, tenta e desiste.</p>
+<pre class="file" data-file="errado4.js">await mongoose.connect('mongodb://127.0.0.1:27099/loja', { serverSelectionTimeoutMS: 2000 });</pre>
+<pre class="out">MongooseServerSelectionError: connect ECONNREFUSED 127.0.0.1:27099</pre>
+<p><code>ECONNREFUSED</code> é o sistema operacional dizendo "ninguém atende nessa porta". Antes de mexer no código, confira se o servidor está rodando (aula <a href="mongod.html">O Servidor (mongod)</a>) e se a porta da URI é a mesma em que ele foi iniciado.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida do Mongoose</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que faz</th></tr>
+<tr><td><code>require('mongoose')</code></td><td>carrega a biblioteca; o objeto devolvido tem tudo</td></tr>
+<tr><td><code>mongoose.version</code></td><td>a versão instalada (aqui, <code>8.24.11</code>)</td></tr>
+<tr><td><code>mongoose.connect(uri)</code></td><td>abre a conexão padrão; devolve promessa</td></tr>
+<tr><td><code>mongoose.disconnect()</code></td><td>fecha a conexão e libera o processo</td></tr>
+<tr><td><code>mongoose.connection.readyState</code></td><td><code>0</code> desconectado, <code>1</code> conectado, <code>2</code> conectando, <code>3</code> desconectando</td></tr>
+<tr><td><code>new mongoose.Schema({…})</code></td><td>descreve os campos e os tipos</td></tr>
+<tr><td><code>mongoose.model(nome, schema)</code></td><td>compila o Model e registra pelo nome</td></tr>
+<tr><td><code>mongoose.models</code></td><td>os Models já registrados no programa</td></tr>
+<tr><td><code>Model.find(filtro)</code></td><td>busca e devolve documentos (instâncias do Model)</td></tr>
+<tr><td><code>Model.collection.name</code></td><td>o nome real da coleção no banco</td></tr>
+<tr><td><code>mongoose.set('bufferTimeoutMS', n)</code></td><td>quanto tempo um comando espera a conexão</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:unique">
+<p class="try-task"><strong>Missão final:</strong> no Schema, <code>unique: true</code> manda o Mongoose criar um índice único no banco. O código abaixo só lista os índices que já existem. Crie um índice único no campo <code>nome</code> e liste de novo, para ver o <code>unique: true</code> aparecer.</p>
+<pre class="script" data-file="mongosh">db.usuarios.getIndexes()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.createIndex({ nome: 1 }, { unique: true })
+db.usuarios.getIndexes()</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o Mongoose é, em uma frase?</p><label><input type="radio" name="q1"> um servidor de banco de dados que substitui o MongoDB</label><label><input type="radio" name="q1"> uma biblioteca JavaScript que fica entre o seu programa e o MongoDB</label><label><input type="radio" name="q1"> um programa gráfico para ver as coleções</label><label><input type="radio" name="q1"> uma linguagem de consulta parecida com SQL</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. No código <code>mongoose.model('Cliente', clienteSchema)</code>, em que coleção os documentos são gravados?</p><label><input type="radio" name="q2"> <code>Cliente</code></label><label><input type="radio" name="q2"> <code>cliente</code></label><label><input type="radio" name="q2"> <code>clientes</code></label><label><input type="radio" name="q2"> <code>clienteSchema</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que acontece se você chamar <code>Cliente.find({})</code> sem nunca ter conectado?</p><label><input type="radio" name="q3"> o comando fica na fila e estoura um erro de <em>buffering timed out</em></label><label><input type="radio" name="q3"> o Mongoose conecta sozinho no <code>localhost</code></label><label><input type="radio" name="q3"> devolve uma lista vazia, sem erro</label><label><input type="radio" name="q3"> grava os documentos no banco <code>test</code></label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">const Cliente = mongoose.<input data-answer="model">('Cliente', clienteSchema);</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>O Mongoose é um <strong>ODM</strong>: descreve o formato dos documentos (Schema), compila uma classe que fala com a coleção (Model) e converte os tipos (casting).</li>
+  <li><code>mongoose.connect(uri)</code> abre a conexão padrão e devolve uma promessa — sem <code>await</code>, as consultas ficam na fila.</li>
+  <li>A URI tem quatro partes: <code>mongodb://</code>, servidor, porta e o <strong>nome do banco</strong>. Sem o nome, o padrão é <code>test</code>.</li>
+  <li>O Schema não grava nada: só descreve. O Model derivado de <code>'Cliente'</code> grava na coleção <code>clientes</code>.</li>
+  <li>O Mongoose usa o driver oficial por baixo; o que ele acrescenta é validação, valor padrão, casting e <code>populate()</code>.</li>
+  <li>A conexão tem estados (<code>readyState</code>) e eventos (<code>connected</code>, <code>disconnected</code>); o estado <code>1</code> é o único em que tudo funciona na hora.</li>
+  <li>Erros clássicos: consultar antes de conectar (<em>buffering timed out</em>), consultar depois de desconectar (<code>MongoNotConnectedError</code>) e esquecer o Schema (<code>MissingSchemaError</code>).</li>
+  <li>Campo fora do Schema é descartado na gravação (<em>strict</em>), mas continua aparecendo na leitura.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

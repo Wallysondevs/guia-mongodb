@@ -142,9 +142,13 @@ loja> db.clientes.findOne({ _id: 1 })
 <p>Agora a tela do pedido precisa de duas leituras: uma no pedido, outra no cliente. Se a tela mostra uma lista de pedidos, é pior: uma leitura para os pedidos e mais uma para cada cliente diferente, ou uma agregação que junta tudo. Esse é o preço que você paga em consultas para não pagar em atualização.</p>
 
 <div class="trymongosh" data-goal="outre:cliente_id: 1[,\s}] semerro">
-<p class="try-task"><strong>Missão:</strong> a busca abaixo traz o pedido do cliente <code>2</code>. Traga só o <strong>pedido do cliente 1</strong> e clique em Rodar.</p>
-<pre class="script" data-file="mongosh">db.pedidos_ref.find({ cliente_id: 2 })</pre>
-<pre class="solucao" data-file="mongosh">db.pedidos_ref.find({ cliente_id: 1 })</pre>
+<p class="try-task"><strong>Missão:</strong> a coleção <code>pedidos_ref</code> não existe no banco padrão do simulador, então o script a cria. A busca abaixo traz o pedido do cliente <code>2</code>: traga só o <strong>pedido do cliente 1</strong> e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos_ref.drop();
+db.pedidos_ref.insertMany([ { _id: 1, cliente_id: 1, total: 49.9 }, { _id: 2, cliente_id: 2, total: 59.8 } ]);
+db.pedidos_ref.find({ cliente_id: 2 })</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos_ref.drop();
+db.pedidos_ref.insertMany([ { _id: 1, cliente_id: 1, total: 49.9 }, { _id: 2, cliente_id: 2, total: 59.8 } ]);
+db.pedidos_ref.find({ cliente_id: 1 })</pre>
 </div>
 
 <hr>
@@ -269,12 +273,16 @@ loja> db.clientes.updateOne({ _id: 1 }, { $set: { "endereco.rua": "Rua das Acác
 
 <p>Esse detalhe importa para documentos históricos. Se a nota fiscal precisa mostrar o endereço de entrega do dia, referenciar é <strong>errado</strong> — porque o cadastro muda e o passado muda junto. Nesse caso, copie o endereço para o pedido de propósito. É o padrão <em>snapshot</em>, e ele é tão legítimo quanto referenciar; a diferença é que você sabe por que copiou.</p>
 
-<div class="trymongosh" data-goal="cmd:insertOne outre:cliente_id: 1 semerro">
+<div class="trymongosh" data-goal="cmd:insertOne outre:cliente_id: 3 semerro">
 <p class="try-task"><strong>Missão:</strong> crie um cliente novo (a Carla, <code>_id: 3</code>) e um pedido dela que <strong>referencie</strong> o cliente pelo <code>_id</code>, no campo <code>cliente_id</code>. Depois mostre o pedido.</p>
-<pre class="script" data-file="mongosh">db.clientes.insertOne({ _id: 3, nome: "Carla", endereco: { rua: "Rua do Sol, 8", cidade: "São Paulo" } });
+<pre class="script" data-file="mongosh">db.clientes.drop();
+db.clientes.insertOne({ _id: 3, nome: "Carla", endereco: { rua: "Rua do Sol, 8", cidade: "São Paulo" } });
+db.pedidos_ref.drop();
 db.pedidos_ref.insertOne({ _id: 3, cliente: "Carla", status: "pendente", total: 5 });
 db.pedidos_ref.findOne({ _id: 3 })</pre>
-<pre class="solucao" data-file="mongosh">db.clientes.insertOne({ _id: 3, nome: "Carla", endereco: { rua: "Rua do Sol, 8", cidade: "São Paulo" } });
+<pre class="solucao" data-file="mongosh">db.clientes.drop();
+db.clientes.insertOne({ _id: 3, nome: "Carla", endereco: { rua: "Rua do Sol, 8", cidade: "São Paulo" } });
+db.pedidos_ref.drop();
 db.pedidos_ref.insertOne({ _id: 3, cliente_id: 3, status: "pendente", total: 5 });
 db.pedidos_ref.findOne({ _id: 3 })</pre>
 </div>
@@ -381,8 +389,20 @@ db.pedidos_ref.insertOne({ _id: 4, cliente_id: "6650a1b2c3d4e5f60718293a", statu
 <div class="cenario">
 <strong>Erro 1 — a referência órfã</strong>
 <p>O pedido aponta para um cliente que foi removido (ou nunca existiu):</p>
-<pre class="file" data-file="orfao2.js">db.pedidos_ref.aggregate([{ $lookup: { from: "clientes", localField: "cliente_id", foreignField: "_id", as: "cliente" } }, { $match: { cliente: { $size: 0 } } }])</pre>
-<pre class="out">[ { _id: 3, cliente_id: 99, status: 'pendente', total: 10, cliente: [] } ]</pre>
+<pre class="file" data-file="orfao2.js">db.pedidos_ref.aggregate([
+  { $match: { _id: 3 } },
+  { $lookup: { from: "clientes", localField: "cliente_id", foreignField: "_id", as: "cliente" } },
+  { $match: { cliente: { $size: 0 } } }
+])</pre>
+<pre class="out">[
+  {
+    _id: 3,
+    cliente_id: 99,
+    status: 'pendente',
+    total: 10,
+    cliente: []
+  }
+]</pre>
 <p>Nenhuma mensagem de erro: a consulta <em>encontra</em> o problema, mas só porque você pediu. Em produção, rode essa verificação de tempos em tempos e, antes de apagar um cliente, decida o que fazer com os pedidos dele (apagar junto, arquivar ou manter o nome copiado).</p>
 </div>
 
@@ -397,10 +417,25 @@ db.pedidos_ref.insertOne({ _id: 4, cliente_id: "6650a1b2c3d4e5f60718293a", statu
 <div class="cenario">
 <strong>Erro 3 — o nome da coleção no <code>$lookup</code></strong>
 <p>O clássico: a coleção se chama <code>clientes</code>, mas você escreveu <code>cliente</code> no <code>from</code>.</p>
-<pre class="file" data-file="colecao.js">db.pedidos_ref.aggregate([{ $lookup: { from: "cliente", localField: "cliente_id", foreignField: "_id", as: "cliente" } }])</pre>
+<pre class="file" data-file="colecao.js">db.pedidos_ref.aggregate([
+  { $match: { _id: { $in: [1, 2] } } },
+  { $lookup: { from: "cliente", localField: "cliente_id", foreignField: "_id", as: "cliente" } }
+])</pre>
 <pre class="out">[
-  { _id: 1, cliente_id: 1, status: 'entregue', total: 49.9, cliente: [] },
-  { _id: 2, cliente_id: 2, status: 'pendente', total: 59.8, cliente: [] }
+  {
+    _id: 1,
+    cliente_id: 1,
+    status: 'entregue',
+    total: 49.9,
+    cliente: []
+  },
+  {
+    _id: 2,
+    cliente_id: 2,
+    status: 'pendente',
+    total: 59.8,
+    cliente: []
+  }
 ]</pre>
 <p>Array vazio em todos os documentos, sem erro. Confira os nomes com <code>show collections</code> (aula <a href="show-dbs.html">show dbs e show collections</a>) e lembre que <code>from</code> é o nome da <strong>coleção</strong>, não o nome do campo que você quer.</p>
 </div>

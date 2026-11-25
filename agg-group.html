@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB $group — agrupando documentos | Guia MongoDB</title>
+<meta name="description" content="$group no MongoDB explicado do zero: _id como chave do grupo, agrupar por campo, _id null para o total geral, acumuladores $push e $addToSet e os erros reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">$group</span></h1>
+
+<p class="intro">A <strong>Ana</strong> quer responder três perguntas de uma vez: <em>"quantos clientes tenho em cada cidade?"</em>, <em>"quantos produtos tenho por categoria?"</em> e <em>"quais clientes estão em cada grupo?"</em>. No fichário de papel, ela faria pilhas: uma pilha de fichas de São Paulo, outra do Rio, e em cada pilha uma etiqueta com o total. No MongoDB, quem faz as pilhas é o <code>$group</code> (<em>group</em>, "agrupar"): ele pega vários documentos, separa em montes pela chave que você escolher e devolve <strong>um documento por monte</strong>, com as contas que você pediu. É o estágio mais poderoso da agregação — e o que tem a sintaxe mais traiçoeira, por causa de um cifrão.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>$group</code> faz: muitos documentos entram, um por grupo sai.</li>
+  <li>A anatomia do estágio e o papel de cada chave: <code>_id</code> e os acumuladores.</li>
+  <li>Agrupar por um campo com <code>_id: "$cidade"</code>.</li>
+  <li>O que acontece quando falta o cifrão — e por que isso não dá erro.</li>
+  <li>O <code>_id: null</code>, o grupo único que soma a loja inteira.</li>
+  <li>Agrupar por duas coisas ao mesmo tempo, com um documento como chave.</li>
+  <li>O que acontece com documentos em que o campo do grupo <strong>não existe</strong>.</li>
+  <li>Os acumuladores: <code>$sum</code>, <code>$avg</code>, <code>$first</code>, <code>$push</code>, <code>$addToSet</code>.</li>
+  <li>O que ainda existe depois do <code>$group</code> (quase nada) e como continuar o pipeline.</li>
+  <li>O custo: memória, número de grupos e a ordem imprevisível.</li>
+</ul>
+</div>
+
+<p>As saídas abaixo foram colhidas no <strong>MongoDB 8.0.4</strong> com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (<code>ana@notebook</code>), no banco <code>loja</code>. As caixas "Experimente" rodam o simulador do <code>mongosh</code> no navegador, começando do banco padrão: três usuários, três produtos e dois pedidos.</p>
+
+<hr>
+
+<h2>1. A ideia: as pilhas de fichas</h2>
+
+<p>Pense na mesa da Ana no fim do expediente. Ela tem as fichas de todos os clientes espalhadas e quer saber de onde eles vêm. O que ela faz, sem pensar: pega cada ficha, lê a cidade e joga na pilha certa. No fim, tem duas pilhas — uma de São Paulo, uma do Rio — e conta quantas fichas há em cada uma. Se quiser, cola um post-it em cada pilha: "São Paulo: 2", "Rio: 1".</p>
+
+<p>Essa é a operação inteira. Repare nas três decisões que ela tomou: <strong>qual campo</strong> separa as pilhas (a cidade), <strong>o que</strong> anotar em cada pilha (a contagem) e <strong>como</strong> anotar (um número). No <code>$group</code>, essas três decisões têm nome: o campo que separa é o <code>_id</code>, a anotação é um <strong>acumulador</strong> (<code>$sum</code>, <code>$avg</code>, <code>$push</code>…) e o nome da anotação é você quem inventa.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na mesa da Ana</th><th>No MongoDB</th></tr>
+<tr><td>O campo lido para separar as fichas</td><td><code>_id: "$cidade"</code></td></tr>
+<tr><td>Cada pilha formada</td><td>Um grupo, um documento de saída</td></tr>
+<tr><td>O post-it com o total</td><td><code>total: { $sum: 1 }</code></td></tr>
+<tr><td>Uma pilha só com todas as fichas</td><td><code>_id: null</code></td></tr>
+<tr><td>As fichas guardadas dentro da pilha</td><td><code>nomes: { $push: "$nome" }</code></td></tr>
+</table>
+</div>
+
+<p>Vale dizer o que o <code>$group</code> <strong>não</strong> é: ele não é um "filtro" (isso é o <a href="agg-match.html">$match</a>) e não é uma "ordenação". Ele <strong>reduz</strong>: recebe muitos documentos e devolve poucos, um por grupo. Depois dele, a coleção original já era.</p>
+
+<hr>
+
+<h2>2. O primeiro <code>$group</code>: quantos por cidade</h2>
+
+<p>Vamos montar o post-it da Ana. O pipeline tem um estágio só:</p>
+
+<pre class="file" data-file="por-cidade.js">db.usuarios.aggregate([
+  { $group: { _id: "$cidade", total: { $sum: 1 } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $group: { _id: "$cidade", total: { $sum: 1 } } }
+... ])
+[ { _id: 'Rio de Janeiro', total: 1 }, { _id: 'São Paulo', total: 2 } ]</pre>
+
+<p>Três fichas entraram, dois documentos saíram. Cada documento de saída tem exatamente duas chaves: <code>_id</code>, que guarda <strong>o valor comum</strong> daquele grupo (a cidade), e <code>total</code>, que guarda o resultado do acumulador. Nada mais: nem <code>nome</code>, nem <code>idade</code>, nem <code>tags</code>. O <code>$group</code> joga fora tudo o que não foi pedido — e isso é o que ele tem de mais diferente do <code>$project</code>, que preserva o que você mandar preservar.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estágio</th><th>Documentos que entram</th><th>Documentos que saem</th></tr>
+<tr><td>a coleção <code>usuarios</code></td><td>—</td><td>3</td></tr>
+<tr><td><code>$group</code> por <code>cidade</code></td><td>3</td><td>2 (uma por cidade distinta)</td></tr>
+<tr><td><code>$group</code> por <code>_id: null</code></td><td>3</td><td>1 (o total geral)</td></tr>
+<tr><td><code>$group</code> por <code>vip</code></td><td>3</td><td>2 (um com <code>true</code>, um com <code>null</code>)</td></tr>
+</table>
+</div>
+
+<p>O número de documentos de saída é o número de <strong>valores distintos</strong> do campo escolhido. Por isso a escolha do campo importa tanto: agrupar por <code>nome</code> numa loja com 5 mil clientes devolve 5 mil grupos — o mesmo tamanho da coleção, e nenhum resumo. Agrupar por <code>cidade</code> devolve algumas dezenas. Agrupar por <code>_id: null</code> devolve um.</p>
+
+<div class="tip">
+<strong>Agrupar é resumir</strong>
+<p>Se o resultado do seu <code>$group</code> tem quase o mesmo número de documentos que a coleção, você escolheu uma chave com detalhe demais. Resumo bom tem poucas linhas.</p>
+</div>
+
+<hr>
+
+<h2>3. A anatomia do <code>$group</code></h2>
+
+<p>Agora, devagar, parte por parte. O estágio é um objeto com a chave <code>$group</code>, e o valor dela é <strong>outro</strong> objeto — o "caderno de instruções" do agrupamento:</p>
+
+<pre class="file" data-file="anatomia.js">db.usuarios.aggregate([
+  { $group: { _id: "$cidade", total: { $sum: 1 } } }
+])</pre>
+
+<dl class="anatomy">
+  <dt>$group</dt><dd>o <strong>nome do estágio</strong>. Como todo estágio, começa com cifrão e é a única chave do objeto dele.</dd>
+  <dt>{ … }</dt><dd>o <strong>valor</strong> do estágio: as instruções do agrupamento. Aqui ficam o <code>_id</code> e um ou mais acumuladores.</dd>
+  <dt>_id</dt><dd>a <strong>chave do grupo</strong> — repare que é um campo <em>obrigatório</em> e com nome fixo. Ele não é o identificador do documento original; é o "critério das pilhas". Sem ele, o MongoDB recusa o estágio.</dd>
+  <dt>"$cidade"</dt><dd>o <strong>valor da chave</strong>: um texto que começa com <code>$</code>, significando "pegue, em cada documento, o valor do campo <code>cidade</code>". As aspas são obrigatórias porque tem cifrão no meio.</dd>
+  <dt>total</dt><dd>o <strong>nome do campo de saída</strong>, escolhido por você. Poderia ser <code>quantos</code>, <code>n</code>, <code>clientes</code> — o MongoDB não se importa.</dd>
+  <dt>{ $sum: 1 }</dt><dd>o <strong>acumulador</strong>: a conta que será feita em cada grupo. <code>$sum: 1</code> soma 1 por documento, ou seja, conta quantos caíram naquele grupo.</dd>
+</dl>
+
+<p>Uma imagem que ajuda: o objeto do <code>$group</code> é uma <strong>ficha de resumo</strong>. A primeira linha (<code>_id</code>) diz como separar as fichas; cada linha seguinte é uma coluna que será preenchida com uma conta. Se você esquecer o <code>_id</code>, a ficha não diz como separar — e o MongoDB para tudo.</p>
+
+<hr>
+
+<h2>4. O cifrão: <code>"$cidade"</code> não é <code>"cidade"</code></h2>
+
+<p>Este é o erro que mais aparece entre quem começa, e ele é cruel porque <strong>não dá mensagem de erro</strong>. Compare os dois filtros abaixo: o primeiro tem o cifrão, o segundo não.</p>
+
+<pre class="file" data-file="cifrao.js">// certo: o valor do campo cidade
+db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $sum: 1 } } } ])
+
+// errado: o texto literal "cidade"
+db.usuarios.aggregate([ { $group: { _id: "cidade", total: { $sum: 1 } } } ])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([ { $group: { _id: "cidade", total: { $sum: 1 } } } ])
+[ { _id: 'cidade', total: 3 } ]</pre>
+
+<p>Olhe com atenção para a saída: existe <strong>um grupo só</strong>, com <code>_id: 'cidade'</code> e <code>total: 3</code>. O MongoDB não leu o campo de ninguém: ele usou o <strong>texto</strong> <code>"cidade"</code> como chave, e como todos os documentos têm o mesmo texto, todos caíram no mesmo monte. O resultado é uma pilha única, exatamente o oposto do que você queria — e nenhum aviso na tela.</p>
+
+<p>A regra, então: dentro de um <code>$group</code>, <strong>texto com <code>$</code> na frente é caminho de campo</strong>; texto sem <code>$</code> é valor literal. O mesmo vale para o <code>_id: null</code>, que é literal de propósito (seção 5), e para números: <code>_id: 1</code> criaria um grupo único chamado <code>1</code>.</p>
+
+<div class="warning">
+<strong>Um grupo só é sinal de cifrão faltando</strong>
+<p>Se o seu <code>$group</code> devolveu <code>[ { _id: 'algumacoisa', total: N } ]</code> com todos os documentos somados, procure um <code>"$campo"</code> que virou <code>"campo"</code>. É o mesmo tipo de silêncio do campo que não existe (aula <a href="find.html">find()</a>): o MongoDB compara valores, não intenções.</p>
+</div>
+
+<hr>
+
+<h2>5. <code>_id: null</code>: o grupo único, o total da loja</h2>
+
+<p>Quando você quer <strong>um número só</strong> — o total de todos, sem separar por nada — a chave do grupo é <code>null</code>. Pense num post-it único colado na mesa inteira, em vez de um por pilha.</p>
+
+<pre class="file" data-file="total.js">db.usuarios.aggregate([
+  { $group: { _id: null, total: { $sum: 1 } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $group: { _id: null, total: { $sum: 1 } } }
+... ])
+[ { _id: null, total: 3 } ]</pre>
+
+<p>Um documento, <code>_id: null</code>, <code>total: 3</code>. Essa é a forma de tirar o total geral de uma coleção com uma conta — e é a base de todos os relatórios "de loja inteira": soma de vendas, média de idade, maior preço. O <code>_id: null</code> aparece tanto que vale decorar: <strong>null quer dizer "não separe, junte tudo"</strong>.</p>
+
+<p>Aqui o <code>null</code> é literal, sem cifrão — e isso não é incoerência, é a mesma regra da seção 4: sem <code>$</code>, o valor é usado como está. Se você escrevesse <code>_id: "$null"</code>, o MongoDB procuraria um campo chamado <code>null</code> em cada documento, não acharia nenhum, e todos os documentos cairiam num grupo com <code>_id: null</code> de qualquer forma. Funcionaria por acidente, e ninguém deve programar por acidente.</p>
+
+<div class="trymongosh" data-goal="outre:\{ _id: null, total: 3 \} semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo separa os usuários por cidade. Faça-o devolver <strong>um único grupo</strong> com todos os usuários somados — a saída tem de ser <code>[ { _id: null, total: 3 } ]</code>. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $sum: 1 } } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.aggregate([ { $group: { _id: null, total: { $sum: 1 } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>6. Agrupar por duas coisas ao mesmo tempo</h2>
+
+<p>A chave do grupo não precisa ser um campo só. Se você der um <strong>documento</strong> como <code>_id</code>, o MongoDB forma um grupo para cada combinação de valores. É o equivalente a separar as fichas primeiro por cidade e depois, dentro de cada cidade, por outra coisa.</p>
+
+<pre class="file" data-file="duas-chaves.js">db.usuarios.aggregate([
+  { $group: { _id: { cidade: "$cidade", estado: "SP" }, total: { $sum: 1 } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $group: { _id: { cidade: "$cidade", estado: "SP" }, total: { $sum: 1 } } }
+... ])
+[
+  { _id: { cidade: 'Rio de Janeiro', estado: 'SP' }, total: 1 },
+  { _id: { cidade: 'São Paulo', estado: 'SP' }, total: 2 }
+]</pre>
+
+<p>O <code>_id</code> de cada grupo virou um documento com dois campos. Repare que o <code>"SP"</code> é literal (sem cifrão) e por isso aparece igual em todos; se fosse <code>"$uf"</code>, o MongoDB buscaria um campo <code>uf</code> — que não existe nesta coleção, e tudo viraria <code>null</code>. Numa coleção com dados de verdade, você agruparia por <code>{ cidade: "$cidade", uf: "$uf" }</code> e teria um grupo por par cidade/UF.</p>
+
+<p>Esse formato de chave composta é o que o <code>$sort</code> e o <code>$project</code> vão encontrar depois: para se referir à cidade, usa-se <code>"$_id.cidade"</code>. Guarde essa sintaxe; ela aparece na próxima aula.</p>
+
+<hr>
+
+<h2>7. Campo que falta vira <code>null</code></h2>
+
+<p>Nem todo documento tem todos os campos. Na loja, só a Ana tem <code>vip</code>. O que acontece quando ele é a chave do grupo?</p>
+
+<pre class="file" data-file="falta.js">db.usuarios.aggregate([
+  { $group: { _id: "$vip", total: { $sum: 1 } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $group: { _id: "$vip", total: { $sum: 1 } } }
+... ])
+[ { _id: true, total: 1 }, { _id: null, total: 2 } ]</pre>
+
+<p>Quem tem o campo forma um grupo com o valor; quem <strong>não tem</strong> cai num grupo com <code>_id: null</code>. Isso significa duas coisas. Primeiro: documento sem o campo não é descartado — ele <em>sempre</em> entra em algum grupo, e por isso a soma dos totais é sempre igual ao número de documentos que chegaram. Segundo: o grupo <code>null</code> mistura "campo ausente" com "campo valendo null de verdade", caso alguém tenha gravado null de propósito.</p>
+
+<div class="note">
+<strong>Como contar os que faltam</strong>
+<p>Se você precisa saber quantos documentos <em>não</em> têm o campo, o caminho é filtrar antes com <code>$match</code> (aula <a href="agg-match.html">$match</a>), usando <code>{ vip: { $exists: false } }</code>, e só então agrupar. O <code>$group</code> sozinho não distingue ausente de nulo.</p>
+</div>
+
+<hr>
+
+<h2>8. Os acumuladores: o que anotar em cada pilha</h2>
+
+<p>O <code>_id</code> separa; os acumuladores <strong>calculam</strong>. Cada um percorre os documentos do grupo e vai juntando um resultado. Os matemáticos (<code>$sum</code>, <code>$avg</code>, <code>$min</code>, <code>$max</code>) têm aula própria, porque merecem: <a href="agg-sum-avg.html">$sum, $avg, $min, $max</a>. Aqui veremos os que <strong>montam listas</strong>, que são a especialidade do <code>$group</code>.</p>
+
+<pre class="file" data-file="listas.js">db.usuarios.aggregate([
+  { $group: { _id: null, cidades: { $push: "$cidade" } } }
+])
+
+db.usuarios.aggregate([
+  { $group: { _id: null, cidades: { $addToSet: "$cidade" } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $group: { _id: null, cidades: { $push: "$cidade" } } }
+... ])
+[
+  {
+    _id: null,
+    cidades: [ 'São Paulo', 'Rio de Janeiro', 'São Paulo' ]
+  }
+]
+loja> db.usuarios.aggregate([
+...   { $group: { _id: null, cidades: { $addToSet: "$cidade" } } }
+... ])
+[ { _id: null, cidades: [ 'São Paulo', 'Rio de Janeiro' ] } ]</pre>
+
+<p><code>$push</code> empilha <strong>todos</strong> os valores, inclusive repetidos — três valores para três documentos. <code>$addToSet</code> empilha só os <strong>distintos</strong>: "São Paulo" entrou uma vez só. Quer a lista de cidades sem repetir? <code>$addToSet</code>. Quer todos os nomes, na ordem em que apareceram? <code>$push</code>.</p>
+
+<p>O par <code>$first</code> e <code>$last</code> guarda o valor do primeiro e do último documento <strong>na ordem em que chegaram</strong> ao grupo — e aqui vem um aviso importante: sem um <code>$sort</code> antes, "primeiro" e "último" são a ordem interna do servidor, que não é garantida. Use-os quando a ordem vier de um <code>$sort</code>.</p>
+
+<pre class="file" data-file="primeiro.js">db.usuarios.aggregate([
+  { $group: { _id: "$cidade", primeiro: { $first: "$nome" } } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $group: { _id: "$cidade", primeiro: { $first: "$nome" } } }
+... ])
+[ { _id: 'Rio de Janeiro', primeiro: 'Bruno' }, { _id: 'São Paulo', primeiro: 'Ana' } ]</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Acumulador</th><th>O que faz</th><th>Exemplo</th><th>Resultado</th></tr>
+<tr><td><code>$sum: 1</code></td><td>conta os documentos do grupo</td><td><code>total: { $sum: 1 }</code></td><td>quantos por grupo</td></tr>
+<tr><td><code>$sum: "$preco"</code></td><td>soma o valor do campo</td><td><code>receita: { $sum: "$preco" }</code></td><td>a soma dos preços</td></tr>
+<tr><td><code>$avg</code></td><td>média dos valores numéricos</td><td><code>media: { $avg: "$idade" }</code></td><td>28.5</td></tr>
+<tr><td><code>$min</code> / <code>$max</code></td><td>o menor e o maior valor</td><td><code>maior: { $max: "$idade" }</code></td><td>34</td></tr>
+<tr><td><code>$first</code> / <code>$last</code></td><td>o primeiro e o último valor</td><td><code>primeiro: { $first: "$nome" }</code></td><td>Ana</td></tr>
+<tr><td><code>$push</code></td><td>monta um array com todos os valores</td><td><code>nomes: { $push: "$nome" }</code></td><td><code>[ 'Ana', 'Carla' ]</code></td></tr>
+<tr><td><code>$addToSet</code></td><td>monta um array sem repetir</td><td><code>tags: { $addToSet: "$tags" }</code></td><td>lista única</td></tr>
+<tr><td><code>$count</code></td><td>conta (forma nova, equivalente ao <code>$sum: 1</code>)</td><td><code>n: { $count: {} }</code></td><td>o número de documentos</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:clientes: \[ 'Ana' \] semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo agrupa os pedidos por status e conta quantos há em cada um. Troque o acumulador para <strong>listar os clientes</strong> em vez de contá-los: a saída tem de ter <code>clientes: [ 'Ana' ]</code> no grupo <code>entregue</code>. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.aggregate([ { $group: { _id: "$status", total: { $sum: 1 } } } ])</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.aggregate([ { $group: { _id: "$status", clientes: { $push: "$cliente" } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>9. Depois do <code>$group</code>: o que ainda existe</h2>
+
+<p>Esta é a consequência prática mais importante da aula. O documento que sai de um <code>$group</code> <strong>não tem</strong> os campos do documento que entrou: tem só o <code>_id</code> e os acumuladores que você pediu. Por isso, os estágios seguintes só podem falar desses campos.</p>
+
+<pre class="file" data-file="depois.js">db.usuarios.aggregate([
+  { $group: { _id: "$cidade", total: { $sum: 1 } } },
+  { $sort: { total: -1 } }
+])</pre>
+
+<pre class="term">loja> db.usuarios.aggregate([
+...   { $group: { _id: "$cidade", total: { $sum: 1 } } },
+...   { $sort: { total: -1 } }
+... ])
+[ { _id: 'São Paulo', total: 2 }, { _id: 'Rio de Janeiro', total: 1 } ]</pre>
+
+<p>O <code>$sort: { total: -1 }</code> ordena pelo campo <code>total</code>, que só existe <strong>porque o <code>$group</code> o criou</strong>. Se você tentasse <code>{ $sort: { nome: 1 } }</code>, o MongoDB não reclamaria: como nenhum grupo tem <code>nome</code>, todos ficariam empatados e a ordem seria a que estava. Mesmo silêncio de sempre.</p>
+
+<p>Duas consequências na prática:</p>
+
+<ul>
+  <li><strong>A ordem dos grupos nunca é garantida.</strong> A mesma consulta pode devolver São Paulo antes do Rio numa execução e depois na outra. Se a ordem importa, ela tem de vir de um <code>$sort</code> — que também é o único jeito de o resultado ser previsível.</li>
+  <li><strong>O <code>_id</code> é a chave do grupo, não o id do documento.</strong> Se você precisa do identificador original, não vai achá-lo aqui. Para guardar um valor do documento, use um acumulador como <code>$first</code>.</li>
+</ul>
+
+<div class="note">
+<strong>Renomear a chave do grupo</strong>
+<p>Muita gente não gosta do nome <code>_id</code> no relatório. O estágio seguinte resolve: <code>{ $project: { _id: 0, cidade: "$_id", total: 1 } }</code> — a aula <a href="agg-project.html">$project</a> mostra isso em detalhe.</p>
+</div>
+
+<hr>
+
+<h2>10. O custo do <code>$group</code></h2>
+
+<p>O <code>$group</code> é o estágio mais caro que você viu até agora, por três motivos:</p>
+
+<ul>
+  <li><strong>Ele precisa guardar os grupos.</strong> Para saber se um valor já tem grupo, o servidor mantém uma tabela na memória. Muitos grupos distintos = muita memória. Cada estágio tem o teto de <strong>100 MB</strong> (o parâmetro <code>internalQueryMaxBlockingSortMemoryUsageBytes</code> vale 104857600); passando disso, o excedente vai para o disco — e desde o MongoDB 6.0 isso acontece sozinho, porque <code>allowDiskUseByDefault</code> vem ligado. Disco é muito mais lento.</li>
+  <li><strong>Ele não usa índice.</strong> Um índice ajuda o <code>$match</code> lá na frente; o <code>$group</code> trabalha sobre os documentos que recebeu, já filtrados. Por isso a ordem certa é <code>$match</code> antes, <code>$group</code> depois.</li>
+  <li><strong>Ele destrói informação.</strong> Depois do <code>$group</code>, os campos originais não existem mais. Se você precisava de um deles, tem de guardá-lo com um acumulador <em>antes</em> de agrupar.</li>
+</ul>
+
+<p>E há o custo do <strong>número de grupos</strong>: agrupar por um campo com milhares de valores distintos (um e-mail, por exemplo) é quase o mesmo trabalho de listar a coleção inteira, só que gastando mais memória. Antes de agrupar, pergunte-se quantas linhas o relatório deve ter. Se a resposta é "muitas", o campo da chave está errado.</p>
+
+<div class="trymongosh" data-goal="outre:_id: 'casa', total: 2 cmd:\$group semerro">
+<p class="try-task"><strong>Missão:</strong> o pipeline abaixo mostra os três produtos da loja. Troque-o por um <code>$group</code> que agrupe pela <code>categoria</code> e conte os produtos: a saída tem de ter <code>{ _id: 'casa', total: 2 }</code>. Clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([ { $match: {} } ])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([ { $group: { _id: "$categoria", total: { $sum: 1 } } } ])</pre>
+</div>
+
+<hr>
+
+<h2>Quando dá errado</h2>
+
+<p>Mensagens reais do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.4, em inglês, como sempre.</p>
+
+<div class="cenario">
+<strong>Erro 1 — esquecer o <code>_id</code></strong>
+<p>O <code>_id</code> não é opcional. Sem ele, o MongoDB não sabe como separar as pilhas e recusa o estágio:</p>
+<pre class="file" data-file="errado1.js">db.usuarios.aggregate([ { $group: { total: { $sum: 1 } } } ])</pre>
+<pre class="out">MongoServerError: a group specification must include an _id</pre>
+<p>"Uma especificação de grupo tem de incluir um _id". A mesma mensagem aparece com o objeto de grupo vazio, <code>{ $group: {} }</code>. A correção é decidir a chave: <code>_id: "$cidade"</code> para separar por cidade, <code>_id: null</code> para o total geral.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — campo que não é acumulador</strong>
+<p>Dentro do objeto do <code>$group</code>, cada campo depois do <code>_id</code> precisa ser um acumulador. Um valor solto é recusado:</p>
+<pre class="file" data-file="errado2.js">db.usuarios.aggregate([ { $group: { _id: "$cidade", total: 5 } } ])</pre>
+<pre class="out">MongoServerError: The field 'total' must be an accumulator object</pre>
+<p>"O campo 'total' tem de ser um objeto acumulador". Repare que a mensagem não diz o que é um acumulador — só acusa o campo. O conserto é embrulhar a conta: <code>total: { $sum: 1 }</code>. Se você queria um valor fixo em todos os grupos, o estágio certo é o <code>$addFields</code>, não o <code>$group</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — acumulador com nome que não existe</strong>
+<p>Todo acumulador começa com <code>$</code> e tem nome em inglês. Inventar um nome parecido com o português é tentador:</p>
+<pre class="file" data-file="errado3.js">db.usuarios.aggregate([ { $group: { _id: "$cidade", total: { $soma: 1 } } } ])</pre>
+<pre class="out">MongoServerError: unknown group operator '$soma'</pre>
+<p>"Operador de grupo desconhecido: '$soma'". A lista é curta e fixa: <code>$sum</code>, <code>$avg</code>, <code>$min</code>, <code>$max</code>, <code>$first</code>, <code>$last</code>, <code>$push</code>, <code>$addToSet</code>, <code>$count</code>, <code>$mergeObjects</code>. Aqui, <code>$sum</code>. O MongoDB não traduz nomes — e essa é uma das poucas vezes em que ele avisa em vez de devolver vazio.</p>
+</div>
+
+<hr>
+
+<h2>Referência rápida do <code>$group</code></h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chave do grupo</th><th>O que faz</th><th>Grupos na loja</th></tr>
+<tr><td><code>_id: "$cidade"</code></td><td>um grupo por cidade</td><td>2</td></tr>
+<tr><td><code>_id: null</code></td><td>um grupo só, com tudo</td><td>1</td></tr>
+<tr><td><code>_id: "$vip"</code></td><td>um grupo por valor de <code>vip</code>; ausente vira <code>null</code></td><td>2</td></tr>
+<tr><td><code>_id: { cidade: "$cidade", uf: "$uf" }</code></td><td>um grupo por combinação</td><td>depende dos pares</td></tr>
+<tr><td><code>_id: "cidade"</code></td><td>texto literal: todos no mesmo grupo</td><td>1 (quase sempre um engano)</td></tr>
+<tr><td><code>_id: { $toUpper: "$cidade" }</code></td><td>agrupa pelo valor transformado</td><td>2</td></tr>
+</table>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Regra</th><th>Por quê</th></tr>
+<tr><td>só o <code>_id</code> e os acumuladores sobrevivem</td><td>o <code>$group</code> resume; o resto é descartado</td></tr>
+<tr><td>a ordem da saída não é garantida</td><td>o servidor escolhe como percorrer os grupos; use <code>$sort</code></td></tr>
+<tr><td>o <code>_id</code> de saída é a chave, não o id do documento</td><td>é o valor comum do grupo</td></tr>
+<tr><td>campo ausente entra no grupo <code>null</code></td><td>todo documento entra em algum grupo</td></tr>
+<tr><td>sem <code>$match</code> antes, o <code>$group</code> processa a coleção inteira</td><td>ele não usa índice</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que significa <code>_id: "$cidade"</code> dentro de um <code>$group</code>?</p><label><input type="radio" name="q1"> que o grupo se chama "cidade"</label><label><input type="radio" name="q1"> que os grupos serão formados pelo valor do campo <code>cidade</code></label><label><input type="radio" name="q1"> que a cidade será renomeada para <code>_id</code> nos documentos originais</label><label><input type="radio" name="q1"> que só os documentos com cidade entram no pipeline</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Para tirar o total geral da coleção, com um único grupo, qual chave você usa?</p><label><input type="radio" name="q2"> <code>_id: {}</code></label><label><input type="radio" name="q2"> <code>_id: "$total"</code></label><label><input type="radio" name="q2"> <code>_id: null</code></label><label><input type="radio" name="q2"> sem <code>_id</code>, só o acumulador</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Qual a diferença entre <code>$push</code> e <code>$addToSet</code>?</p><label><input type="radio" name="q3"> <code>$push</code> guarda todos os valores; <code>$addToSet</code> descarta os repetidos</label><label><input type="radio" name="q3"> <code>$push</code> soma números; <code>$addToSet</code> monta listas</label><label><input type="radio" name="q3"> <code>$addToSet</code> só funciona com <code>_id: null</code></label><label><input type="radio" name="q3"> não há diferença; são apelidos um do outro</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.usuarios.aggregate([ { $group: { <input data-answer="_id">: "$cidade", total: { $sum: 1 } } } ])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>$group</code> separa os documentos em grupos pela chave <code>_id</code> e devolve <strong>um documento por grupo</strong>, só com o <code>_id</code> e os acumuladores.</li>
+  <li><code>_id: "$cidade"</code> usa o <strong>valor do campo</strong>; <code>_id: "cidade"</code> usa o texto literal e junta tudo num grupo — sem aviso.</li>
+  <li><code>_id: null</code> é o <strong>grupo único</strong>: o total geral da coleção.</li>
+  <li>Uma chave em forma de documento (<code>{ cidade: "$cidade", uf: "$uf" }</code>) agrupa por combinação.</li>
+  <li>Campo ausente cai no grupo <code>null</code>; todo documento entra em algum grupo.</li>
+  <li>Os acumuladores calculam: <code>$sum</code>, <code>$avg</code>, <code>$min</code>, <code>$max</code>, <code>$first</code>, <code>$last</code>, <code>$push</code>, <code>$addToSet</code>, <code>$count</code>.</li>
+  <li>Depois do <code>$group</code>, os campos originais não existem: os estágios seguintes falam só de <code>_id</code> e dos acumuladores.</li>
+  <li>A ordem da saída não é garantida — quem ordena é o <code>$sort</code> — e o <code>$group</code> não usa índice, então filtre antes com <code>$match</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

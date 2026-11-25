@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB insertOne() — inserindo um documento | Guia MongoDB</title>
+<meta name="description" content="O insertOne() do MongoDB para quem nunca usou banco: inserir uma ficha na coleção, ler o recibo acknowledged e insertedId, o _id que você não escreveu e o erro E11000.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">insertOne()</span></h1>
+
+<p class="intro">A <strong>Ana</strong> vendeu a primeira camiseta para um cliente novo e quer registrar isso antes que ela esqueça. No caderno de papel, ela pegaria uma ficha em branco, escreveria o nome, o telefone e a cidade, e guardaria na gaveta dos clientes. No MongoDB o gesto é o mesmo, e o comando tem o nome do gesto: <code>insertOne()</code> — <em>insert</em> é "inserir", e <em>One</em> é "um". Você entrega <strong>um documento</strong> e ele guarda na coleção. Nesta aula você aprende a montar esse documento, a ler a resposta que o servidor devolve e a entender o identificador que aparece sozinho em toda ficha.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>insertOne()</code> faz e por que ele é o primeiro comando de escrita do guia.</li>
+  <li>A anatomia completa: <code>db</code>, <code>.usuarios</code>, <code>.insertOne()</code> e o documento entre chaves.</li>
+  <li>Como montar o documento com campos de texto, número, verdadeiro/falso e lista.</li>
+  <li>Como ler a resposta <code>acknowledged: true</code> e o que ela promete.</li>
+  <li>O que é o <code>insertedId</code> e por que ele muda a cada inserção.</li>
+  <li>De onde vem o <code>_id</code> e o que é o <code>ObjectId('…')</code>.</li>
+  <li>Como inserir informando o seu próprio <code>_id</code> e quando isso é útil.</li>
+  <li>Como conferir o que foi gravado com <code>find()</code> e <code>countDocuments()</code>.</li>
+  <li>Por que documentos da mesma coleção podem ter campos diferentes — e o custo disso.</li>
+  <li>Os três erros reais: sem argumento, <code>_id</code> repetido e texto no lugar do objeto.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0</strong> de verdade, com o <code>mongosh</code> 2.5.6 e terminal de 100 colunas, na máquina fictícia da Ana. O banco <code>loja</code> é o banco padrão do guia, com três clientes em <code>usuarios</code>. Quando um comando desta aula altera os dados, a próxima saída foi colhida depois de restaurar o banco padrão — os números que você vê aqui são os de uma sessão limpa.</p>
+
+<hr>
+
+<h2>1. A ideia: preencher uma ficha e guardar na gaveta</h2>
+
+<p>Volte ao fichário da lojinha. Para cadastrar um cliente, a Ana não cria uma "linha" numa tabela: ela pega uma <strong>ficha</strong> e escreve os campos que interessam àquele cliente. Um cliente tem nome, telefone e cidade. Outro tem nome, e-mail e aniversário. A ficha é a mesma; o que muda é o que está escrito nela. Quem lê a gaveta entende cada ficha sozinha, sem precisar consultar um manual de "colunas obrigatórias".</p>
+
+<p>O <strong>documento</strong> do MongoDB é essa ficha. Ele é escrito entre chaves <code>{ }</code>, com pares <code>campo: valor</code> separados por vírgula. A <strong>coleção</strong> (<code>usuarios</code>) é a gaveta. E o <code>insertOne()</code> é o gesto de guardar a ficha: você entrega uma, ele guarda uma. Se você tem cinco fichas, são cinco chamadas — ou uma chamada de <code>insertMany()</code>, que é a próxima aula.</p>
+
+<p>Uma consequência importante desse modelo: <strong>o banco não pergunta nada antes</strong>. Ele não exige que todos os documentos tenham os mesmos campos, não cobra um telefone obrigatório, não recusa um campo que ninguém usou antes. Ele guarda o que você entregou. Isso é liberdade e é risco — a mesma liberdade que faz a planilha da Ana ter virado uma bagunça de colunas. A disciplina passa a ser sua, e o guia vai mostrar onde ela importa.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No fichário</th><th>No MongoDB</th></tr>
+<tr><td>Uma ficha de papel em branco</td><td>Um documento: <code>{ nome: "Diego", idade: 41 }</code></td></tr>
+<tr><td>O campo "nome" preenchido a caneta</td><td>O par <code>nome: "Diego"</code></td></tr>
+<tr><td>A gaveta etiquetada "clientes"</td><td>A coleção <code>usuarios</code></td></tr>
+<tr><td>Guardar a ficha na gaveta</td><td><code>insertOne()</code></td></tr>
+<tr><td>O número de protocolo carimbado na ficha</td><td>O <code>_id</code>, o identificador do documento</td></tr>
+<tr><td>O comprovante de recebimento</td><td><code>{ acknowledged: true, insertedId: … }</code></td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Inserir é a única operação que cria</strong>
+<p>Todo documento que existe no MongoDB entrou por uma inserção — sua, de um programa ou de uma importação. <code>find()</code> só lê; <code>updateOne()</code> só altera o que já existe (a menos que você peça <em>upsert</em>); <code>deleteOne()</code> só remove. Saber disso ajuda a localizar a origem dos dados quando algo parece estranho no banco.</p>
+</div>
+
+<hr>
+
+<h2>2. O <code>insertOne()</code> mais simples</h2>
+
+<p>O comando tem a estrutura de sempre: banco, ponto, coleção, ponto, método — e, dentro dos parênteses, o documento. Nada de aspas em volta do documento inteiro, nada de <code>_id</code> obrigatório.</p>
+
+<pre class="file" data-file="inserir.js">db.usuarios.insertOne({ nome: "Diego", idade: 41, cidade: "Recife", tags: [] })</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco atual</strong>. A inserção vai para o banco que estiver no prompt — confira antes de rodar (aula <a href="prompt.html">O Prompt e o Banco Atual</a>).</dd>
+  <dt>.usuarios</dt><dd>a <strong>coleção</strong> (a gaveta). Se ela ainda não existir, o MongoDB cria na hora, sem aviso. Nome no singular ou no plural é escolha sua, mas seja coerente.</dd>
+  <dt>.insertOne</dt><dd>o <strong>método</strong> de inserção de um documento. O "One" é parte do nome, grudado, com O maiúsculo — o MongoDB diferencia maiúsculas.</dd>
+  <dt>(</dt><dd>abre os argumentos. O primeiro é o <strong>documento</strong>; o segundo, opcional, são as opções.</dd>
+  <dt>{ … }</dt><dd>o <strong>documento</strong>, entre chaves. Cada campo é um par <code>nome: valor</code>, com dois-pontos (nunca sinal de igual) e vírgula entre os pares.</dd>
+  <dt>)</dt><dd>fecha a chamada e faz o comando rodar.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertOne({ nome: "Diego", idade: 41, cidade: "Recife", tags: [] })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076b1d568ff0c40389b03d')
+}
+loja>
+</pre>
+
+<p>Três detalhes do documento que acabou de entrar. Os textos vão entre aspas (<code>"Diego"</code>), os números não (<code>41</code>), e a lista vazia é representada por colchetes sem nada dentro (<code>[]</code>). O campo <code>tags</code> é uma lista de etiquetas — a Ana usa para marcar "dev", "leitura", essas coisas.</p>
+
+<p>Repare também no que <strong>não</strong> foi preciso: não houve criação de coleção, não houve declaração de campos, não houve confirmação. O comando fez tudo e devolveu um recibo. É a diferença entre um banco de documentos e a planilha: na planilha, você precisa que a coluna exista antes de digitar nela.</p>
+
+<hr>
+
+<h2>3. Lendo a resposta: o recibo da inserção</h2>
+
+<p>A resposta tem dois campos e cada um responde a uma pergunta diferente. Entender os dois evita a dúvida mais comum: "inseriu mesmo?".</p>
+
+<dl class="anatomy">
+  <dt>acknowledged</dt><dd>"reconhecido". <code>true</code> quer dizer que o <strong>servidor confirmou</strong> a gravação. É o recibo: o documento foi recebido e gravado conforme as regras de escrita pedidas.</dd>
+  <dt>insertedId</dt><dd>o <strong>identificador do documento inserido</strong> — o valor do campo <code>_id</code> que ficou na ficha. Se você não informou um, aparece um <code>ObjectId</code>; se informou, aparece o seu valor.</dd>
+</dl>
+
+<p>Quando tudo cabe numa linha, o <code>mongosh</code> imprime compacto: <code>{ acknowledged: true, insertedId: 4 }</code>. Quando o valor é um <code>ObjectId</code> longo, ele quebra em várias linhas, como no exemplo anterior. É o mesmo formato de objeto nas duas vezes — só muda o espaço que ocupa.</p>
+
+<div class="warning">
+<strong><code>acknowledged: true</code> é uma promessa, e ela tem limites</strong>
+<p>A confirmação diz que o servidor aceitou a escrita. Ela não diz que o dado já está no disco físico: o MongoDB grava em memória primeiro e passa para o disco depois. Para a imensa maioria dos casos isso é seguro — o servidor se recupera de queda —, mas quem precisa de garantia total usa a opção <code>writeConcern</code>, assunto de nível intermediário. Nesta aula, <code>true</code> significa "pode seguir".</p>
+</div>
+
+<div class="trymongosh" data-goal="out:insertedId: 4;;semerro">
+<p class="try-task"><strong>Missão:</strong> insira o Diego com o <code>_id</code> <strong>4</strong>, para que o recibo mostre exatamente <code>insertedId: 4</code> (sem <code>ObjectId</code>).</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertOne({ nome: "Diego", idade: 41 })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ _id: 4, nome: "Diego", idade: 41 })</pre>
+</div>
+
+<hr>
+
+<h2>4. O <code>_id</code> que aparece sozinho</h2>
+
+<p>Todo documento do MongoDB tem um campo <code>_id</code> — com sublinhado na frente. Ele é o <strong>identificador único</strong> daquele documento dentro da coleção. Dois documentos da mesma coleção não podem ter o mesmo <code>_id</code>; coleções diferentes podem, porque cada gaveta tem a sua numeração.</p>
+
+<p>Se você não informa o <code>_id</code>, o <code>mongosh</code> cria um para você: um <code>ObjectId</code>, um valor de 12 bytes que parece uma sopa de letras. Ele não é aleatório: carrega o instante da criação e um contador, o que garante que dois clientes inserindo ao mesmo tempo não gerem o mesmo valor. Você não precisa entendê-lo por dentro; precisa saber três coisas: ele é único, ele é gerado antes de o documento chegar ao servidor e ele aparece no resultado do <code>insertOne()</code>.</p>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertOne({ nome: "Diego", idade: 41, cidade: "Recife", tags: [] })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076b1d568ff0c40389b03d')
+}
+loja> db.usuarios.find({ nome: "Diego" })
+[
+  {
+    _id: ObjectId('6b076b1d568ff0c40389b03d'),
+    nome: 'Diego',
+    idade: 41,
+    cidade: 'Recife',
+    tags: []
+  }
+]
+loja>
+</pre>
+
+<p>Compare os dois blocos: o <code>insertedId</code> da resposta é exatamente o <code>_id</code> do documento que o <code>find()</code> devolveu. É a mesma ficha, com o carimbo do protocolo. Repare também que o <code>_id</code> aparece <strong>primeiro</strong> na listagem, mesmo tendo sido criado por último: o <code>mongosh</code> reordena para mostrar o identificador antes dos outros campos.</p>
+
+<p>E o que acontece se você inserir um documento vazio, sem campo nenhum? O MongoDB aceita e guarda só o <code>_id</code>:</p>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertOne({})
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076b1d568ff0c40389b03e')
+}
+loja>
+</pre>
+
+<p>É um documento de um campo só. Não dá erro, mas também não serve para nada — e é o tipo de coisa que aparece quando um script monta o objeto errado. Vale saber que existe, para reconhecer na hora que aparecer na sua coleção.</p>
+
+<hr>
+
+<h2>5. Inserindo com o seu próprio <code>_id</code></h2>
+
+<p>Você pode escolher o <code>_id</code>. Basta incluir o campo no documento. Isso é útil quando o dado já tem um identificador natural: o número do pedido no caderno, o código do produto na etiqueta, o CPF (com cuidado — dado pessoal pede cuidado redobrado).</p>
+
+<pre class="file" data-file="com-id.js">db.usuarios.insertOne({ _id: 4, nome: "Elisa", cidade: "Recife" })</pre>
+
+<dl class="anatomy">
+  <dt>_id</dt><dd>o <strong>campo identificador</strong>. O sublinhado na frente é convenção do MongoDB: ele marca os campos de controle. Escreva exatamente assim, em minúsculas.</dd>
+  <dt>: 4</dt><dd>o valor escolhido, um <strong>número inteiro</strong>. Número sem aspas é número; com aspas, seria o texto <code>"4"</code> — e os dois não são a mesma coisa para o banco.</dd>
+  <dt>,</dt><dd>a vírgula que separa este campo dos próximos. Sem ela, o comando não compila.</dd>
+</dl>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertOne({ _id: 4, nome: "Elisa", cidade: "Recife" })
+{ acknowledged: true, insertedId: 4 }
+loja>
+</pre>
+
+<p>O recibo agora mostra o seu número, não um <code>ObjectId</code>. A escolha tem consequência: a responsabilidade de não repetir passa a ser sua. Se você inserir outro documento com <code>_id: 4</code>, o servidor recusa (seção 9). Com <code>ObjectId</code>, a chance de colisão é praticamente nula e você não precisa pensar no assunto.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th></th><th><code>ObjectId</code> (padrão)</th><th><code>_id</code> escolhido por você</th></tr>
+<tr><td>Quem gera</td><td>o <code>mongosh</code>, automaticamente</td><td>você, no documento</td></tr>
+<tr><td>Risco de repetir</td><td>praticamente zero</td><td>depende do seu controle</td></tr>
+<tr><td>Legibilidade</td><td>baixa (<code>6b076b1d…</code>)</td><td>alta (<code>4</code>, <code>"PED-2024-01"</code>)</td></tr>
+<tr><td>Bom para</td><td>dados novos, sem id natural</td><td>dados que já vêm com um código</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>6. Conferindo o que foi gravado</h2>
+
+<p>Inserir sem conferir é o equivalente a guardar a ficha na gaveta e não fechar a gaveta. A conferência é rápida e usa dois comandos de leitura: <code>find()</code> para ver o documento e <code>countDocuments()</code> para ver o total.</p>
+
+<pre class="file" data-file="conferir.js">// a ficha que acabei de inserir
+db.usuarios.find({ nome: "Diego" })
+
+// quantos clientes existem agora
+db.usuarios.countDocuments()</pre>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.find({ nome: "Diego" })
+[
+  {
+    _id: ObjectId('6b076b1d568ff0c40389b03d'),
+    nome: 'Diego',
+    idade: 41,
+    cidade: 'Recife',
+    tags: []
+  }
+]
+loja> db.usuarios.countDocuments()
+4
+loja>
+</pre>
+
+<p>A contagem foi de 3 para 4: o banco tinha os três clientes padrão (Ana, Bruno e Carla) e ganhou o Diego. Esse truque — contar antes, inserir, contar depois — é a forma mais simples de provar que uma escrita funcionou, e ele vale para qualquer operação.</p>
+
+<div class="note">
+<strong>O <code>find()</code> mostra aspas simples</strong>
+<p>Na saída, os textos aparecem entre aspas <strong>simples</strong> (<code>'Recife'</code>), mesmo que você tenha digitado com duplas. Isso é obra do formatador do <code>mongosh</code>, não do dado: por dentro, o valor é o mesmo texto. Não tente "corrigir" isso no seu código — e, ao copiar um filtro da tela, troque as simples pelas duplas se quiser digitar igual ao exemplo.</p>
+</div>
+
+<hr>
+
+<h2>7. Documentos da mesma coleção podem ser diferentes</h2>
+
+<p>Esta é a diferença mais profunda em relação a uma planilha, e a que mais assusta quem vem de tabela. Na planilha, a coluna existe para todos: se a coluna "telefone" existe, toda linha tem uma célula de telefone, mesmo que vazia. No MongoDB, cada documento tem os campos que você escreveu. Um cliente pode ter <code>vip</code>, outro não; um pode ter <code>tags</code>, outro não.</p>
+
+<pre class="file" data-file="dois-clientes.js">db.usuarios.insertOne({ nome: "Diego", cidade: "Recife", vip: true })
+db.usuarios.insertOne({ nome: "Elisa", telefone: "81 99999-0000" })</pre>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertOne({ nome: "Diego", cidade: "Recife", vip: true })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076b55f7e0d54a6689b03d')
+}
+loja> db.usuarios.insertOne({ nome: "Elisa", telefone: "81 99999-0000" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b076b55f7e0d54a6689b03e')
+}
+loja>
+</pre>
+
+<p>Os dois documentos convivem na mesma gaveta, com campos diferentes, e o banco aceita sem reclamar. Isso é ótimo quando o dado é irregular (um produto tem voltagem, outro tem tamanho) e péssimo quando a irregularidade é acidente: um script que espera <code>telefone</code> em todo cliente vai encontrar <code>undefined</code> no Diego. O custo não é de espaço nem de velocidade — é de <strong>consistência</strong>, e quem paga é quem lê.</p>
+
+<p>A recomendação prática: defina os campos que todo documento daquela coleção deve ter e escreva sempre com eles, mesmo quando o valor for vazio (<code>telefone: ""</code>) ou nulo (<code>telefone: null</code>). Se a coleção for grande e o time for grande, o caminho é validação de esquema (aula de JSON Schema, nível intermediário) — o MongoDB permite exigir campos sem abrir mão do formato de documento.</p>
+
+<hr>
+
+<h2>8. Formas diferentes de inserir</h2>
+
+<p>Existem três métodos de inserção, e só dois são recomendados hoje. Saber os três evita susto ao ler código antigo.</p>
+
+<pre class="file" data-file="formas.js">// 1) o método atual, um documento por vez
+db.usuarios.insertOne({ nome: "Diego" })
+
+// 2) o método atual para vários de uma vez (próxima aula)
+db.usuarios.insertMany([{ nome: "Elisa" }, { nome: "Fabi" }])
+
+// 3) o método antigo, ainda aceito, mas obsoleto
+db.usuarios.insert({ nome: "Gil" })</pre>
+
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insert({ nome: "Gil" })
+DeprecationWarning: Collection.insert() is deprecated. Use insertOne, insertMany, or bulkWrite.
+{
+  acknowledged: true,
+  insertedIds: { '0': ObjectId('6b076b4bf1ba01196689b03d') }
+}
+loja>
+</pre>
+
+<p>O <code>insert()</code> antigo ainda funciona, mas avisa: <em>"is deprecated. Use insertOne, insertMany, or bulkWrite"</em> — "está obsoleto; use insertOne, insertMany ou bulkWrite". Repare que ele devolve <code>insertedIds</code> (no plural), mesmo tendo inserido um só: é herança do tempo em que ele aceitava listas. Não use em código novo; reconheça em código velho.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Método</th><th>Insere</th><th>Situação</th></tr>
+<tr><td><code>insertOne(doc)</code></td><td>um documento</td><td><strong>recomendado</strong></td></tr>
+<tr><td><code>insertMany([doc, doc])</code></td><td>vários documentos</td><td><strong>recomendado</strong> (aula <a href="insertMany.html">insertMany()</a>)</td></tr>
+<tr><td><code>insert(doc)</code></td><td>um ou vários</td><td>obsoleto: mostra <code>DeprecationWarning</code></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:\}\n4\n;;semerro">
+<p class="try-task"><strong>Missão:</strong> insira o Diego com <code>_id: 4</code> e, na mesma sessão, mostre quantos clientes existem. A tela tem de terminar com <code>4</code>.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertOne({ _id: 4, nome: "Diego" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ _id: 4, nome: "Diego" })
+db.usuarios.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>9. Quando dá errado</h2>
+
+<p>Os três erros abaixo são os primeiros que aparecem em quem começa a inserir. As mensagens foram copiadas do <code>mongosh</code> 2.5.6 contra o MongoDB 8.0.</p>
+
+<div class="cenario">
+<strong>Erro 1 — esquecer o documento</strong>
+<p>O <code>insertOne</code> exige um argumento: o documento. Sem ele, o shell recusa antes de enviar qualquer coisa ao servidor.</p>
+<pre class="file" data-file="errado.js">db.usuarios.insertOne()</pre>
+<pre class="out">Uncaught MongoshInvalidInputError: [COMMON-10001] Missing required argument at position 0 (Collection.insertOne)</pre>
+<p>"Falta o argumento obrigatório na posição 0" — o primeiro argumento, que é o documento. O <code>(Collection.insertOne)</code> no fim indica de onde vem a mensagem. <strong>Como consertar:</strong> ponha o documento entre os parênteses, nem que seja vazio: <code>insertOne({})</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — repetir um <code>_id</code></strong>
+<p>O <code>_id</code> é único na coleção. Tentar inserir um segundo documento com o mesmo valor é recusado pelo <strong>servidor</strong>, não pelo shell.</p>
+<pre class="file" data-file="errado2.js">db.usuarios.insertOne({ _id: 4, nome: "Elisa" })</pre>
+<pre class="out">Uncaught MongoServerError: E11000 duplicate key error collection: loja.usuarios index: _id_ dup key: { _id: 4 }</pre>
+<p>Leia por partes: <code>E11000</code> é o código do erro de chave duplicada; <code>collection: loja.usuarios</code> é onde aconteceu; <code>index: _id_</code> é o índice que barrou (o índice automático do <code>_id</code>); <code>dup key: { _id: 4 }</code> é o valor repetido. <strong>Como consertar:</strong> use outro <code>_id</code> ou não informe nenhum, deixando o <code>ObjectId</code> ser criado. Se o documento já existe e você quer atualizá-lo, o comando é <code>updateOne()</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — passar um texto no lugar do documento</strong>
+<p>Este é o mais traiçoeiro, porque <strong>não dá erro</strong>. Se você passar um texto, o MongoDB trata o texto como uma sequência de caracteres e grava um campo para cada letra.</p>
+<pre class="file" data-file="errado3.js">db.usuarios.insertOne("Ana")</pre>
+<pre class="out">{ acknowledged: true, insertedId: ObjectId('6b0768449472c49c8a89b03d') }</pre>
+<p>O recibo parece perfeito. Mas o documento gravado é outro:</p>
+<pre class="term">$ mongosh loja
+loja> db.usuarios.insertOne("Ana")
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b0768449472c49c8a89b03d')
+}
+loja> db.usuarios.find({}).sort({ _id: -1 }).limit(1)
+[
+  {
+    '0': 'A',
+    '1': 'n',
+    '2': 'a',
+    _id: ObjectId('6b0768449472c49c8a89b03d')
+  }
+]
+loja>
+</pre>
+<p>Em vez de <code>{ nome: "Ana" }</code>, entrou <code>{ '0': 'A', '1': 'n', '2': 'a' }</code> — o texto virou um objeto com um campo por posição. <strong>Como consertar:</strong> sempre entregue um objeto entre chaves, com os nomes dos campos. Se já inseriu assim, remova o documento errado com <code>deleteOne({ _id: … })</code> (aula de remoção) e insira de novo.</p>
+</div>
+
+<hr>
+
+<h2>10. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Chamada</th><th>O que faz</th></tr>
+<tr><td><code>db.col.insertOne({ … })</code></td><td>insere um documento e devolve o recibo</td></tr>
+<tr><td><code>db.col.insertOne({ _id: 4, … })</code></td><td>insere com identificador escolhido por você</td></tr>
+<tr><td><code>db.col.insertOne({ … }, { w: 1 })</code></td><td>insere com opções de escrita no segundo argumento</td></tr>
+<tr><td><code>db.col.insertOne({})</code></td><td>insere um documento vazio (só com <code>_id</code>)</td></tr>
+<tr><td><code>db.col.countDocuments()</code></td><td>quantos documentos a coleção tem agora</td></tr>
+<tr><td><code>db.col.find({ nome: "Diego" })</code></td><td>confere o documento que entrou</td></tr>
+<tr><td><code>acknowledged: true</code></td><td>o servidor confirmou a gravação</td></tr>
+<tr><td><code>insertedId</code></td><td>o <code>_id</code> do documento inserido</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:insertedId: 5[\s\S]*insertedId: 6;;semerro">
+<p class="try-task"><strong>Missão final:</strong> a Ana fechou duas vendas e quer as duas fichas registradas. Insira <strong>dois</strong> documentos, um com <code>_id: 5</code> e outro com <code>_id: 6</code>, na mesma sessão. A tela tem de mostrar os dois recibos.</p>
+<pre class="script" data-file="mongosh">db.usuarios.insertOne({ _id: 5, nome: "Fabi" })</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.insertOne({ _id: 5, nome: "Fabi" })
+db.usuarios.insertOne({ _id: 6, nome: "Gil" })</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que o <code>insertOne()</code> devolve quando dá certo?</p><label><input type="radio" name="q1"> o documento inteiro que foi gravado</label><label><input type="radio" name="q1"> um objeto com <code>acknowledged</code> e <code>insertedId</code></label><label><input type="radio" name="q1"> a lista de todos os documentos da coleção</label><label><input type="radio" name="q1"> nada, só uma linha em branco</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. De onde vem o <code>_id</code> quando você não o informa?</p><label><input type="radio" name="q2"> do número da linha na planilha</label><label><input type="radio" name="q2"> do servidor, que numera em ordem alfabética</label><label><input type="radio" name="q2"> do próprio <code>mongosh</code>, que cria um <code>ObjectId</code> único</label><label><input type="radio" name="q2"> do seu nome de usuário no sistema</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Você inseriu <code>{ _id: 4, nome: "Elisa" }</code> e recebeu <code>E11000 duplicate key error</code>. O que aconteceu?</p><label><input type="radio" name="q3"> já existe um documento com <code>_id: 4</code> nessa coleção</label><label><input type="radio" name="q3"> o campo <code>nome</code> é obrigatório</label><label><input type="radio" name="q3"> a coleção não existe</label><label><input type="radio" name="q3"> o servidor está sem espaço em disco</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">Para inserir um documento na coleção <code>usuarios</code>: db.usuarios.<input data-answer="insertOne">({ nome: "Diego" })</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>db.usuarios.insertOne({ … })</code> insere <strong>um documento</strong> na coleção do banco atual.</li>
+  <li>O documento vai entre chaves, com pares <code>campo: valor</code> separados por vírgula — dois-pontos, nunca <code>=</code>.</li>
+  <li>Textos entre aspas, números sem aspas, listas entre colchetes.</li>
+  <li>A resposta traz <code>acknowledged: true</code> (recibo do servidor) e <code>insertedId</code> (o <code>_id</code> que ficou).</li>
+  <li>Sem <code>_id</code>, o <code>mongosh</code> cria um <code>ObjectId</code>; com <code>_id</code>, o valor é o seu.</li>
+  <li><code>_id</code> repetido dá <code>MongoServerError: E11000 duplicate key error</code>.</li>
+  <li>Documento pode ser vazio (<code>{}</code>), mas só guarda o <code>_id</code> — sinal de script montando objeto errado.</li>
+  <li>Documentos da mesma coleção podem ter campos diferentes; a disciplina de campos é sua.</li>
+  <li><code>insert()</code> antigo funciona, mas avisa <code>DeprecationWarning</code>: use <code>insertOne</code> ou <code>insertMany</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

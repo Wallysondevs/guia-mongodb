@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB mongodump — o backup fiel do banco | Guia MongoDB</title>
+<meta name="description" content="O mongodump para quem nunca fez backup: o comando mínimo, os arquivos .bson e .metadata.json, gzip, archive, oplog e os erros reais do MongoDB 8.0 explicados.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>MongoDB <span class="hl">mongodump</span></h1>
+
+<p class="intro">A <strong>Ana</strong> aprendeu a exportar uma planilha para o contador, e isso resolveu metade do problema. A outra metade apareceu numa terça-feira: um <code>updateMany()</code> com o filtro errado zerou o preço de todos os produtos da lojinha. Não havia cópia nenhuma. O <code>mongoexport</code> da aula passada não a salvaria — ele leva texto, e não leva os índices. Para ter uma <strong>cópia fiel</strong> que possa voltar exatamente como estava, existe o <code>mongodump</code>. Nesta aula você vê o comando mínimo, entende cada arquivo que ele cria e aprende as opções que separam um backup de brinquedo de um backup em que se pode confiar.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>mongodump</code> copia que o <code>mongoexport</code> não copia.</li>
+  <li>A anatomia do comando: <code>--uri</code>, <code>--db</code>, <code>--out</code> e o que acontece sem cada um.</li>
+  <li>O que são os arquivos <code>.bson</code>, <code>.metadata.json</code> e <code>prelude.json</code>.</li>
+  <li>Como espiar um arquivo <code>.bson</code> sem restaurar, com <code>bsondump</code>.</li>
+  <li>Compactar com <code>--gzip</code> e juntar tudo num arquivo só com <code>--archive</code>.</li>
+  <li>Fazer backup de uma coleção só, com <code>--collection</code>, <code>--query</code> e <code>--excludeCollection</code>.</li>
+  <li>O que é o <code>--oplog</code> e por que ele exige um replica set.</li>
+  <li>Os erros reais: <code>--oplog</code> com <code>--db</code>, porta errada e opção que não existe.</li>
+  <li>Quando rodar o backup, onde guardar as cópias e por que backup que nunca foi restaurado não conta.</li>
+</ul>
+</div>
+
+<p>As saídas desta aula foram colhidas num <strong>MongoDB 8.0.4</strong> com as ferramentas <strong>100.12.0</strong>, na máquina fictícia da Ana (<code>ana@notebook</code>, <code>/home/ana</code>, fuso <code>America/Sao_Paulo</code>). O banco é o <code>loja</code>, com as coleções <code>usuarios</code>, <code>produtos</code> e <code>pedidos</code>. O servidor dela roda como <em>replica set</em> de um nó só — você vai entender por quê na seção 6.</p>
+
+<hr>
+
+<h2>1. A ideia: a planta do armário, não a foto da gaveta</h2>
+
+<p>Volte à mudança de casa. Na aula de <code>mongoexport</code> você aprendeu a <strong>embalar uma gaveta</strong> numa caixa: cada ficha vira texto, e quem recebe consegue ler. O <code>mongodump</code> faz outra coisa: ele fotografa o armário <em>com a marcação das prateleiras</em>. Não é uma lista legível por humanos; é uma cópia que permite <strong>remontar o armário igual</strong>, com as gavetas nos mesmos lugares e as etiquetas no mesmo lugar.</p>
+
+<p>Por isso o arquivo do <code>mongodump</code> é binário: ele guarda os documentos no mesmo formato em que o servidor os guarda em disco, o <strong>BSON</strong> ("Binary JSON", JSON binário). Um <code>_id</code> continua sendo um ObjectId de verdade; uma data continua sendo uma data de 64 bits; um número decimal continua decimal. Nada é convertido para texto, então nada se perde no caminho — e é por isso que ele é rápido e o arquivo é pequeno.</p>
+
+<p>O preço dessa fidelidade é que o arquivo é <strong>opaco</strong>: você não abre no LibreOffice, não manda por WhatsApp para o contador, não lê no bloco de notas. Ele existe para uma coisa só — voltar. E voltar é assunto da aula <a href="mongorestore.html">mongorestore</a>.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Na mudança</th><th>No MongoDB</th></tr>
+<tr><td>A foto do armário com as prateleiras numeradas</td><td>O arquivo <code>.bson</code> de cada coleção</td></tr>
+<tr><td>A etiqueta colada na gaveta</td><td>O <code>.metadata.json</code>, com os índices da coleção</td></tr>
+<tr><td>A caixa lacrada com tudo dentro</td><td>O <code>--archive</code> (um arquivo só)</td></tr>
+<tr><td>O dia e a hora da foto</td><td>O nome da pasta, que é escolha sua: <code>backup-2026-11-25</code></td></tr>
+<tr><td>O armário de reserva onde a caixa vai ficar</td><td>Outro disco, outra máquina, outro serviço de nuvem</td></tr>
+</table>
+</div>
+
+<div class="tip">
+<strong>Uma frase para levar</strong>
+<p><code>mongoexport</code> serve para <strong>entregar</strong> dados; <code>mongodump</code> serve para <strong>recuperar</strong> dados. Se a pergunta é "como eu volto atrás?", a resposta é <code>mongodump</code>.</p>
+</div>
+
+<hr>
+
+<h2>2. O comando mínimo, parte por parte</h2>
+
+<p>Um backup completo do banco <code>loja</code> cabe numa linha. O <code>--out</code> diz <em>onde</em> gravar e o nome da pasta é o que você quiser — de preferência com a data dentro, porque você vai fazer isso muitas vezes e precisa saber qual pasta é de qual dia.</p>
+
+<pre class="file" data-file="terminal">mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --out=backup-2026-11-25</pre>
+
+<dl class="anatomy">
+  <dt>mongodump</dt><dd>o <strong>programa</strong> que lê o servidor e grava os arquivos. Roda no terminal, fora do <code>mongosh</code>, e não precisa de nada aberto além do servidor. Ele só <strong>lê</strong>: não altera um documento sequer.</dd>
+  <dt>--uri="mongodb://127.0.0.1:27017"</dt><dd>o <strong>endereço do servidor</strong>. Aqui não vai o nome do banco no fim, porque o banco é escolhido no <code>--db</code>. Se o servidor tiver usuário e senha, eles entram nesta mesma string (assunto do nível 3).</dd>
+  <dt>--db=loja</dt><dd>o <strong>banco</strong> a copiar. Sem esta opção, o <code>mongodump</code> copia <strong>todos</strong> os bancos do servidor, um por um (seção 7). Errar o nome não dá erro: ele não acha nada e termina calado (seção 8).</dd>
+  <dt>--out=backup-2026-11-25</dt><dd>a <strong>pasta de destino</strong>, criada se não existir. Dentro dela o programa recria a estrutura do servidor: uma pasta por banco, um par de arquivos por coleção. Sem <code>--out</code> e sem <code>--archive</code>, o <code>mongodump</code> grava na pasta <code>dump/</code> do diretório atual.</dd>
+</dl>
+
+<pre class="term">$ mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --out=backup-2026-11-25
+2026-11-25T20:05:48.605-0300	writing loja.usuarios to backup-2026-11-25/loja/usuarios.bson
+2026-11-25T20:05:48.612-0300	writing loja.pedidos to backup-2026-11-25/loja/pedidos.bson
+2026-11-25T20:05:48.616-0300	done dumping loja.usuarios (3 documents)
+2026-11-25T20:05:48.616-0300	done dumping loja.pedidos (2 documents)
+2026-11-25T20:05:48.623-0300	writing loja.produtos to backup-2026-11-25/loja/produtos.bson
+2026-11-25T20:05:48.627-0300	done dumping loja.produtos (3 documents)
+</pre>
+
+<p>Repare que cada coleção aparece <strong>duas vezes</strong> no log: uma linha <code>writing</code> (começando a escrever o arquivo) e uma linha <code>done</code> (terminou, com a contagem). As duas se misturam porque o <code>mongodump</code> copia várias coleções ao mesmo tempo — o padrão são quatro em paralelo (<code>--numParallelCollections</code>), cada uma numa linha de execução própria. A contagem entre parênteses é a conferência mais importante do log: <strong>3 documentos</strong> em <code>usuarios</code>, <strong>2</strong> em <code>pedidos</code>, <strong>3</strong> em <code>produtos</code>.</p>
+
+<p>Se o servidor for remoto, o <code>127.0.0.1</code> vira o endereço dele e a porta pode ser outra. O resto do comando não muda. E se o seu servidor exigir autenticação, a string fica <code>mongodb://ana:senha@127.0.0.1:27017/?authSource=admin</code> — nunca escreva a senha no histórico do terminal em máquina compartilhada; no nível 3 há o jeito certo.</p>
+
+<hr>
+
+<h2>3. O que ficou dentro da pasta</h2>
+
+<p>O <code>--out</code> não criou "um arquivo de backup": criou uma árvore de arquivos. Vale abrir e olhar, porque na hora do aperto é isso que você vai manipular.</p>
+
+<pre class="term">$ find backup-2026-11-25 -type f | sort
+backup-2026-11-25/loja/pedidos.bson
+backup-2026-11-25/loja/pedidos.metadata.json
+backup-2026-11-25/loja/prelude.json
+backup-2026-11-25/loja/produtos.bson
+backup-2026-11-25/loja/produtos.metadata.json
+backup-2026-11-25/loja/usuarios.bson
+backup-2026-11-25/loja/usuarios.metadata.json
+</pre>
+
+<p>Sete arquivos para três coleções. Entenda cada tipo:</p>
+
+<dl class="anatomy">
+  <dt>.bson</dt><dd>os <strong>documentos</strong>, no formato binário do servidor. É o arquivo grande, o que cresce com a coleção. Um <code>.bson</code> de 4 GB é normal em produção.</dd>
+  <dt>.metadata.json</dt><dd>os <strong>índices e a configuração</strong> da coleção, em JSON legível. Sem ele, o <code>mongorestore</code> recria os documentos mas não os índices — e as suas consultas ficam lentas para sempre.</dd>
+  <dt>prelude.json</dt><dd>duas linhas de <strong>identificação</strong>: a versão do servidor e a versão da ferramenta. Serve para o <code>mongorestore</code> saber com o que está lidando.</dd>
+</dl>
+
+<p>Os dois JSON são texto e dá para ler:</p>
+
+<pre class="term">$ cat backup-2026-11-25/loja/prelude.json
+{"ServerVersion":"8.0.4","ToolVersion":"100.12.0"}
+$ cat backup-2026-11-25/loja/usuarios.metadata.json
+{"indexes":[{"v":{"$numberInt":"2"},"key":{"_id":{"$numberInt":"1"}},"name":"_id_"}],"uuid":"eab5fa0776f84d108361ee7e07b4dd10","collectionName":"usuarios","type":"collection"}
+</pre>
+
+<p>O <code>prelude.json</code> diz que o backup saiu de um servidor 8.0.4 com a ferramenta 100.12.0. O <code>metadata.json</code> lista os índices: aqui só o <code>_id_</code>, o índice automático que toda coleção tem. Numa coleção com índice em <code>cidade</code>, ele apareceria nesta lista — e é isso que garante que o restore devolve a coleção <em>do mesmo jeito</em>, inclusive na velocidade das consultas.</p>
+
+<p>E o <code>.bson</code>? Esse é binário, mas existe uma ferramenta para espiar o conteúdo: o <code>bsondump</code>, que lê o arquivo e imprime um documento JSON por linha.</p>
+
+<pre class="term">$ bsondump backup-2026-11-25/loja/usuarios.bson
+{"_id":{"$numberInt":"1"},"nome":"Ana","idade":{"$numberInt":"28"},"cidade":"São Paulo","tags":["dev","leitura"],"vip":true}
+{"_id":{"$numberInt":"2"},"nome":"Bruno","idade":{"$numberInt":"34"},"cidade":"Rio de Janeiro","tags":["dev","musica"]}
+{"_id":{"$numberInt":"3"},"nome":"Carla","idade":{"$numberInt":"25"},"cidade":"São Paulo","tags":["design"]}
+2026-11-25T20:11:16.211-0300	3 objects found
+</pre>
+
+<p>Olhe o <code>{"$numberInt":"28"}</code>. O <code>bsondump</code> escreve em <strong>Extended JSON</strong>, aquele mesmo formato da aula de export: ele precisa dizer que 28 é um inteiro de 32 bits, não a letra "2" seguida de "8". É a prova de que o BSON guardou o <strong>tipo</strong> — a informação que o CSV joga fora. A última linha, <code>3 objects found</code>, confirma a contagem.</p>
+
+<div class="trymongosh" data-goal="cmd:countDocuments\(\{\s*status out:1">
+<p class="try-task"><strong>Missão:</strong> o backup de hoje existe porque há pedido para faturar. Conte só os pedidos com <code>status</code> igual a <code>pendente</code> (o código abaixo conta todos) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.pedidos.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.pedidos.countDocuments({ status: "pendente" })</pre>
+</div>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Arquivo</th><th>Tamanho neste exemplo</th><th>Dá para ler?</th></tr>
+<tr><td><code>usuarios.bson</code></td><td>298 bytes</td><td>só com <code>bsondump</code></td></tr>
+<tr><td><code>usuarios.metadata.json</code></td><td>4 KB (bloco de disco)</td><td>sim, texto</td></tr>
+<tr><td><code>prelude.json</code></td><td>4 KB (bloco de disco)</td><td>sim, texto</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>4. <code>--gzip</code> e <code>--archive</code>: para caber e para levar</h2>
+
+<p>Backup ocupa espaço, e espaço é dinheiro. Duas opções resolvem os dois problemas práticos: <strong>comprimir</strong> e <strong>juntar num arquivo só</strong>.</p>
+
+<pre class="file" data-file="terminal">mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --gzip --out=backup-gz
+
+mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --gzip --archive=loja-2026-11-25.archive</pre>
+
+<dl class="anatomy">
+  <dt>--gzip</dt><dd><strong>comprime</strong> cada arquivo enquanto escreve. Os nomes ganham <code>.gz</code> no fim. O custo é CPU: o servidor gasta tempo comprimindo, e o backup demora mais. Em coleção pequena a diferença é nula; em 50 GB ela aparece.</dd>
+  <dt>--archive=arquivo</dt><dd>junta tudo num <strong>arquivo único</strong> em vez de uma pasta. Ótimo para copiar para outra máquina com <code>scp</code> ou subir para a nuvem. Pode ser combinado com <code>--gzip</code>, que é o uso mais comum.</dd>
+  <dt>--archive</dt><dd>sozinho, sem valor, escreve o arquivo na <strong>saída padrão</strong> — é o que permite <code>mongodump --archive | mongorestore --archive</code>, uma cópia direta de servidor para servidor sem passar pelo disco.</dd>
+</dl>
+
+<pre class="term">$ mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --gzip --out=backup-gz
+2026-11-25T20:05:57.217-0300	writing loja.pedidos to backup-gz/loja/pedidos.bson.gz
+2026-11-25T20:05:57.218-0300	writing loja.produtos to backup-gz/loja/produtos.bson.gz
+2026-11-25T20:05:57.219-0300	writing loja.usuarios to backup-gz/loja/usuarios.bson.gz
+2026-11-25T20:05:57.220-0300	done dumping loja.produtos (3 documents)
+2026-11-25T20:05:57.222-0300	done dumping loja.usuarios (3 documents)
+2026-11-25T20:05:57.223-0300	done dumping loja.pedidos (2 documents)
+$ ls -l backup-2026-11-25/loja/usuarios.bson backup-gz/loja/usuarios.bson.gz
+-rw-rw-r-- 1 ana ana 298 Nov 25 20:05 backup-2026-11-25/loja/usuarios.bson
+-rw-rw-r-- 1 ana ana 187 Nov 25 20:05 backup-gz/loja/usuarios.bson.gz
+</pre>
+
+<p>298 bytes viraram 187. Economia de 37% — modesta, porque o arquivo é minúsculo e o cabeçalho do gzip pesa. Em coleções grandes a economia típica fica entre 60% e 90%, dependendo de quanto texto repetido existe nos documentos.</p>
+
+<p>Agora o arquivo único:</p>
+
+<pre class="term">$ mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --gzip --archive=loja-2026-11-25.archive
+2026-11-25T20:05:57.278-0300	writing loja.produtos to archive 'loja-2026-11-25.archive'
+2026-11-25T20:05:57.283-0300	writing loja.usuarios to archive 'loja-2026-11-25.archive'
+2026-11-25T20:05:57.283-0300	writing loja.pedidos to archive 'loja-2026-11-25.archive'
+2026-11-25T20:05:57.311-0300	done dumping loja.usuarios (3 documents)
+2026-11-25T20:05:57.312-0300	done dumping loja.pedidos (2 documents)
+2026-11-25T20:05:57.313-0300	done dumping loja.produtos (3 documents)
+$ ls -l loja-2026-11-25.archive
+-rw-rw-r-- 1 ana ana 778 Nov 25 20:05 loja-2026-11-25.archive
+</pre>
+
+<p>Note a diferença no texto do log: em vez de <code>to backup-gz/loja/usuarios.bson.gz</code>, ele diz <code>to archive 'loja-2026-11-25.archive'</code>. É o mesmo conteúdo, num pacote só. E repare no tamanho: 778 bytes para as três coleções, contra 298+237+166 = 701 bytes de <code>.bson</code> mais os metadados. O <code>--archive</code> não é mágica: ele junta e comprime, e o gzip só compensa quando há repetição.</p>
+
+<div class="note">
+<strong>O custo do arquivo único</strong>
+<p>Um <code>.archive</code> não dá para inspecionar com <code>find</code> nem com <code>bsondump</code> direto: para ver o que tem dentro você precisa restaurar em algum lugar. Já a pasta com <code>.bson</code> permite espiar uma coleção com <code>bsondump</code> e restaurar só um arquivo. Escolha a pasta quando estiver investigando; escolha o <code>--archive</code> quando estiver transportando.</p>
+</div>
+
+<hr>
+
+<h2>5. Backups menores: uma coleção, um filtro, uma exclusão</h2>
+
+<p>Nem sempre o banco inteiro precisa ir. Se o problema é a coleção de <code>usuarios</code>, copie só ela. Três opções fazem esse recorte:</p>
+
+<pre class="file" data-file="terminal">mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --collection=usuarios --out=bkp
+
+mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --collection=usuarios --query='{"cidade":"São Paulo"}' --out=bkq
+
+mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --excludeCollection=pedidos --out=bk-excl</pre>
+
+<dl class="anatomy">
+  <dt>--collection=usuarios</dt><dd>copia <strong>uma coleção</strong> só. A pasta de saída fica com os arquivos dela e mais nada. Útil antes de uma migração de dados que mexe em uma coleção específica.</dd>
+  <dt>--query='{…}'</dt><dd>copia só os <strong>documentos que casam</strong> com o filtro, no mesmo formato JSON do <code>find()</code>. Atenção: o <code>.metadata.json</code> continua sendo gerado, então os índices vão junto mesmo que os documentos sejam poucos.</dd>
+  <dt>--excludeCollection=nome</dt><dd>copia o banco <strong>menos</strong> aquela coleção. Pode repetir a opção para excluir várias. Perfeito para deixar de fora uma coleção de log gigante.</dd>
+</dl>
+
+<pre class="term">$ mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --collection=usuarios --query='{"cidade":"São Paulo"}' --out=bkq
+2026-11-25T20:05:57.457-0300	writing loja.usuarios to bkq/loja/usuarios.bson
+2026-11-25T20:05:57.458-0300	done dumping loja.usuarios (2 documents)
+$ mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --excludeCollection=pedidos --out=bk-excl
+2026-11-25T20:11:27.559-0300	writing loja.usuarios to bk-excl/loja/usuarios.bson
+2026-11-25T20:11:27.562-0300	done dumping loja.usuarios (3 documents)
+2026-11-25T20:11:27.562-0300	writing loja.produtos to bk-excl/loja/produtos.bson
+2026-11-25T20:11:27.563-0300	done dumping loja.produtos (3 documents)
+$ find bk-excl -type f | sort
+bk-excl/loja/prelude.json
+bk-excl/loja/produtos.bson
+bk-excl/loja/produtos.metadata.json
+bk-excl/loja/usuarios.bson
+bk-excl/loja/usuarios.metadata.json
+</pre>
+
+<p>No primeiro comando, dois documentos: a Ana e a Carla, as duas de São Paulo. O Bruno ficou fora do backup <em>e não existe em lugar nenhum</em> — um backup parcial é um backup parcial. No segundo, a coleção <code>pedidos</code> sumiu da lista de arquivos: os pedidos não foram copiados.</p>
+
+<p>O custo do recorte é o de sempre: você ganha espaço e tempo, perde a possibilidade de restaurar o todo. Um backup parcial serve para um problema específico ("volta só os usuários"), não para o desastre geral ("o servidor morreu").</p>
+
+<div class="trymongosh" data-goal="outre:\[ 'pedidos', 'produtos', 'usuarios' \]">
+<p class="try-task"><strong>Missão:</strong> antes de rodar o backup, a Ana anota <em>quais coleções</em> o banco tem, para conferir depois do restore. O código abaixo conta os usuários: troque por um comando que liste os <strong>nomes</strong> das coleções e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.usuarios.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.getCollectionNames()</pre>
+</div>
+
+<hr>
+
+<h2>6. Consistência: o <code>--oplog</code> e o replica set</h2>
+
+<p>Imagine copiar uma gaveta enquanto alguém tira e põe fichas. Você copia a ficha da Ana, alguém apaga a ficha do Bruno, você copia a ficha da Carla — o resultado é uma foto com buraco no meio. O mesmo acontece com o banco: entre o começo e o fim de uma coleção grande, <strong>escritas acontecem</strong>.</p>
+
+<p>Para servidores que rodam em <em>replica set</em> (um grupo de servidores que mantém a mesma cópia dos dados, aula <a href="replica-set.html">Replica Set</a>), o <code>mongodump</code> tem uma solução: copiar também o <strong>oplog</strong>, o diário de bordo de todas as escritas. A opção é <code>--oplog</code>, e ela só pode ser usada em um dump do servidor <strong>inteiro</strong>.</p>
+
+<pre class="file" data-file="terminal">mongodump --uri="mongodb://127.0.0.1:27017" --oplog --out=bk-oplog</pre>
+
+<dl class="anatomy">
+  <dt>--oplog</dt><dd>guarda um arquivo extra, o <code>oplog.bson</code>, com as operações que aconteceram durante o dump. O <code>mongorestore --oplogReplay</code> reaplica essas operações, e o resultado fica <strong>consistente</strong> (como se todas as escritas tivessem acontecido antes ou depois da cópia).</dd>
+  <dt>sem --db</dt><dd>obrigatório: o <code>--oplog</code> exige que <strong>todos</strong> os bancos sejam copiados, porque o diário é do servidor inteiro. Com <code>--db</code>, o comando recusa — e você vê o erro real na seção 8.</dd>
+</dl>
+
+<pre class="term">$ mongodump --uri="mongodb://127.0.0.1:27017" --oplog --out=bk-oplog
+2026-11-25T20:11:27.452-0300	writing loja.usuarios to bk-oplog/loja/usuarios.bson
+2026-11-25T20:11:27.452-0300	writing loja.pedidos to bk-oplog/loja/pedidos.bson
+2026-11-25T20:11:27.453-0300	writing loja.produtos to bk-oplog/loja/produtos.bson
+2026-11-25T20:11:27.455-0300	done dumping loja.usuarios (3 documents)
+2026-11-25T20:11:27.456-0300	done dumping loja.pedidos (2 documents)
+2026-11-25T20:11:27.459-0300	done dumping loja.produtos (3 documents)
+2026-11-25T20:11:27.462-0300	writing captured oplog to
+2026-11-25T20:11:27.463-0300		dumped 1 oplog entry
+$ find bk-oplog -maxdepth 1 -type f | sort
+bk-oplog/oplog.bson
+bk-oplog/prelude.json
+</pre>
+
+<p>O arquivo <code>oplog.bson</code> ficou na <strong>raiz</strong> da pasta (não dentro de <code>loja/</code>), porque ele é do servidor, não de um banco. E note a linha <code>dumped 1 oplog entry</code>: uma única operação foi registrada durante esta cópia — a lojinha da Ana tem pouca escrita, e o dump foi rápido. Num servidor movimentado, esse número seria grande.</p>
+
+<p>O custo do <code>--oplog</code> é esse: ele obriga a copiar o servidor inteiro (inclusive bancos internos como <code>admin</code>) e exige replica set. Se o seu MongoDB roda sozinho, sem replica set, o <code>--oplog</code> não está disponível — e a recomendação honesta é rodar o backup numa janela de pouca escrita ou configurar um replica set (que, aliás, é pré-requisito para transações, aula <a href="transacoes.html">Transações</a>).</p>
+
+<hr>
+
+<h2>7. O dump do servidor inteiro</h2>
+
+<p>Sem <code>--db</code>, o <code>mongodump</code> copia todos os bancos. É o que você roda num servidor com vários sistemas: um comando, tudo dentro.</p>
+
+<pre class="term">$ mongodump --uri="mongodb://127.0.0.1:27017" --out=bk-tudo
+2026-11-25T20:11:16.334-0300	writing admin.system.version to bk-tudo/admin/system.version.bson
+2026-11-25T20:11:16.340-0300	done dumping admin.system.version (1 document)
+2026-11-25T20:11:16.344-0300	writing loja.usuarios to bk-tudo/loja/usuarios.bson
+2026-11-25T20:11:16.346-0300	writing loja.pedidos to bk-tudo/loja/pedidos.bson
+2026-11-25T20:11:16.348-0300	writing loja.produtos to bk-tudo/loja/produtos.bson
+2026-11-25T20:11:16.351-0300	done dumping loja.usuarios (3 documents)
+2026-11-25T20:11:16.354-0300	done dumping loja.pedidos (2 documents)
+2026-11-25T20:11:16.354-0300	done dumping loja.produtos (3 documents)
+$ find bk-tudo -maxdepth 2 -type d | sort
+bk-tudo
+bk-tudo/admin
+bk-tudo/loja
+</pre>
+
+<p>Apareceu uma pasta <code>admin</code> com o arquivo <code>system.version</code>: é o banco de controle do servidor, onde ficam a versão dos dados e algumas configurações. Copiar isso é normal e desejável num backup completo. As coleções internas de <code>config</code> e <code>local</code> não entram por padrão — e não devem entrar num backup de dados de aplicação.</p>
+
+<div class="note">
+<strong>Espaço em disco: a conta que ninguém faz</strong>
+<p>Um dump costuma ocupar de 30% a 120% do tamanho dos dados no servidor, dependendo da compressão e de quanto espaço vazio existe. Se o banco tem 20 GB, reserve 30 GB livres para o backup. E lembre-se: backup no mesmo disco do banco <strong>não é backup</strong> — se o disco morrer, morrem os dois.</p>
+</div>
+
+<hr>
+
+<h2>8. Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Erro 1 — <code>--oplog</code> junto com <code>--db</code></strong>
+<p>Você quer o diário de escritas, mas só de um banco. O programa recusa antes de copiar qualquer coisa:</p>
+<pre class="file" data-file="terminal">mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --oplog --out=backup-oplog</pre>
+<pre class="out">2026-11-25T20:11:16.226-0300	Failed: bad option: --oplog mode only supported on full dumps</pre>
+<p>"bad option" = "opção inválida"; "--oplog mode only supported on full dumps" = "o modo <code>--oplog</code> só é suportado em dumps completos". O diário de escritas é do servidor inteiro; não faz sentido recortar por banco. Conserto: tirar o <code>--db</code> (e aceitar copiar tudo) ou tirar o <code>--oplog</code> (e aceitar um backup sem consistência garantida).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — a porta errada (e os 30 segundos de silêncio)</strong>
+<p>Um <code>2</code> trocado por <code>0</code> na porta, e o programa fica parado meio minuto antes de desistir:</p>
+<pre class="file" data-file="terminal">mongodump --uri="mongodb://127.0.0.1:27020" --db=loja --out=bke</pre>
+<pre class="out">2026-11-25T20:08:10.426-0300	Failed: can't create session: failed to connect to mongodb://127.0.0.1:27020: server selection error: server selection timeout, current topology: { Type: Single, Servers: [{ Addr: 127.0.0.1:27020, Type: Unknown, Last error: dial tcp 127.0.0.1:27020: connect: connection refused }, ] }</pre>
+<p>Traduzindo por partes: "can't create session" = não consegui abrir sessão; "server selection error" = não achei nenhum servidor para conversar; "connection refused" = a máquina respondeu, mas ninguém está escutando naquela porta. O tempo de espera vem do <code>server selection timeout</code>, padrão de 30 segundos — o motor tenta de novo várias vezes antes de desistir. Se o seu comando "travou", provavelmente é isto: o servidor não está no ar ou o endereço está errado. Confira com <code>mongosh --port 27017</code> antes de culpar o backup.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — a opção que não existe nesta versão</strong>
+<p>Você leu num blog que dá para simular o backup com <code>--dryRun</code>. Nesta versão da ferramenta, não dá:</p>
+<pre class="file" data-file="terminal">mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --dryRun --out=bkd</pre>
+<pre class="out">2026-11-25T20:11:57.526-0300	error parsing command line options: unknown option "dryRun"
+2026-11-25T20:11:57.526-0300	try 'mongodump --help' for more information</pre>
+<p>"unknown option" = "opção desconhecida": o programa nem começou a copiar, ele parou na leitura dos argumentos. O conselho está na segunda linha: <code>mongodump --help</code>. Comandos de ferramenta mudam de versão para versão mais do que o próprio MongoDB — na dúvida, o <code>--help</code> da sua instalação é a única fonte confiável.</p>
+</div>
+
+<div class="note">
+<strong>E quando não dá erro nenhum?</strong>
+<p><code>mongodump --db=naoexiste</code> termina <strong>sem imprimir nada</strong> e <strong>sem criar a pasta</strong>. Não é bug: não havia o que copiar. Se um backup seu terminou "rápido demais", confira o nome do banco e olhe se a pasta foi criada com arquivos dentro.</p>
+</div>
+
+<hr>
+
+<h2>9. Backup que serve: quando, onde e quantas vezes</h2>
+
+<p>Ter o comando decorado não resolve o problema da Ana. O que resolve é uma rotina. Três perguntas organizam qualquer plano de backup:</p>
+
+<ul>
+  <li><strong>De quanto em quanto tempo?</strong> Depende de quanto dado você aceita perder. Uma loja que fecha um pedido por minuto não pode fazer backup só no domingo. O intervalo do backup é o tamanho do buraco que você aceita no dado.</li>
+  <li><strong>Onde?</strong> Nunca no mesmo disco do banco. O mínimo sério: uma cópia local (rápida de restaurar) e uma fora da máquina (que sobrevive à máquina morrer). A regra informal do mercado é <strong>3-2-1</strong>: três cópias, em dois tipos de mídia, uma fora do site.</li>
+  <li><strong>Já testou restaurar?</strong> Um backup nunca restaurado é uma esperança, não um backup. A aula <a href="mongorestore.html">mongorestore</a> mostra o teste — e ele deve ser feito <em>antes</em> de precisar.</li>
+</ul>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estratégia</th><th>Bom</th><th>Ruim</th></tr>
+<tr><td><code>mongodump</code> diário num disco externo</td><td>simples, barato, restaurável</td><td>manual; esquece; não cobre o dia inteiro</td></tr>
+<tr><td><code>mongodump</code> com <code>--archive --gzip</code> enviado para a nuvem</td><td>sobrevive à máquina morrer</td><td>depende de rede e de espaço na nuvem</td></tr>
+<tr><td>Snapshot do disco da VPS</td><td>rápido de restaurar</td><td>exige parar/coordenar; caro; pode incluir lixo</td></tr>
+<tr><td>Backup gerenciado (Atlas)</td><td>automático, com restauração pontual</td><td>depende do plano e do provedor</td></tr>
+<tr><td>Copiar a pasta <code>data/</code> do <code>mongod</code></td><td>parece fácil</td><td><strong>não faça</strong>: com o servidor rodando, a cópia sai inconsistente</td></tr>
+</table>
+</div>
+
+<p>Sobre o custo no servidor: o <code>mongodump</code> lê os dados como uma consulta. Ele não bloqueia as escritas, mas compete por disco e por CPU. Num servidor pequeno (2 núcleos), um dump grande deixa as consultas da loja mais lentas enquanto roda. Rodar de madrugada é o hábito mais comum — e o mais sensato.</p>
+
+<div class="trymongosh" data-goal="out:8">
+<p class="try-task"><strong>Missão:</strong> o caderno da Ana diz que o banco tem 8 documentos no total (3 usuários, 3 produtos, 2 pedidos). O código abaixo conta só os usuários: some as <strong>três</strong> coleções e clique em Rodar. É esse número que o restore tem de devolver.</p>
+<pre class="script" data-file="mongosh">db.usuarios.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.usuarios.countDocuments() + db.produtos.countDocuments() + db.pedidos.countDocuments()</pre>
+</div>
+
+<hr>
+
+<h2>10. Formas diferentes de copiar o banco</h2>
+
+<p>O <code>mongodump</code> não é o único jeito de tirar uma cópia, mas é o único que combina simplicidade com fidelidade. Vale conhecer os vizinhos para escolher com consciência.</p>
+
+<pre class="file" data-file="formas.sh"># 1) pasta com um .bson por coleção (o desta aula)
+mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --out=backup-2026-11-25
+
+# 2) um arquivo só, comprimido (para levar para fora)
+mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --gzip --archive=loja-2026-11-25.archive
+
+# 3) copiar direto de um servidor para outro, sem passar pelo disco
+mongodump --uri="mongodb://127.0.0.1:27017" --archive --gzip | mongorestore --uri="mongodb://127.0.0.1:27018" --archive --gzip
+
+# 4) só os documentos, em texto (não é backup)
+mongoexport --uri="mongodb://127.0.0.1:27017/loja" --collection=produtos --out=produtos.json</pre>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Você quer</th><th>Use</th></tr>
+<tr><td>backup diário restaurável</td><td><code>mongodump --out</code></td></tr>
+<tr><td>mandar para outra máquina ou nuvem</td><td><code>mongodump --gzip --archive</code></td></tr>
+<tr><td>copiar produção para o ambiente de teste</td><td><code>mongodump --archive | mongorestore --archive --nsFrom/--nsTo</code></td></tr>
+<tr><td>entregar dados para uma pessoa</td><td><code>mongoexport</code> (aula <a href="import-export.html">mongoimport e mongoexport</a>)</td></tr>
+<tr><td>salvar uma coleção antes de mexer nela</td><td><code>mongodump --collection</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>11. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Opção</th><th>O que faz</th></tr>
+<tr><td><code>--uri="mongodb://…"</code></td><td>servidor de origem (com usuário/senha, se houver)</td></tr>
+<tr><td><code>--db=nome</code></td><td>copia só esse banco; sem ela, copia todos</td></tr>
+<tr><td><code>--collection=nome</code></td><td>copia só essa coleção</td></tr>
+<tr><td><code>--query='{…}'</code></td><td>copia só os documentos que casam com o filtro</td></tr>
+<tr><td><code>--excludeCollection=nome</code></td><td>deixa essa coleção de fora (pode repetir)</td></tr>
+<tr><td><code>--out=pasta</code></td><td>grava a árvore de arquivos na pasta</td></tr>
+<tr><td><code>--gzip</code></td><td>comprime cada arquivo (<code>.gz</code>)</td></tr>
+<tr><td><code>--archive=arquivo</code></td><td>junta tudo num arquivo único (sem valor: vai para a saída padrão)</td></tr>
+<tr><td><code>--oplog</code></td><td>copia o diário de escritas (exige replica set e dump completo)</td></tr>
+<tr><td><code>--numParallelCollections=N</code></td><td>quantas coleções copiar ao mesmo tempo (padrão 4)</td></tr>
+<tr><td><code>--quiet</code></td><td>esconde o log; só o silêncio e o código de saída</td></tr>
+<tr><td><code>--help</code></td><td>a lista de opções da <em>sua</em> versão</td></tr>
+<tr><td><code>bsondump arquivo.bson</code></td><td>imprime o conteúdo de um <code>.bson</code> em JSON</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="3"><p class="mc-q">1. Qual é a diferença central entre <code>mongodump</code> e <code>mongoexport</code>?</p><label><input type="radio" name="q1"> o <code>mongodump</code> é mais lento e grava texto</label><label><input type="radio" name="q1"> os dois fazem a mesma coisa, só mudam o nome</label><label><input type="radio" name="q1"> o <code>mongodump</code> grava BSON com índices; o <code>mongoexport</code> grava texto sem índices</label><label><input type="radio" name="q1"> o <code>mongoexport</code> só funciona em replica set</label></div>
+
+<div class="mc" data-answer="2"><p class="mc-q">2. Para que serve o arquivo <code>usuarios.metadata.json</code> dentro da pasta do dump?</p><label><input type="radio" name="q2"> guardar uma cópia dos documentos em texto</label><label><input type="radio" name="q2"> registrar os índices e a configuração da coleção</label><label><input type="radio" name="q2"> dizer a senha do banco</label><label><input type="radio" name="q2"> comprimir os dados</label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. O que o <code>--oplog</code> exige?</p><label><input type="radio" name="q3"> replica set e dump do servidor inteiro (sem <code>--db</code>)</label><label><input type="radio" name="q3"> um banco só e <code>--collection</code></label><label><input type="radio" name="q3"> que o servidor esteja desligado</label><label><input type="radio" name="q3"> nada, é o comportamento padrão</label></div>
+
+<div class="exercise"><h2>Complete o comando</h2><div class="ex-code">mongodump --uri="mongodb://127.0.0.1:27017" --db=loja --<input data-answer="gzip"> --archive=loja-2026-11-25.archive</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>mongodump</code> copia os documentos em <strong>BSON</strong> e leva os índices; é a ferramenta de backup, não de entrega de dados.</li>
+  <li>O comando mínimo é <code>mongodump --uri=… --db=loja --out=pasta</code>; a pasta ganha uma subpasta por banco.</li>
+  <li>Cada coleção vira um <code>.bson</code> (documentos) e um <code>.metadata.json</code> (índices); <code>prelude.json</code> registra as versões.</li>
+  <li><code>bsondump</code> mostra o conteúdo de um <code>.bson</code> em Extended JSON, com os tipos preservados.</li>
+  <li><code>--gzip</code> comprime e <code>--archive</code> junta tudo num arquivo único — bom para transportar, ruim para inspecionar.</li>
+  <li><code>--collection</code>, <code>--query</code> e <code>--excludeCollection</code> reduzem o backup; backup parcial só resolve problema parcial.</li>
+  <li><code>--oplog</code> garante consistência em replica set, mas exige dump completo — e recusa <code>--db</code>.</li>
+  <li>Backup no mesmo disco do banco não conta; teste o restore antes de precisar dele.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MongoDB $sort, $limit e $skip — ordenar e cortar a lista | Guia MongoDB</title>
-<meta name="description" content="Os estágios $sort, $limit e $skip do pipeline de agregação explicados do zero: ordem crescente e decrescente, vários campos, top 10, paginação, a ordem que muda o resultado e o erro real de memória.">
+<meta name="description" content="Os estágios $sort, $limit e $skip do pipeline: ordem crescente e decrescente, top 10, paginação, a ordem que muda o resultado e o erro real de memória.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="assets/style.css">
 <script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
@@ -306,4 +306,339 @@ loja></pre>
 
 <p>Três produtos, <code>$skip: 5</code> — sobra nada. Se a sua tela ficou em branco, antes de achar que perdeu os dados confira a contagem com <code>countDocuments()</code> (aula <a href="count.html">countDocuments()</a>) e veja quantos documentos o seu filtro realmente pegou.</p>
 
-<p>Sobre o custo: o <code>$skip</code> é <strong>mais caro</strong> do que parece, porque o MongoDB precisa produzir e descartar os documentos pulados. Pular 10 é nada; pular 100.000 faz o servidor caminhar por 100.000 documentos para jogar todos fora. Em listas grandes, o jeito profissional de paginar não é <code>$skip</code> alto, e sim "me dá os próximos depois deste preço/
+<p>Sobre o custo: o <code>$skip</code> é <strong>mais caro</strong> do que parece, porque o MongoDB precisa produzir e descartar os documentos pulados. Pular 10 é nada; pular 100.000 faz o servidor caminhar por 100.000 documentos para jogar todos fora. Em listas grandes, o jeito profissional de paginar não é <code>$skip</code> alto, e sim "me dá os próximos depois deste preço" — ou seja, filtrar pelo último valor que o cliente já viu, usando um índice. Voltamos nisso na seção 8.</p>
+<hr>
+
+<h2>7. A ordem dos estágios muda a resposta</h2>
+
+<p>Esta é a seção que separa quem decorou de quem entendeu. Os mesmos dois estágios, com os mesmos valores, escritos em ordem diferente, devolvem documentos diferentes. Abaixo, os dois pipelines lado a lado. O primeiro ordena e depois corta — "os dois mais baratos". O segundo corta e depois ordena — "ordene os dois primeiros que aparecerem".</p>
+
+<pre class="file" data-file="ordem-importa.js">// 1) os dois mais baratos de todos
+db.produtos.aggregate([
+  { $sort: { preco: 1 } },
+  { $limit: 2 }
+])
+
+// 2) os dois primeiros da coleção, em ordem de preço
+db.produtos.aggregate([
+  { $limit: 2 },
+  { $sort: { preco: 1 } }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $sort: { preco: 1 } }, { $limit: 2 }])
+[
+  {
+    _id: 3,
+    nome: 'Adesivo',
+    preco: 5,
+    estoque: 100,
+    categoria: 'casa'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  }
+]</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $limit: 2 }, { $sort: { preco: 1 } }])
+[
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  },
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  }
+]</pre>
+
+<p>Olhe com calma: no primeiro, apareceu o Adesivo (5), que é o mais barato da loja. No segundo, o Adesivo <strong>nem está</strong> na lista — o <code>$limit: 2</code> pegou Camiseta e Caneca (os dois primeiros cadastrados) e o <code>$sort</code> só os colocou em ordem. Nenhum dos dois está "errado": são perguntas diferentes. A pergunta "quais são os dois mais baratos?" exige ordenar tudo antes de cortar. A pergunta "destes dois aqui, qual vem primeiro?" é a segunda.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Ordem escrita</th><th>O que o MongoDB faz</th><th>Serve para</th></tr>
+<tr><td><code>$sort</code> → <code>$limit</code></td><td>ordena todos, entrega os N primeiros</td><td>top N de verdade: "os 10 mais caros"</td></tr>
+<tr><td><code>$limit</code> → <code>$sort</code></td><td>pega N quaisquer, ordena só esses N</td><td>quase nunca; serve só se o N já vier filtrado por outra razão</td></tr>
+<tr><td><code>$skip</code> → <code>$limit</code></td><td>descarta N, entrega os M seguintes</td><td>paginação: página 2, página 3…</td></tr>
+<tr><td><code>$limit</code> → <code>$skip</code></td><td>entrega N, o <code>$skip</code> come o começo desses N</td><td>raro; normalmente é sinal de pipeline montado ao contrário</td></tr>
+</table>
+</div>
+
+<p>A regra prática: escreva o pipeline <strong>na ordem da pergunta</strong>. "Dos produtos da categoria casa, os dois mais caros" vira <code>$match</code> (casa), <code>$sort</code> (caro primeiro), <code>$limit</code> (dois). Filtro, ordem, corte. Nessa sequência o trabalho também é menor: o filtro reduz a lista, a ordenação ordena menos, o corte corta o que sobrou.</p>
+
+<hr>
+
+<h2>8. Paginando a vitrine com <code>$skip</code> + <code>$limit</code></h2>
+
+<p>Página 1 mostra os documentos 1 a 10; página 2 mostra do 11 ao 20; página 3, do 21 ao 30. Com <code>$skip</code> e <code>$limit</code> isso vira uma conta simples: pule <code>(página - 1) × tamanho</code> e limite ao <code>tamanho</code>. Com três produtos e duas linhas por página, a segunda página é pular 2 e limitar 2 — mas como só existem três, sobra um documento. Para o exemplo ficar visível, uso uma linha por página:</p>
+
+<pre class="file" data-file="pagina-2.js">db.produtos.aggregate([
+  { $sort: { preco: 1 } },
+  { $skip: 1 },
+  { $limit: 1 }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $sort: { preco: 1 } }, { $skip: 1 }, { $limit: 1 }])
+[
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>Um documento: a Caneca, que é o segundo mais barato — exatamente a "página 2" de uma lista de um por página. Sempre que paginar, <strong>o <code>$sort</code> vem primeiro e precisa ser determinístico</strong>. Se dois documentos empatarem no campo da ordenação e não houver um segundo critério, a página 2 pode repetir um item que já apareceu na página 1 e esquecer outro. É por isso que paginação séria ordena por algo único, como <code>{ preco: 1, _id: 1 }</code>.</p>
+
+<p>Agora a segunda página com duas linhas por página, para ver dois documentos de uma vez:</p>
+
+<pre class="file" data-file="pagina-2b.js">db.produtos.aggregate([
+  { $sort: { preco: 1 } },
+  { $skip: 1 },
+  { $limit: 2 }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $sort: { preco: 1 } }, { $skip: 1 }, { $limit: 2 }])
+[
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  },
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  }
+]</pre>
+
+<div class="trymongosh" data-goal="outre:\[\s*\{\s*_id: 2,[\s\S]*_id: 1, semerro">
+<p class="try-task"><strong>Missão:</strong> o código abaixo pega os <strong>dois mais baratos</strong>. Faça ele devolver a <strong>segunda e a terceira posições</strong> da lista ordenada por preço (ou seja, pule o Adesivo e mostre Caneca e Camiseta) e clique em Rodar.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([{ $sort: { preco: 1 } }, { $limit: 2 }])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([{ $sort: { preco: 1 } }, { $skip: 1 }, { $limit: 2 }])</pre>
+</div>
+
+<p>A conta que você vai repetir em toda tela de listagem: <code>$skip: (pagina - 1) * porPagina</code> e <code>$limit: porPagina</code>. Página 1 vira <code>$skip: 0</code>, página 2 vira <code>$skip: 10</code> com <code>$limit: 10</code>, e assim por diante. Guarde o custo na cabeça: o <code>$skip</code> grande é lento porque <strong>produz e descarta</strong>. Numa coleção de 1 milhão de documentos, a página 10.000 teria que gerar 100 mil documentos para jogar 99.990 fora. A alternativa usada em produção é a "paginação por cursor": em vez de pular, você pede "os próximos depois do último preço que eu vi", com um filtro <code>{ preco: { $gt: ultimoPreco } }</code> — e aí um índice resolve rápido.</p>
+
+<hr>
+
+<h2>9. <code>$sort</code> + <code>$limit</code>: o par que responde "os 10 melhores"</h2>
+
+<p>Juntos, esses dois respondem à pergunta mais frequente de qualquer painel: "qual é o top N?". Ordenar decrescente e cortar em N é a receita do mais caro, do mais vendido, do mais recente. E o MongoDB é esperto com esse par: quando o <code>$limit</code> vem logo depois do <code>$sort</code>, ele não precisa guardar todos os documentos na memória — mantém apenas os N melhores e vai descartando o resto.</p>
+
+<pre class="file" data-file="top2.js">db.produtos.aggregate([
+  { $sort: { preco: -1 } },
+  { $limit: 2 }
+])</pre>
+
+<pre class="term">loja> db.produtos.aggregate([{ $sort: { preco: -1 } }, { $limit: 2 }])
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>Esse par também funciona depois de um <code>$group</code> — e aí ele ordena <strong>totais calculados</strong>, não campos gravados. A pergunta "quem gastou mais?" não está em nenhum documento: precisa ser montada a partir dos itens do pedido:</p>
+
+<pre class="file" data-file="ranking.js">db.pedidos.aggregate([
+  { $unwind: "$itens" },
+  { $group: { _id: "$cliente", total: { $sum: { $multiply: [ "$itens.qtd", "$itens.preco" ] } } } },
+  { $sort: { total: -1 } }
+])</pre>
+
+<pre class="term">loja> db.pedidos.aggregate([
+...   { $unwind: "$itens" },
+...   { $group: { _id: "$cliente", total: { $sum: { $multiply: [ "$itens.qtd", "$itens.preco" ] } } } },
+...   { $sort: { total: -1 } }
+... ])
+[ { _id: 'Bruno', total: 59.8 }, { _id: 'Ana', total: 49.9 } ]</pre>
+
+<p>O <code>$sort</code> aqui ordena um campo, <code>total</code>, que <strong>não existe na coleção</strong>: ele foi criado pelo <code>$group</code> e vive só durante o pipeline. Isso é normal e é uma das belezas da agregação — cada estágio entrega um documento possivelmente diferente do original. O custo também muda: esse <code>$sort</code> ordena o resultado do agrupamento, que já é pequeno; numa coleção grande, o caro é o <code>$group</code>, não a ordenação.</p>
+
+<div class="note">
+<strong>O <code>$sort</code> precisa de memória — e de um índice</strong>
+<p>Sem índice, ordenar é trabalho de força: o servidor lê os documentos, compara e monta a lista na memória. Com um <strong>índice</strong> no campo da ordenação, e <code>$sort</code> como primeiro estágio, o MongoDB já lê na ordem certa e não ordena nada. O preço do índice: ele ocupa espaço em disco e deixa as inserções e atualizações um pouco mais lentas, porque cada escrita precisa atualizar também o índice. Falamos disso nas aulas de índice; aqui basta saber que <code>$sort</code> e índice são melhores amigos.</p>
+</div>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>As três mensagens abaixo foram copiadas de um <code>mongosh</code> 2.5.6 conversando com um MongoDB 8.0.4 de verdade — em inglês, como o servidor fala. Nenhuma delas se explica sozinha para quem está começando.</p>
+
+<div class="cenario">
+<strong>Erro 1 — esquecer que a ordem é um objeto com direção</strong>
+<p>A tentação é escrever só o número, como se o <code>$sort</code> adivinhasse o campo. Ou usar <code>2</code> achando que "2 é mais forte que 1".</p>
+<pre class="file" data-file="errado1.js">db.produtos.aggregate([{ $sort: 1 }])</pre>
+<pre class="out">MongoServerError: the $sort key specification must be an object</pre>
+<p>"Key specification must be an object" quer dizer: a especificação da chave de ordenação tem de ser um <strong>objeto</strong> <code>{ campo: direção }</code>, e você mandou o número <code>1</code> solto. O certo é dizer <em>o que</em> ordenar:</p>
+<pre class="file" data-file="certo1.js">db.produtos.aggregate([{ $sort: { preco: 1 } }])</pre>
+<p>E se o erro for na direção, a mensagem é outra, igualmente literal:</p>
+<pre class="file" data-file="errado1b.js">db.produtos.aggregate([{ $sort: { preco: 2 } }])</pre>
+<pre class="out">MongoServerError: $sort key ordering must be 1 (for ascending) or -1 (for descending)</pre>
+<p>"Key ordering must be 1 … or -1" é o servidor listando as duas únicas direções aceitas: crescente (<code>1</code>) ou decrescente (<code>-1</code>). Não existe <code>2</code>, não existe <code>"desc"</code>, não existe <code>true</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — achar que zero significa "sem limite"</strong>
+<p>Vindo de outras linguagens, é natural pensar que <code>0</code> quer dizer "nenhum limite" e <code>-1</code> "infinito". No MongoDB é o contrário: o número precisa ser positivo, e o servidor recusa o resto.</p>
+<pre class="file" data-file="errado2.js">db.produtos.aggregate([{ $sort: { preco: 1 } }, { $limit: 0 }])</pre>
+<pre class="out">MongoServerError: the limit must be positive</pre>
+<p>"The limit must be positive": o limite tem de ser positivo. Se você não quer limite nenhum, <strong>não escreva o estágio</strong> — a ausência dele já é "todos". E se o número tiver casa decimal, a mensagem reclama do tipo:</p>
+<pre class="file" data-file="errado2b.js">db.produtos.aggregate([{ $sort: { preco: 1 } }, { $limit: 1.5 }])</pre>
+<pre class="out">MongoServerError: invalid argument to $limit stage: Expected an integer: $limit: 1.5</pre>
+<p>"Expected an integer" — esperava um inteiro; <code>1.5</code> é decimal e não dá para entregar meio documento. O <code>$skip</code> segue a mesma lógica, com mensagem própria para número negativo:</p>
+<pre class="file" data-file="errado2c.js">db.produtos.aggregate([{ $sort: { preco: 1 } }, { $skip: -2 }])</pre>
+<pre class="out">MongoServerError: invalid argument to $skip stage: Expected a non-negative number in: $skip: -2</pre>
+<p>"Expected a non-negative number" = esperava um número não negativo. Pular para trás não existe: a esteira do pipeline só anda para a frente.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — o <code>$sort</code> que estoura a memória</strong>
+<p>Este erro não aparece com três produtos. Ele aparece quando a coleção cresce. Para reproduzir, criei uma coleção de teste com 240 mil documentos de cerca de 600 bytes cada (141,7 MB no total) e mandei ordenar por um campo de texto grande, <strong>desligando</strong> o uso de disco:</p>
+<pre class="file" data-file="grande.js">db.brutos.aggregate(
+  [{ $sort: { texto: 1 } }, { $skip: 239998 }, { $project: { _id: 0, valor: 1 } }],
+  { allowDiskUse: false }
+)</pre>
+<pre class="out">MongoServerError: PlanExecutor error during aggregation :: caused by :: Sort exceeded memory limit of 104857600 bytes, but did not opt in to external sorting.</pre>
+<p>Traduzindo por partes: "Sort exceeded memory limit of 104857600 bytes" = a ordenação passou do limite de memória, que é de 104.857.600 bytes (100 MB); "did not opt in to external sorting" = e você não autorizou a ordenação externa, a que usa o disco. A correção é deixar o servidor usar o disco, com a opção <code>allowDiskUse</code>:</p>
+<pre class="file" data-file="certo3.js">db.brutos.aggregate(
+  [{ $sort: { texto: 1 } }, { $skip: 239998 }, { $project: { _id: 0, valor: 1 } }],
+  { allowDiskUse: true }
+)</pre>
+<p>Com a opção, o mesmo comando termina e devolve os dois últimos documentos na ordem. Uma curiosidade que vale saber: no MongoDB 8 esse é o comportamento <strong>padrão</strong>. O parâmetro do servidor confirma:</p>
+<pre class="term">loja> db.adminCommand({ getParameter: 1, allowDiskUseByDefault: 1 })
+{ allowDiskUseByDefault: true, ok: 1 }</pre>
+<p>Ou seja: desde a versão 6.0, ordenações grandes derramam para o disco sozinhas, e você só vê esse erro se desligar a opção explicitamente. O susto continua valendo por dois motivos. Primeiro, derramar para o disco é <strong>lento</strong>: o certo é ter índice no campo da ordenação. Segundo, quem administra servidor antigo (5.0 e anteriores) vê a mensagem no dia a dia. E repare no detalhe do top N: quando o <code>$limit</code> vem logo depois do <code>$sort</code>, a mesma coleção de 141,7 MB ordena sem estourar nada, porque o servidor guarda só os N melhores. Foi o que aconteceu aqui — o limite de memória só apareceu quando não havia <code>$limit</code> nenhum depois da ordenação.</p>
+</div>
+
+<hr>
+
+<h2>11. O mesmo resultado com <code>find()</code>: <code>.sort()</code>, <code>.limit()</code> e <code>.skip()</code></h2>
+
+<p>Quem só quer buscar, ordenar e cortar não precisa de pipeline nenhum. O <code>find()</code> tem os mesmos três poderes, como <strong>métodos encadeados</strong> depois do cursor. A ordem do encadeamento não muda o resultado (o MongoDB monta a consulta antes de executar), mas a convenção é sempre <code>sort</code>, <code>skip</code>, <code>limit</code>.</p>
+
+<pre class="file" data-file="com-find.js">db.produtos.find().sort({ preco: -1 }).limit(2)</pre>
+
+<pre class="term">loja> db.produtos.find().sort({ preco: -1 }).limit(2)
+[
+  {
+    _id: 1,
+    nome: 'Camiseta',
+    preco: 49.9,
+    estoque: 10,
+    categoria: 'roupa'
+  },
+  {
+    _id: 2,
+    nome: 'Caneca',
+    preco: 29.9,
+    estoque: 0,
+    categoria: 'casa'
+  }
+]</pre>
+
+<p>Mesmíssima saída do <code>aggregate()</code> da seção 9. A diferença aparece quando você precisa fazer mais do que buscar: contar, agrupar, juntar outra coleção, calcular campo novo. Aí o <code>find()</code> não dá conta e o pipeline assume. Vale lembrar também que, no <code>find()</code>, os números <code>1</code> e <code>-1</code> querem dizer a mesma coisa que no <code>$sort</code> — e que a projeção é um segundo argumento, não um estágio.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Vontade</th><th>Com <code>find()</code></th><th>Com <code>aggregate()</code></th></tr>
+<tr><td>ordenar por preço, decrescente</td><td><code>.sort({ preco: -1 })</code></td><td><code>{ $sort: { preco: -1 } }</code></td></tr>
+<tr><td>só os 10 primeiros</td><td><code>.limit(10)</code></td><td><code>{ $limit: 10 }</code></td></tr>
+<tr><td>pular 20</td><td><code>.skip(20)</code></td><td><code>{ $skip: 20 }</code></td></tr>
+<tr><td>ordenar e depois agrupar</td><td>não dá</td><td><code>$sort</code> + <code>$group</code> + …</td></tr>
+<tr><td>trazer campo calculado junto</td><td>não dá</td><td><code>$addFields</code> + <code>$sort</code></td></tr>
+<tr><td>usar índice na ordenação</td><td>sim, quando o filtro combina</td><td>sim, se <code>$sort</code> for o primeiro estágio</td></tr>
+</table>
+</div>
+
+<p>Uma diferença de comportamento que pega todo mundo: no <code>find()</code>, <code>.limit(0)</code> <strong>não dá erro</strong> — o shell antigo tratava zero como "sem limite". No estágio <code>$limit</code>, zero é erro, como você viu na seção 10. São dois comandos parecidos com regras diferentes; quando a mensagem de erro aparecer, olhe qual dos dois você digitou.</p>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<p>Guarde esta tabela: é o suficiente para 90% das listas que você vai escrever.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Estágio</th><th>Valor que recebe</th><th>O que faz</th></tr>
+<tr><td><code>{ $sort: { campo: 1 } }</code></td><td>objeto <code>campo: direção</code></td><td>ordena crescente; <code>-1</code> é decrescente</td></tr>
+<tr><td><code>{ $sort: { a: 1, b: -1 } }</code></td><td>dois ou mais pares</td><td>ordena por <code>a</code> e desempata por <code>b</code></td></tr>
+<tr><td><code>{ $sort: { "a.b": 1 } }</code></td><td>caminho entre aspas</td><td>ordena por campo de dentro do objeto ou do array</td></tr>
+<tr><td><code>{ $limit: 10 }</code></td><td>inteiro positivo</td><td>entrega os 10 primeiros que chegarem</td></tr>
+<tr><td><code>{ $skip: 20 }</code></td><td>inteiro maior ou igual a zero</td><td>descarta os 20 primeiros e entrega o resto</td></tr>
+<tr><td><code>{ $skip: 20 }, { $limit: 10 }</code></td><td>a dupla da paginação</td><td>página 3 de uma lista de 10 por página</td></tr>
+<tr><td><code>allowDiskUse: true</code></td><td>segundo argumento do <code>aggregate()</code></td><td>permite usar disco quando a ordenação passa de 100 MB</td></tr>
+<tr><td><code>.sort()</code>, <code>.limit()</code>, <code>.skip()</code></td><td>métodos do cursor</td><td>as mesmas três coisas no <code>find()</code></td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="outre:\[\s*\{\s*_id: 2,\s*nome: 'Caneca',\s*preco: 29\.9\s*\}\s*\] semerro">
+<p class="try-task"><strong>Missão final:</strong> abaixo aparecem os <strong>dois</strong> produtos da categoria <code>casa</code>. Deixe só o <strong>mais caro deles</strong>, mostrando apenas <code>_id</code>, <code>nome</code> e <code>preco</code>, e clique em Rodar. Use <code>$sort</code> e <code>$limit</code>.</p>
+<pre class="script" data-file="mongosh">db.produtos.aggregate([{ $match: { categoria: "casa" } }, { $project: { nome: 1, preco: 1 } }])</pre>
+<pre class="solucao" data-file="mongosh">db.produtos.aggregate([{ $match: { categoria: "casa" } }, { $sort: { preco: -1 } }, { $limit: 1 }, { $project: { nome: 1, preco: 1 } }])</pre>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. O que <code>{ $sort: { preco: -1 } }</code> faz?</p><label><input type="radio" name="q1"> ordena do mais barato para o mais caro</label><label><input type="radio" name="q1"> ordena do mais caro para o mais barato</label><label><input type="radio" name="q1"> apaga o campo <code>preco</code></label><label><input type="radio" name="q1"> limita o resultado a um documento</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual pipeline devolve os <strong>dois produtos mais baratos</strong>?</p><label><input type="radio" name="q2"> <code>[{ $limit: 2 }, { $sort: { preco: 1 } }]</code></label><label><input type="radio" name="q2"> <code>[{ $skip: 2 }, { $sort: { preco: 1 } }]</code></label><label><input type="radio" name="q2"> <code>[{ $sort: { preco: 1 } }, { $limit: 2 }]</code></label><label><input type="radio" name="q2"> <code>[{ $sort: { preco: -1 } }, { $limit: 2 }]</code></label></div>
+
+<div class="mc" data-answer="1"><p class="mc-q">3. Numa lista de 10 documentos por página, o que a <strong>página 3</strong> pede?</p><label><input type="radio" name="q3"> <code>$skip: 20</code> e <code>$limit: 10</code></label><label><input type="radio" name="q3"> <code>$skip: 30</code> e <code>$limit: 10</code></label><label><input type="radio" name="q3"> <code>$skip: 3</code> e <code>$limit: 10</code></label><label><input type="radio" name="q3"> <code>$limit: 30</code> sozinho</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.produtos.aggregate([{ <input data-answer="$sort">: { preco: -1 } }, { $limit: 2 }])</div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li><code>aggregate()</code> recebe uma <strong>lista de estágios</strong> e executa de cima para baixo; cada estágio recebe o resultado do anterior.</li>
+  <li><code>$sort</code> recebe <code>{ campo: 1 }</code> para crescente e <code>{ campo: -1 }</code> para decrescente — nunca outro número.</li>
+  <li>Dois campos no mesmo <code>$sort</code> ordenam pelo primeiro e desempatam pelo segundo; campos aninhados vão entre aspas: <code>{ "itens.qtd": -1 }</code>.</li>
+  <li><code>$limit</code> entrega os N primeiros que chegarem: sem <code>$sort</code> antes, "primeiro" é só a ordem natural da coleção.</li>
+  <li><code>$skip</code> descarta os N primeiros; pular mais do que existe devolve lista vazia, sem erro, e o <code>mongosh</code> não imprime nada.</li>
+  <li>A ordem dos estágios muda a resposta: <code>$sort</code> → <code>$limit</code> é "top N"; <code>$limit</code> → <code>$sort</code> é "ordene N quaisquer".</li>
+  <li>Paginar é <code>$skip: (página - 1) × tamanho</code> + <code>$limit: tamanho</code>, com ordenação determinística (inclua o <code>_id</code> como desempate).</li>
+  <li><code>$limit: 0</code> e <code>$skip</code> negativo dão erro; <code>$sort</code> precisa de objeto e de <code>1</code>/<code>-1</code>.</li>
+  <li><code>$sort</code> usa memória (100 MB) e derrama para o disco por padrão no MongoDB 8; índice no campo da ordenação é o que evita o trabalho.</li>
+  <li>No <code>find()</code>, as mesmas três coisas são <code>.sort()</code>, <code>.limit()</code> e <code>.skip()</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
