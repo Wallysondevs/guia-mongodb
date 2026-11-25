@@ -304,7 +304,7 @@ loja> db.artigos.find({ $text: { $search: "camiseta -estampada" } }, { _id: 0, t
   <li><strong>Busca "como o Google".</strong> Tolerância a erro de digitação, sinônimos, destaque de trecho, facetas — isso é o Atlas Search, que roda um motor de busca de verdade ao lado do banco.</li>
 </ul>
 
-<p>Também vale saber o que ele custa. O índice de texto é <strong>maior</strong> que um índice comum: cada palavra vira uma entrada, e o servidor precisa manter a lista de documentos por palavra. Ele também deixa a escrita mais lenta, como qualquer índice — e a busca textual em si é mais cara que um <code>find</code> por igualdade. Use quando a pergunta for "onde está esta palavra", não para tudo.</p>
+<p>Também vale saber o que ele custa. O índice de texto costuma ser <strong>maior</strong> que um índice comum do mesmo campo: em vez de um valor por documento, ele guarda uma entrada por palavra (sem repetir dentro do mesmo documento), mais a lista de documentos de cada palavra. Ele também deixa a escrita mais lenta, como qualquer índice — e a busca textual em si é mais cara que um <code>find</code> por igualdade. Use quando a pergunta for "onde está esta palavra", não para tudo.</p>
 
 <div class="table-wrap">
 <table class="ref">
