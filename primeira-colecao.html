@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MongoDB createCollection — a primeira coleção | Guia MongoDB</title>
+<meta name="description" content="O que é uma coleção no MongoDB, como criar com createCollection(), como ela nasce sozinha no primeiro documento, as regras de nome, o show collections e o drop().">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="pager"></div>
+
+<h1>A <span class="hl">primeira coleção</span></h1>
+
+<p class="intro">A <strong>Ana</strong> já tem o banco <code>loja</code> aberto e o prompt dizendo isso. Agora falta o lugar onde as fichas vão morar dentro dele. Na planilha antiga, ela abria uma aba nova e batizava de "Clientes" — e a aba vinha com colunas vazias, esperando. No MongoDB o lugar se chama <strong>coleção</strong> (do inglês <em>collection</em>, "coleção de coisas"): é a pasta onde ficam os documentos de um mesmo tipo. Você pode criá-la de propósito, com nome e tudo, ou deixar que ela apareça sozinha no primeiro documento gravado — os dois caminhos são legítimos, e saber quando usar cada um é o que separa quem trava de quem trabalha. Nesta aula você cria a coleção de clientes da lojinha, vê o que uma coleção vazia tem de diferente de um banco vazio e aprende a apagar uma.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é uma <strong>coleção</strong> e por que ela não é a mesma coisa que uma tabela de planilha.</li>
+  <li>Como ver o que já existe com <code>show collections</code>.</li>
+  <li>Como criar uma coleção com nome, usando <code>db.createCollection()</code>.</li>
+  <li>Como a coleção nasce sozinha no primeiro <code>insertOne()</code> e por que isso é seguro.</li>
+  <li>Por que uma coleção vazia <strong>aparece</strong> na lista, enquanto um banco vazio não aparece.</li>
+  <li>As regras de nome de coleção — maiúsculas contam, o cifrão não entra.</li>
+  <li>Como pedir a lista em formato de lista, com <code>db.getCollectionNames()</code>.</li>
+  <li>Como apagar uma coleção com <code>drop()</code>, e o que se perde nisso.</li>
+  <li>Os erros reais: o nome sem aspas, o cifrão no meio e o número no lugar do texto.</li>
+</ul>
+</div>
+
+<p>Todas as saídas desta aula foram colhidas no <strong>MongoDB 8.0.4</strong> de verdade, com o <code>mongosh</code> 2.5.6, na máquina fictícia da Ana (usuária <code>ana</code>, computador <code>notebook</code>), com o banco <code>loja</code> e as três coleções da lojinha. As caixas "Experimente" rodam um simulador do <code>mongosh</code> no navegador, com o mesmo banco.</p>
+
+<hr>
+
+<h2>1. A ideia: a pasta suspensa dentro da gaveta</h2>
+
+<p>Volte ao arquivo de aço. A Ana abriu a gaveta etiquetada "loja" e lá dentro encontrou três pastas suspensas: uma para clientes, uma para produtos, uma para pedidos. Cada pasta guarda fichas do mesmo assunto. Se ela jogasse a nota de compra do fornecedor dentro da pasta de clientes, o arquivo viraria bagunça: na hora de procurar um cliente, apareceria um fornecedor no meio.</p>
+
+<p>A <strong>coleção</strong> é a pasta suspensa. Ela organiza por assunto e não exige que todas as fichas sejam iguais: uma ficha de cliente pode ter telefone e a outra não, uma pode ter o campo <code>vip</code> e a outra não. Isso é diferente da planilha, onde a coluna existe para todos e quem não tem valor fica com a célula vazia. No MongoDB, o campo que não existe ocupa espaço zero e não aparece na consulta — a ficha é só o que ela tem.</p>
+
+<p>Por isso a analogia da pasta é mais fiel que a da tabela: pasta aceita folhas de tamanhos diferentes; tabela, não. Quem vem do Excel estranha no começo, mas é justamente essa liberdade que permite gravar o pedido com a lista de itens dentro dele, sem precisar de uma segunda aba para os itens (aula <a href="campos-aninhados.html">Documentos Aninhados</a>).</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>No arquivo da loja</th><th>No MongoDB</th></tr>
+<tr><td>A gaveta etiquetada</td><td>O banco de dados (<code>loja</code>)</td></tr>
+<tr><td>A pasta suspensa com etiqueta</td><td>A coleção (<code>usuarios</code>, <code>produtos</code>, <code>pedidos</code>)</td></tr>
+<tr><td>Uma ficha de papel dentro da pasta</td><td>Um documento (o objeto com os campos)</td></tr>
+<tr><td>Escrever a etiqueta na pasta</td><td><code>db.createCollection("clientes")</code></td></tr>
+<tr><td>Guardar a primeira ficha numa pasta sem etiqueta</td><td><code>insertOne()</code>, que cria a coleção</td></tr>
+<tr><td>Jogar a pasta inteira no lixo</td><td><code>db.clientes.drop()</code></td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>2. O que é uma coleção dentro do MongoDB</h2>
+
+<p>Um banco tem coleções; uma coleção tem documentos. Não há mais nada entre os dois: não existe "subcoleção" nem "pasta dentro de pasta". Se você precisa de hierarquia, ela vai <em>dentro</em> do documento, como um campo que contém outro objeto. Essa simplicidade é o que torna o caminho curto: para chegar a uma ficha, o shell precisa só de <code>db</code> (banco), <code>.usuarios</code> (coleção) e o método (find, insert, update).</p>
+
+<p>Quem vem de banco de dados tradicional vai reconhecer a ideia: a coleção faz o papel da <em>tabela</em>. A diferença é que a tabela exige colunas fixas, cada uma com o seu tipo, e a coleção não exige nada disso — cada documento pode ter campos diferentes. A comparação completa está na aula <a href="documentos-vs-tabelas.html">Documentos × Tabelas</a>; para esta aula basta guardar que a coleção é a <strong>gaveta temática</strong>, não uma grade de células.</p>
+
+<p>Uma última coisa antes do código: a coleção não guarda "o tipo" dos documentos. Ela aceita um documento com <code>nome</code> e outro com <code>titulo</code> na mesma pasta. A disciplina é sua, não do banco. Na prática, isso quer dizer que você deve nomear bem as coleções e manter cada uma com um assunto — o banco não vai impedir a bagunça.</p>
+
+<hr>
+
+<h2>3. Vendo o que já existe: <code>show collections</code></h2>
+
+<p>Antes de criar, olhe o que está lá. O comando é o irmão do <code>show dbs</code>, só que um nível abaixo: em vez de listar os bancos do servidor, ele lista as <strong>coleções do banco atual</strong>. Sem parênteses, sem argumento — é atalho do shell, não JavaScript.</p>
+
+<pre class="term">$ mongosh --quiet loja
+loja> show collections
+pedidos
+produtos
+usuarios</pre>
+
+<p>Três linhas, em ordem alfabética, uma por coleção. Se o banco estiver vazio, o comando não imprime nada — nem uma linha em branco, nem uma mensagem de "nenhuma coleção". É a mesma preguiça do <code>show dbs</code>: o shell não gasta linha para dizer que não há nada. E, se você errar o nome do banco, vai ver a lista de outro banco sem nenhum aviso: confira o prompt.</p>
+
+<div class="note">
+<strong>Sem ponto e vírgula, sem parênteses</strong>
+<p><code>show collections</code> é comando de shell, como <code>help</code> e <code>exit</code>. Se você escrever <code>showCollections()</code> ou <code>show.collections()</code>, o <code>mongosh</code> responde com erro de JavaScript: quem não é função não aceita parênteses. Os comandos de shell e os métodos de coleção vivem em mundos diferentes, e o livro de regras de cada um está na aula <a href="prompt.html">O Prompt e o Banco Atual</a>.</p>
+</div>
+
+<hr>
+
+<h2>4. Criando de propósito: <code>createCollection()</code></h2>
+
+<p>Para criar uma coleção com nome escolhido por você, existe o método <code>createCollection()</code> — "criar coleção". Ele é chamado no banco atual, com o nome entre aspas, porque aqui já é JavaScript: o nome é um <strong>texto</strong>, e texto em JavaScript se escreve entre aspas.</p>
+
+<pre class="file" data-file="mongosh">db.createCollection("clientes")</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco atual</strong> — no exemplo, <code>loja</code>. A coleção vai nascer dentro dele. Se o prompt estiver em outro banco, ela nasce lá.</dd>
+  <dt>.createCollection</dt><dd>o <strong>método</strong> que cria a coleção. Escreve-se com C maiúsculo no meio: <code>createCollection</code>, tudo junto, sem espaço e sem underline.</dd>
+  <dt>( )</dt><dd>os parênteses <strong>chamam</strong> o método. Dentro deles vai o nome da coleção — é o único argumento obrigatório.</dd>
+  <dt>"clientes"</dt><dd>o <strong>nome</strong>, entre aspas duplas (ou simples, tanto faz). Sem as aspas, o JavaScript acha que <code>clientes</code> é uma variável e reclama que ela não existe (seção 10).</dd>
+</dl>
+
+<pre class="term">loja> db.createCollection("clientes")
+{ ok: 1 }
+loja> show collections
+clientes
+pedidos
+produtos
+usuarios</pre>
+
+<p>A resposta <code>{ ok: 1 }</code> é curta porque não há muito o que dizer: deu certo. E repare no <code>show collections</code> logo depois: a coleção já aparece, mesmo <strong>vazia</strong>. É a diferença de comportamento em relação ao banco — o banco só aparece no <code>show dbs</code> quando tem dado; a coleção aparece na hora em que é criada. Isso é de propósito: quem criou uma coleção quer vê-la na lista para saber que o comando funcionou.</p>
+
+<p>Uma curiosidade que economiza susto: rodar o mesmo <code>createCollection("clientes")</code> duas vezes <strong>não dá erro</strong>. O <code>mongosh</code> confere antes e responde <code>{ ok: 1 }</code> de novo. Em versões antigas do shell isso era um erro; hoje é idempotente — rodar de novo não muda nada. Isso torna o comando seguro dentro de um script que pode rodar várias vezes.</p>
+
+<div class="trymongosh" data-goal="cmd:createCollection\(\s*[&quot;']clientes out:clientes">
+<p class="try-task"><strong>Missão:</strong> o código abaixo só lista as coleções. Crie a coleção <code>clientes</code> e liste de novo, para vê-la na saída — mesmo vazia.</p>
+<pre class="script" data-file="mongosh">show collections</pre>
+<pre class="solucao" data-file="mongosh">db.createCollection("clientes")
+show collections</pre>
+</div>
+
+<hr>
+
+<h2>5. A coleção que nasce sozinha</h2>
+
+<p>Você não é obrigado a criar a coleção antes. Se mandar gravar um documento numa coleção que não existe, o MongoDB cria a coleção <strong>e</strong> grava o documento na mesma operação. É o mesmo princípio do banco: a escrita cria o que falta no caminho. A Ana quer guardar os fornecedores da loja e nunca criou essa pasta:</p>
+
+<pre class="term">loja> db.fornecedores.insertOne({ nome: "Malharia Sul", cidade: "Americana" })
+{
+  acknowledged: true,
+  insertedId: ObjectId('6b0766d3ed348cea9c89b03d')
+}
+loja> show collections
+clientes
+fornecedores
+pedidos
+produtos
+usuarios</pre>
+
+<p>A coleção <code>fornecedores</code> apareceu na lista sem nenhum <code>createCollection</code>. O <code>insertOne()</code> (aula <a href="insertOne.html">insertOne()</a>) fez três coisas de uma vez: criou a coleção, criou a ficha e devolveu o identificador dela. Para quem está começando, esse é o caminho mais curto: pensar na ficha, não na pasta.</p>
+
+<p>Então quando vale a pena criar de propósito? Em três situações bem concretas:</p>
+
+<ul>
+  <li><strong>Para deixar o banco pronto antes de receber dados</strong> — num script de instalação, por exemplo, que cria as coleções e depois importa o conteúdo.</li>
+  <li><strong>Para coleções com opções especiais</strong> — a versão completa do comando aceita regras de validação de campos, que veremos no nível 2.</li>
+  <li><strong>Para deixar claro no código que a coleção faz parte do projeto</strong>, e não um acidente de digitação. Uma coleção criada sozinha a partir de um erro de nome (<code>fornecedore</code>, sem o "s") fica lá, vazia ou com uma ficha perdida, e ninguém percebe.</li>
+</ul>
+
+<div class="warning">
+<strong>Nome errado cria pasta errada, sem aviso</strong>
+<p><code>db.fornecedore.insertOne({...})</code> não dá erro: cria a coleção <code>fornecedore</code>, grava a ficha e segue a vida. Semana que vem, a Ana procura os fornecedores em <code>fornecedores</code> e não acha nada. Coleção não tem "renomear automático". Se isso acontecer, os dados estão na coleção errada e é preciso copiá-los para a certa — aula <a href="insertMany.html">insertMany()</a> mostra como inserir vários de uma vez.</p>
+</div>
+
+<hr>
+
+<h2>6. Coleção vazia existe; banco vazio não aparece</h2>
+
+<p>Esse contraste confunde muita gente, então vamos deixá-lo explícito. Uma coleção recém-criada é um objeto real: ela tem nome, aparece no <code>show collections</code> e pode ser consultada. Só não tem documento nenhum. O <code>countDocuments()</code> — o contador de fichas — devolve zero sem drama:</p>
+
+<pre class="term">loja> db.clientes.countDocuments()
+0
+loja> db.usuarios.countDocuments()
+3</pre>
+
+<p>Zero e três. A coleção <code>clientes</code> existe e está vazia; a <code>usuarios</code> tem as três fichas da lojinha (Ana, Bruno e Carla). Nenhuma das duas deu erro. Compare com o que você viu na aula passada: um <strong>banco</strong> vazio não aparece em lugar nenhum, porque o MongoDB só grava os metadados do banco quando há algo dentro. A coleção vazia já tem metadados — ela foi criada de propósito.</p>
+
+<p>Na prática, isso muda o seu jeito de conferir as coisas. Para saber se a loja está "montada", não basta o <code>show dbs</code>; é preciso entrar no banco e rodar <code>show collections</code>. E, se uma coleção existe mas está vazia, o <code>find()</code> devolve uma lista vazia <code>[]</code> — não confunda "não tem nada" com "não existe".</p>
+
+<hr>
+
+<h2>7. Regras de nome de coleção</h2>
+
+<p>O nome é a etiqueta da pasta, e algumas combinações não são aceitas pelo servidor. O resumo do que importa no dia a dia:</p>
+
+<ul>
+  <li><strong>Maiúsculas contam.</strong> <code>clientes</code> e <code>Clientes</code> são duas coleções diferentes. Escolha um padrão — o mais comum é tudo minúsculo, no plural, sem acento: <code>usuarios</code>, <code>produtos</code>, <code>pedidos</code>.</li>
+  <li><strong>Sem cifrão (<code>$</code>).</strong> O <code>$</code> é reservado para operadores do MongoDB; no nome, o servidor recusa (seção 10).</li>
+  <li><strong>Sem começar com <code>system.</code></strong> Esse prefixo é reservado para as coleções internas do próprio banco.</li>
+  <li><strong>Espaço e hífen funcionam</strong>, mas criam nomes difíceis de digitar. Se precisar separar palavras, use sublinhado: <code>notas_fiscais</code>.</li>
+  <li><strong>Evite acento.</strong> O MongoDB aceita, mas você vai digitar o nome muitas vezes — e uma letra acentuada errada cria uma coleção nova.</li>
+  <li><strong>Não use o nome do banco.</strong> Uma coleção <code>loja</code> dentro do banco <code>loja</code> é legal, mas ninguém entende na hora de ler o código.</li>
+</ul>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Nome</th><th>Serve?</th><th>Por quê</th></tr>
+<tr><td><code>clientes</code></td><td>sim</td><td>minúsculo, plural, sem símbolo</td></tr>
+<tr><td><code>Clientes</code></td><td>sim, mas é outra coleção</td><td>maiúscula no começo cria uma pasta distinta</td></tr>
+<tr><td><code>com$cifrao</code></td><td>não</td><td>o cifrão é reservado a operadores</td></tr>
+<tr><td><code>system.users</code></td><td>não use</td><td>prefixo reservado às coleções internas</td></tr>
+<tr><td><code>notas_fiscais</code></td><td>sim</td><td>sublinhado separa palavras sem espaço</td></tr>
+<tr><td><code>minha colecao</code></td><td>funciona</td><td>espaço é aceito, mas é ruim de digitar</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>8. A lista em formato de lista: <code>getCollectionNames()</code></h2>
+
+<p>O <code>show collections</code> é para os olhos. Quando é um <strong>script</strong> que precisa da lista, existe o método <code>db.getCollectionNames()</code>, que devolve um <em>array</em> — a lista do JavaScript, entre colchetes, com cada nome entre aspas:</p>
+
+<pre class="term">loja> db.getCollectionNames()
+[ 'fornecedores', 'clientes', 'pedidos', 'usuarios', 'produtos' ]</pre>
+
+<p>Repare em duas coisas. Primeiro, os nomes saem entre <strong>aspas simples</strong>, mesmo que você não tenha digitado nada: é o formatador do <code>mongosh</code> falando. Segundo, a ordem <strong>não</strong> é alfabética — é a ordem interna do banco. Se a ordem importar, ordene você: <code>db.getCollectionNames().sort()</code> devolve a lista em ordem alfabética.</p>
+
+<p>A diferença entre os dois comandos é a mesma que entre ler uma placa e receber uma lista de papel: <code>show collections</code> é para você olhar; <code>getCollectionNames()</code> é para o programa usar. Um script pode contar quantas coleções existem (<code>.length</code>), testar se uma delas está lá (<code>.includes("clientes")</code>) ou percorrer todas com um laço — coisas impossíveis com a saída do <code>show</code>.</p>
+
+<hr>
+
+<h2>9. Apagando uma coleção: <code>drop()</code></h2>
+
+<p>Assim como o banco tem o <code>dropDatabase()</code>, a coleção tem o <code>drop()</code> — "derrubar". O verbo é o mesmo do banco, sem o "Database": o que cai é a pasta, com todas as fichas dentro. E, como no banco, não há lixeira.</p>
+
+<pre class="file" data-file="mongosh">db.clientes.drop()</pre>
+
+<dl class="anatomy">
+  <dt>db</dt><dd>o <strong>banco atual</strong>. A coleção a apagar é procurada dentro dele.</dd>
+  <dt>.clientes</dt><dd>o <strong>nome da coleção</strong>, direto no código, sem aspas. Se o nome tiver hífen ou espaço, use a forma <code>db["minha colecao"].drop()</code>, com colchetes e aspas.</dd>
+  <dt>.drop</dt><dd>o <strong>método</strong> que apaga a coleção inteira — documentos, índices e metadados. Não existe "apagar só os documentos e manter a pasta" com ele; para isso existe o <code>deleteMany({})</code> (aula <a href="deleteMany.html">deleteMany()</a>).</dd>
+  <dt>()</dt><dd>os parênteses <strong>executam</strong>. Vazios: sem opções.</dd>
+</dl>
+
+<pre class="term">loja> db.clientes.drop()
+true
+loja> show collections
+fornecedores
+pedidos
+produtos
+usuarios</pre>
+
+<p>A resposta é <code>true</code> — "verdadeiro", deu certo — e a coleção some da lista. Diferente do <code>dropDatabase()</code>, que devolve um objeto com o nome do banco apagado, o <code>drop()</code> devolve um simples <code>true</code>. Se a coleção não existir, ele devolve <code>false</code>, sem erro: apagar o que não existe não é falha.</p>
+
+<div class="warning">
+<strong>Antes de apagar, faça a pergunta certa</strong>
+<p><code>db.clientes.drop()</code> apaga a pasta e as fichas de uma vez. Se a intenção era "limpar os clientes de teste", o comando certo é <code>deleteMany({ cidade: "Teste" })</code>, que remove só os documentos que casam com o filtro. Use <code>drop()</code> quando a coleção inteira não serve mais — por exemplo, uma coleção criada por engano com o nome errado. E, em produção, com backup feito antes (aula <a href="backup-atlas.html">Backup no Atlas</a>).</p>
+</div>
+
+<hr>
+
+<h2>10. Quando dá errado</h2>
+
+<p>As três mensagens abaixo foram copiadas do <code>mongosh</code> 2.5.6 rodando contra o MongoDB 8.0. Repare que duas vêm do JavaScript (o shell recusa antes de falar com o servidor) e uma vem do servidor.</p>
+
+<div class="cenario">
+<strong>Erro 1 — o nome sem aspas</strong>
+<p>É o tropeço número um de quem vem de planilha: o nome da coleção parece um rótulo, e rótulo não tem aspas.</p>
+<pre class="term">$ mongosh --quiet loja
+loja> db.createCollection(clientes)
+Uncaught ReferenceError: clientes is not defined</pre>
+<p><code>ReferenceError: clientes is not defined</code> — "clientes não foi definido". Para o JavaScript, <code>clientes</code> sem aspas é o nome de uma <strong>variável</strong>, e nenhuma variável com esse nome existe. O texto tem de ir entre aspas: <code>db.createCollection("clientes")</code>. O mesmo vale para <code>insertOne</code> com valores de texto (aula <a href="primeiro-documento.html">O Primeiro Documento</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 2 — o cifrão no nome</strong>
+<p>O nome é aceito pelo shell e recusado pelo servidor, porque o <code>$</code> tem outro significado no MongoDB:</p>
+<pre class="term">loja> db.createCollection("com$cifrao")
+Uncaught MongoServerError[InvalidNamespace]: Invalid collection name: com$cifrao</pre>
+<p><code>MongoServerError</code> quer dizer que a recusa veio do <strong>servidor</strong>, não do shell. <code>InvalidNamespace</code> é o código do erro: "espaço de nomes inválido". O <code>$</code> é usado nos operadores (<code>$set</code>, <code>$gt</code>), e o MongoDB não quer que ele apareça em nomes. Troque por letra ou sublinhado: <code>com_cifrao</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Erro 3 — número no lugar do texto</strong>
+<p>O nome da coleção é sempre texto. Se você passar um número, o shell avisa antes de enviar:</p>
+<pre class="term">loja> db.createCollection(123)
+Uncaught MongoshInvalidInputError: [COMMON-10001] Argument at position 0 must be of type string, got number instead (Database.createCollection)</pre>
+<p>"Argument at position 0 must be of type string, got number instead" — "o argumento na posição 0 tem de ser do tipo texto; veio um número". A correção é óbvia quando o número é um nome: <code>"123"</code>, entre aspas. O parêntese final <code>(Database.createCollection)</code> repete o comando que falhou, o que ajuda quando a linha é longa.</p>
+</div>
+
+<hr>
+
+<h2>11. Formas diferentes de criar a mesma coleção</h2>
+
+<p>Há três caminhos para a mesma pasta, e cada um se encaixa num momento. O resultado final é idêntico: uma coleção com nome, pronta para receber documentos.</p>
+
+<pre class="file" data-file="formas.js">// 1) explicitamente, antes de qualquer dado
+db.createCollection("clientes")
+
+// 2) deixando a primeira gravação criar a pasta
+db.clientes.insertOne({ nome: "Ana", cidade: "São Paulo" })
+
+// 3) a partir de um script que já tem o nome numa variável
+let nome = "clientes"
+db.createCollection(nome)</pre>
+
+<pre class="term">loja> let nome = "clientes"
+
+loja> db.createCollection(nome)
+{ ok: 1 }</pre>
+
+<p>A terceira forma mostra uma coisa importante: o argumento pode ser uma variável que <em>contém</em> o texto. É o que um script faz quando o nome da coleção vem de um arquivo de configuração. O <code>mongosh</code> aceita <code>let</code> e <code>const</code> como o JavaScript moderno, e o valor continua valendo na linha seguinte.</p>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Forma</th><th>Cria a coleção vazia?</th><th>Quando usar</th></tr>
+<tr><td><code>db.createCollection("nome")</code></td><td>sim, na hora</td><td>preparar o banco; coleção com opções; script de instalação</td></tr>
+<tr><td><code>db.nome.insertOne({...})</code></td><td>sim, junto com o documento</td><td>o dia a dia: você já tem a ficha na mão</td></tr>
+<tr><td><code>db.createCollection(variavel)</code></td><td>sim, na hora</td><td>script com o nome vindo de configuração</td></tr>
+</table>
+</div>
+
+<div class="trymongosh" data-goal="cmd:createCollection\(\s*[&quot;']fornecedores out:0">
+<p class="try-task"><strong>Missão:</strong> o código abaixo consulta uma coleção que ainda não existe e mostra a contagem. Crie a coleção <code>fornecedores</code> <strong>vazia</strong> e conte os documentos dela: o resultado tem de ser <code>0</code>.</p>
+<pre class="script" data-file="mongosh">db.fornecedores.countDocuments()</pre>
+<pre class="solucao" data-file="mongosh">db.createCollection("fornecedores")
+db.fornecedores.countDocuments()</pre>
+</div>
+
+<div class="trymongosh" data-goal="outre:^\s*\[ semerro">
+<p class="try-task"><strong>Missão final:</strong> o código abaixo imprime a lista em linhas soltas. Peça a mesma lista em <strong>formato de array</strong> — começando com colchete — para um script conseguir usar.</p>
+<pre class="script" data-file="mongosh">show collections</pre>
+<pre class="solucao" data-file="mongosh">db.getCollectionNames()</pre>
+</div>
+
+<hr>
+
+<h2>12. Referência rápida</h2>
+
+<div class="table-wrap">
+<table class="ref">
+<tr><th>Comando</th><th>O que faz</th></tr>
+<tr><td><code>show collections</code></td><td>lista as coleções do banco atual</td></tr>
+<tr><td><code>db.createCollection("nome")</code></td><td>cria a coleção vazia (idempotente)</td></tr>
+<tr><td><code>db.nome.insertOne({...})</code></td><td>cria a coleção se ela não existir e grava o documento</td></tr>
+<tr><td><code>db.getCollectionNames()</code></td><td>devolve a lista como array de textos</td></tr>
+<tr><td><code>db.getCollectionNames().sort()</code></td><td>a mesma lista, em ordem alfabética</td></tr>
+<tr><td><code>db.nome.countDocuments()</code></td><td>quantos documentos a coleção tem (0 se estiver vazia)</td></tr>
+<tr><td><code>db.nome.drop()</code></td><td>apaga a coleção inteira; devolve <code>true</code> ou <code>false</code></td></tr>
+<tr><td><code>db["nome com espaço"]</code></td><td>acesso à coleção quando o nome tem hífen ou espaço</td></tr>
+</table>
+</div>
+
+<hr>
+
+<h2>Exercícios</h2>
+
+<div class="mc" data-answer="2"><p class="mc-q">1. Você cria uma coleção com <code>db.createCollection("clientes")</code> e não insere nada. O que é verdade?</p><label><input type="radio" name="q1"> a coleção não existe até o primeiro documento</label><label><input type="radio" name="q1"> a coleção existe, aparece no <code>show collections</code> e o <code>countDocuments()</code> devolve 0</label><label><input type="radio" name="q1"> o <code>countDocuments()</code> dá erro porque a coleção está vazia</label><label><input type="radio" name="q1"> a coleção é apagada na hora em que o shell fecha</label></div>
+
+<div class="mc" data-answer="3"><p class="mc-q">2. Qual é o jeito certo de criar a coleção <code>fornecedores</code>?</p><label><input type="radio" name="q2"> <code>db.createCollection(fornecedores)</code></label><label><input type="radio" name="q2"> <code>show collections fornecedores</code></label><label><input type="radio" name="q2"> <code>db.createCollection("fornecedores")</code></label><label><input type="radio" name="q2"> <code>create collection fornecedores</code></label></div>
+
+<div class="mc" data-answer="4"><p class="mc-q">3. O que <code>db.clientes.drop()</code> faz?</p><label><input type="radio" name="q3"> apaga só os documentos de clientes, mantendo a coleção</label><label><input type="radio" name="q3"> apaga o banco <code>loja</code> inteiro</label><label><input type="radio" name="q3"> renomeia a coleção para <code>drop</code></label><label><input type="radio" name="q3"> apaga a coleção <code>clientes</code> com todos os documentos e índices dela</label></div>
+
+<div class="exercise"><h2>Complete o código</h2><div class="ex-code">db.<input data-answer="createCollection">("clientes")        <!-- cria a coleção vazia --></div></div>
+
+<hr>
+
+<h2>Resumo</h2>
+
+<ul>
+  <li>A coleção é a pasta suspensa dentro do banco: agrupa documentos de um mesmo assunto, sem exigir colunas fixas.</li>
+  <li><code>show collections</code> lista as coleções do banco atual; banco vazio não imprime nada.</li>
+  <li><code>db.createCollection("nome")</code> cria a coleção vazia na hora e responde <code>{ ok: 1 }</code>; repetir não dá erro.</li>
+  <li>Se você gravar sem criar antes, o <code>insertOne()</code> cria a coleção — bom para o dia a dia, perigoso para erros de digitação.</li>
+  <li>Coleção vazia <strong>existe</strong> e aparece na lista; banco vazio só aparece depois da primeira gravação.</li>
+  <li>Nome diferencia maiúsculas, não aceita <code>$</code> nem o prefixo <code>system.</code>; espaço funciona, mas é ruim de digitar.</li>
+  <li><code>db.getCollectionNames()</code> devolve a lista como array — é a forma que um script consegue usar.</li>
+  <li><code>db.nome.drop()</code> apaga a coleção inteira, sem confirmação; para limpar só alguns documentos, use <code>deleteMany()</code>.</li>
+</ul>
+
+<div class="pager"></div>
+
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
